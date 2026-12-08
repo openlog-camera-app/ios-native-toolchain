@@ -1,0 +1,169 @@
+import SwiftUI
+
+enum StepState { case pending, active, done, failed }
+
+struct BuildStep: Identifiable {
+    let id: Int
+    let title: String
+    let icon: String
+    var detail: String = ""
+    var state: StepState = .pending
+}
+
+struct RecentBuild: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var source: String       // GitHub URL or "zip: name"
+    var date: Date
+    var ok: Bool
+    var ipaFile: String?     // file name in Documents
+    var size: Int = 0
+}
+
+final class RecentStore: ObservableObject {
+    @Published var items: [RecentBuild] = []
+    private let key = "recent-builds-v1"
+    init() {
+        if let d = UserDefaults.standard.data(forKey: key), let v = try? JSONDecoder().decode([RecentBuild].self, from: d) { items = v }
+    }
+    func add(_ r: RecentBuild) {
+        items.removeAll { $0.source == r.source }
+        items.insert(r, at: 0)
+        if items.count > 12 { items = Array(items.prefix(12)) }
+        save()
+    }
+    func remove(_ r: RecentBuild) { items.removeAll { $0.id == r.id }; save() }
+    private func save() { if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: key) } }
+    static func ipaURL(_ r: RecentBuild) -> URL? {
+        guard let f = r.ipaFile else { return nil }
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(f)
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+}
+
+enum BuildSource {
+    case github(String, String)   // url, token
+    case zip(URL)
+    var label: String {
+        switch self {
+        case .github(let u, _): return u
+        case .zip(let u): return "zip: " + u.lastPathComponent
+        }
+    }
+}
+
+final class BuildSession: ObservableObject, Identifiable {
+    let id = UUID()
+    @Published var steps: [BuildStep] = [
+        BuildStep(id: 0, title: "Import", icon: "arrow.down.circle"),
+        BuildStep(id: 1, title: "Analyze project", icon: "doc.text.magnifyingglass"),
+        BuildStep(id: 2, title: "Compile", icon: "hammer"),
+        BuildStep(id: 3, title: "Link and package", icon: "shippingbox"),
+    ]
+    @Published var log = ""
+    @Published var projectName = "Project"
+    @Published var progress: Double = 0
+    @Published var finished = false
+    @Published var error: String?
+    @Published var ipaURL: URL?
+    @Published var ipaSize = 0
+    @Published var elapsed: TimeInterval = 0
+    var source: BuildSource?
+    private var total = 0
+    private var seen = Set<String>()
+    private var t0 = Date()
+    private var phase = 0
+
+    func set(_ i: Int, _ s: StepState, _ d: String? = nil) {
+        steps[i].state = s
+        if let d { steps[i].detail = d }
+    }
+
+    /// Maps pipeline log lines onto steps. Called on the main thread.
+    func handle(_ line: String) {
+        log += line + "\n"
+        if line.hasPrefix("download") { set(0, .active, "Downloading repository") ; progress = 0.05 }
+        else if line.hasPrefix("extracted") { set(0, .done, line.replacingOccurrences(of: "extracted ", with: "Unpacked ")); set(1, .active); progress = 0.15 }
+        else if line.hasPrefix("project:") {
+            let body = line.replacingOccurrences(of: "project: ", with: "")
+            if let n = body.range(of: #"(\d+) C/ObjC"#, options: .regularExpression), let v = Int(body[n].split(separator: " ")[0]) { total = v }
+            if let r = body.range(of: #"^[^\[]+"#, options: .regularExpression) { projectName = String(body[r]).trimmingCharacters(in: .whitespaces) }
+            set(0, .done); set(1, .done, body); set(2, .active, total > 0 ? "0 of \(total) files" : ""); progress = 0.25
+        }
+        else if line.hasPrefix("clang ") {
+            let name = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+            seen.insert(name)
+            if steps[1].state != .done { set(1, .done) }
+            set(2, .active, "\(seen.count) of \(max(total, seen.count)) files")
+            progress = 0.25 + 0.55 * Double(seen.count) / Double(max(total, 1))
+        }
+        else if line.hasPrefix("compiled ") { set(2, .done, line.replacingOccurrences(of: "compiled ", with: "")); set(3, .active, "Linking"); progress = 0.85 }
+        else if line.hasPrefix("asset catalog") || line.hasPrefix("note:") { set(3, .active, "Packaging resources"); progress = 0.92 }
+        else if line.hasPrefix("IPA written") { set(3, .done, line.replacingOccurrences(of: "IPA written: ", with: "")); progress = 1 }
+    }
+
+    func start(_ src: BuildSource, store: RecentStore) {
+        source = src; t0 = Date()
+        let line: (String) -> Void = { [weak self] s in DispatchQueue.main.async { self?.handle(s) } }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var dir: URL?
+            do {
+                let d: URL
+                switch src {
+                case .github(let url, let tok):
+                    let urls = ProjectImport.githubZipURLs(url)
+                    if urls.isEmpty { throw ZipError("That is not a GitHub repository link. Use https://github.com/owner/repo") }
+                    let z = try ProjectImport.download(urls: urls, token: tok, log: line)
+                    d = try ProjectImport.extract(zip: z, log: line)
+                case .zip(let picked):
+                    let ok = picked.startAccessingSecurityScopedResource(); defer { if ok { picked.stopAccessingSecurityScopedResource() } }
+                    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("in-\(UUID().uuidString.prefix(6)).zip")
+                    try FileManager.default.copyItem(at: picked, to: tmp)
+                    line("download zip from Files")
+                    d = try ProjectImport.extract(zip: tmp, log: line)
+                }
+                dir = d
+                let u = try NativeBuilder.buildProject(dir: d, log: line)
+                let sz = (try? FileManager.default.attributesOfItem(atPath: u.path)[.size] as? Int) ?? 0
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.ipaURL = u; self.ipaSize = sz; self.finished = true; self.progress = 1
+                    self.elapsed = Date().timeIntervalSince(self.t0)
+                    for i in self.steps.indices where self.steps[i].state != .done { self.steps[i].state = .done }
+                    store.add(RecentBuild(name: self.projectName, source: src.label, date: Date(), ok: true, ipaFile: u.lastPathComponent, size: sz))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.error = error.localizedDescription; self.finished = true
+                    self.elapsed = Date().timeIntervalSince(self.t0)
+                    if let i = self.steps.firstIndex(where: { $0.state == .active }) { self.steps[i].state = .failed }
+                    else if let i = self.steps.firstIndex(where: { $0.state == .pending }) { self.steps[i].state = .failed }
+                    self.log += "ERROR: \(error.localizedDescription)\n"
+                    store.add(RecentBuild(name: self.projectName == "Project" ? src.label : self.projectName, source: src.label, date: Date(), ok: false, ipaFile: nil))
+                }
+            }
+            if let dir { try? FileManager.default.removeItem(at: dir) }
+        }
+    }
+
+    // MARK: demo data for UI previews (launch argument -uidemo)
+    static func demo(_ mode: String) -> BuildSession {
+        let s = BuildSession()
+        s.projectName = "Sample"
+        let lines = ["download https://codeload.github.com/openlog-camera-app/sample-objc-app/zip/refs/heads/main", "extracted 24 entries",
+                     "project: Sample [xcodeproj] bundle=dev.openlog.sampleobjc min iOS 15.0; 4 C/ObjC, 0 Swift, 0 storyboard/xib, 1 asset catalog(s)",
+                     "clang AppDelegate.m (ARC)", "clang Counter.m (ARC)", "clang RootViewController.m (ARC)", "clang main.m (ARC)",
+                     "compiled 4 file(s) in 1.25s", "asset catalog Assets.xcassets: 1 image set(s), 1 app icon file(s)", "IPA written: Sample.ipa (18549 bytes)"]
+        switch mode {
+        case "running": for l in lines.prefix(6) { s.handle(l) }
+        case "success": for l in lines { s.handle(l) }; s.finished = true; s.ipaSize = 18549; s.elapsed = 3.4; s.ipaURL = URL(fileURLWithPath: "/tmp/Sample.ipa"); for i in s.steps.indices { s.steps[i].state = .done }
+        case "error":
+            for l in lines.prefix(5) { s.handle(l) }
+            s.handle("PlayfieldSceneContactVisitor.m:9:9: fatal error: 'Visitor.h' file not found")
+            s.error = "compile failed: PlayfieldSceneContactVisitor.m (rc=1)"; s.finished = true; s.elapsed = 2.1; s.steps[2].state = .failed
+        default: break
+        }
+        return s
+    }
+}

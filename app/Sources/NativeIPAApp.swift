@@ -1,42 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-let sampleMain = """
-#import <UIKit/UIKit.h>
-
-@interface AppDelegate : UIResponder <UIApplicationDelegate>
-@property (strong, nonatomic) UIWindow *window;
-@end
-
-@implementation AppDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    UIViewController *vc = [UIViewController new];
-    vc.view.backgroundColor = UIColor.systemTealColor;
-    UILabel *label = [[UILabel alloc] initWithFrame:vc.view.bounds];
-    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    label.textAlignment = NSTextAlignmentCenter;
-    label.numberOfLines = 0;
-    label.font = [UIFont boldSystemFontOfSize:28];
-    label.textColor = UIColor.whiteColor;
-    label.text = @"Compiled on my iPhone\\nclang + lld, no Mac";
-    [vc.view addSubview:label];
-    self.window.rootViewController = vc;
-    [self.window makeKeyAndVisible];
-    return YES;
-}
-@end
-
-int main(int argc, char *argv[]) {
-    @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
-    }
-}
-"""
-
 @main
 struct NativeIPAApp: App {
-    var body: some Scene { WindowGroup { ContentView() } }
+    @StateObject private var store = RecentStore()
+    var body: some Scene {
+        WindowGroup { HomeView().environmentObject(store) }
+    }
 }
 
 struct ShareSheet: UIViewControllerRepresentable {
@@ -45,118 +15,195 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
 
-struct ContentView: View {
-    @State private var appName = "Hello Native"
-    @State private var bundleID = "com.example.hellonative"
-    @State private var files = [SourceFile(name: "main.m", text: sampleMain)]
-    @State private var selected = 0
-    @State private var logText = ""
-    @State private var building = false
-    @State private var ipaURL: URL?
-    @State private var showShare = false
-    @State private var newFile = ""
-    @State private var repoURL = ""
-    @State private var ghToken = ""
+enum Style {
+    static let gradient = LinearGradient(colors: [Color(red: 0.28, green: 0.36, blue: 0.97), Color(red: 0.56, green: 0.27, blue: 0.90)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let card = Color(.secondarySystemGroupedBackground)
+    static let bg = Color(.systemGroupedBackground)
+}
+
+struct Card<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder _ c: () -> Content) { content = c() }
+    var body: some View {
+        content.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Style.card).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+struct PrimaryButtonStyle: ButtonStyle {
+    var enabled = true
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 14)
+            .background(Group { if enabled { Style.gradient } else { Color.gray.opacity(0.4) } })
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+struct HomeView: View {
+    @EnvironmentObject var store: RecentStore
+    @State private var url = ""
+    @State private var token = ""
     @State private var showImporter = false
+    @State private var showSnippet = false
+    @State private var session: BuildSession?
+    @State private var shareURL: URL?
+
+    var validURL: Bool { !ProjectImport.githubZipURLs(url).isEmpty }
 
     var body: some View {
         NavigationView {
-            Form {
-                Section(header: Text("Toolchain")) {
-                    Text("clang/lld: \(Toolchain.shared.available ? Toolchain.shared.version : (Toolchain.shared.loadError ?? "unavailable"))").font(.footnote)
-                    Text("SDK: \(SDKManager.ready ? "ready (iOS \(SDKManager.sdkVersion))" : "unpacks on first build")").font(.footnote)
-                }
-                Section(header: Text("Project (zip or GitHub)")) {
-                    Button("Import project .zip from Files") { showImporter = true }.disabled(building)
-                    TextField("https://github.com/owner/repo", text: $repoURL).autocapitalization(.none).disableAutocorrection(true)
-                    SecureField("GitHub token (private repos only, optional)", text: $ghToken)
-                    Button("Download repo and build IPA") { buildRepo() }.disabled(building || repoURL.isEmpty)
-                }
-                Section(header: Text("App")) {
-                    TextField("Name", text: $appName)
-                    TextField("Bundle ID", text: $bundleID).autocapitalization(.none).disableAutocorrection(true)
-                }
-                Section(header: Text("Sources")) {
-                    Picker("File", selection: $selected) {
-                        ForEach(files.indices, id: \.self) { Text(files[$0].name).tag($0) }
-                    }
-                    if files.indices.contains(selected) {
-                        TextEditor(text: $files[selected].text)
-                            .font(.system(size: 12, design: .monospaced))
-                            .autocapitalization(.none).disableAutocorrection(true)
-                            .frame(minHeight: 260)
-                    }
-                    HStack {
-                        TextField("new file (e.g. util.c)", text: $newFile).autocapitalization(.none).disableAutocorrection(true)
-                        Button("Add") {
-                            if !newFile.isEmpty { files.append(SourceFile(name: newFile, text: "")); selected = files.count - 1; newFile = "" }
-                        }
-                    }
-                }
-                Section {
-                    Button(building ? "Building..." : "Compile, link, package IPA") { runBuild() }.disabled(building)
-                    if let u = ipaURL { Button("Share \(u.lastPathComponent)") { showShare = true } }
-                }
-                Section(header: Text("Log")) {
-                    Text(logText.isEmpty ? "No build yet" : logText).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            ScrollView {
+                VStack(spacing: 18) {
+                    header
+                    inputCard
+                    toolchainCard
+                    recents
+                }.padding(16)
+            }
+            .background(Style.bg.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button { showSnippet = true } label: { Label("Snippet", systemImage: "chevron.left.forwardslash.chevron.right") }
                 }
             }
-            .navigationTitle("Native IPA")
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip]) { res in
-                if case .success(let u) = res { buildZip(u) }
-            }
-            .sheet(isPresented: $showShare) { if let u = ipaURL { ShareSheet(url: u) } }
         }
         .navigationViewStyle(.stack)
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip]) { res in
+            if case .success(let u) = res { run(.zip(u)) }
+        }
+        .sheet(isPresented: $showSnippet) { SnippetEditorView() }
+        .sheet(item: $shareURL) { ShareSheet(url: $0) }
+        .fullScreenCover(item: $session) { s in BuildView(session: s, onClose: { session = nil }) }
+        .onAppear { applyDemo() }
     }
 
-    func append(_ s: String) { DispatchQueue.main.async { logText += s + "\n" } }
+    var header: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Style.gradient).frame(width: 56, height: 56)
+                Image(systemName: "hammer.fill").font(.system(size: 26, weight: .semibold)).foregroundColor(.white)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Native IPA").font(.system(size: 28, weight: .bold, design: .rounded))
+                Text("Build iOS apps on this iPhone").font(.subheadline).foregroundColor(.secondary)
+            }
+            Spacer()
+        }.padding(.top, 4)
+    }
 
-    func runBuild() {
-        building = true; logText = ""; ipaURL = nil
-        let req = BuildRequest(appName: appName, bundleID: bundleID, files: files)
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let u = try NativeBuilder.build(req, log: { append($0) })
-                DispatchQueue.main.async { ipaURL = u; building = false; showShare = true }
-            } catch {
-                append("ERROR: \(error.localizedDescription)")
-                DispatchQueue.main.async { building = false }
+    var inputCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("New build", systemImage: "plus.app").font(.headline)
+                HStack(spacing: 8) {
+                    Image(systemName: "link").foregroundColor(.secondary)
+                    TextField("github.com/owner/repo", text: $url)
+                        .textInputAutocapitalization(.never).disableAutocorrection(true).keyboardType(.URL)
+                    if url.isEmpty {
+                        Button("Paste") { if let s = UIPasteboard.general.string { url = s.trimmingCharacters(in: .whitespacesAndNewlines) } }.font(.subheadline.weight(.semibold))
+                    } else {
+                        Button { url = "" } label: { Image(systemName: "xmark.circle.fill").foregroundColor(.secondary) }
+                    }
+                }
+                .padding(12).background(Color(.tertiarySystemGroupedBackground)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                if !url.isEmpty && !validURL {
+                    Text("Use a GitHub repo link, like https://github.com/owner/repo").font(.footnote).foregroundColor(.orange)
+                }
+                DisclosureGroup("Private repository token") {
+                    SecureField("GitHub token (optional)", text: $token).textInputAutocapitalization(.never)
+                        .padding(10).background(Color(.tertiarySystemGroupedBackground)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Text("Only used to download this repo. Not stored.").font(.caption).foregroundColor(.secondary)
+                }.font(.subheadline)
+                Button { run(.github(url, token)) } label: { Label("Build from GitHub", systemImage: "arrow.down.to.line") }
+                    .buttonStyle(PrimaryButtonStyle(enabled: validURL)).disabled(!validURL)
+                Button { showImporter = true } label: {
+                    Label("Import a .zip from Files", systemImage: "folder").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(Color(.tertiarySystemGroupedBackground)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }.buttonStyle(.plain)
             }
         }
     }
 
-    func runProject(_ prep: @escaping () throws -> URL) {
-        building = true; logText = ""; ipaURL = nil
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let dir = try prep()
-                defer { try? FileManager.default.removeItem(at: dir) }
-                let u = try NativeBuilder.buildProject(dir: dir, log: { append($0) })
-                DispatchQueue.main.async { ipaURL = u; building = false; showShare = true }
-            } catch {
-                append("ERROR: \(error.localizedDescription)")
-                DispatchQueue.main.async { building = false }
+    var toolchainCard: some View {
+        let tc = Toolchain.shared
+        return Card {
+            HStack(spacing: 10) {
+                Image(systemName: tc.available ? "checkmark.seal.fill" : "exclamationmark.triangle.fill").foregroundColor(tc.available ? .green : .orange).font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tc.available ? "Compiler ready" : "Compiler not available").font(.subheadline.weight(.semibold))
+                    Text(tc.available ? "clang + lld on device, SDK iOS \(SDKManager.sdkVersion)\(SDKManager.ready ? "" : " (unpacks on first build)")" : (tc.loadError ?? ""))
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Spacer()
             }
         }
     }
 
-    func buildZip(_ picked: URL) {
-        runProject {
-            let ok = picked.startAccessingSecurityScopedResource(); defer { if ok { picked.stopAccessingSecurityScopedResource() } }
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("in-\(UUID().uuidString.prefix(6)).zip")
-            try FileManager.default.copyItem(at: picked, to: tmp)
-            return try ProjectImport.extract(zip: tmp, log: { append($0) })
+    var recents: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !store.items.isEmpty {
+                Text("Recent").font(.title3.weight(.bold)).padding(.top, 4)
+                VStack(spacing: 0) {
+                    ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, r in
+                        RecentRow(r: r)
+                            .contentShape(Rectangle())
+                            .onTapGesture { if let u = RecentStore.ipaURL(r) { shareURL = u } else { rebuild(r) } }
+                            .contextMenu {
+                                Button { rebuild(r) } label: { Label("Build again", systemImage: "arrow.clockwise") }
+                                if let u = RecentStore.ipaURL(r) { Button { shareURL = u } label: { Label("Share IPA", systemImage: "square.and.arrow.up") } }
+                                Button(role: .destructive) { store.remove(r) } label: { Label("Remove", systemImage: "trash") }
+                            }
+                        if idx < store.items.count - 1 { Divider().padding(.leading, 56) }
+                    }
+                }.background(Style.card).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                Text("Tap to share the IPA, touch and hold to build again.").font(.caption).foregroundColor(.secondary)
+            }
         }
     }
 
-    func buildRepo() {
-        let url = repoURL, tok = ghToken
-        runProject {
-            let urls = ProjectImport.githubZipURLs(url)
-            if urls.isEmpty { throw ZipError("not a GitHub repo URL") }
-            let z = try ProjectImport.download(urls: urls, token: tok, log: { append($0) })
-            return try ProjectImport.extract(zip: z, log: { append($0) })
+    func rebuild(_ r: RecentBuild) {
+        if r.source.hasPrefix("http") { url = r.source; run(.github(r.source, "")) } else { showImporter = true }
+    }
+
+    func run(_ src: BuildSource) {
+        let s = BuildSession(); session = s
+        s.start(src, store: store)
+    }
+
+    func applyDemo() {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "-uidemo"), a.count > i + 1 else { return }
+        let mode = a[i + 1]
+        if store.items.isEmpty || mode != "home" {
+            store.items = [
+                RecentBuild(name: "Sample", source: "https://github.com/openlog-camera-app/sample-objc-app", date: Date().addingTimeInterval(-300), ok: true, ipaFile: "Sample.ipa", size: 18549),
+                RecentBuild(name: "pong", source: "https://github.com/kouky/iOS-SpriteKit-Pong", date: Date().addingTimeInterval(-86400), ok: false, ipaFile: nil),
+            ]
         }
+        if mode == "snippet" { showSnippet = true }
+        if ["running", "success", "error"].contains(mode) { session = BuildSession.demo(mode) }
+    }
+}
+
+extension URL: Identifiable { public var id: String { absoluteString } }
+
+struct RecentRow: View {
+    let r: RecentBuild
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: r.ok ? "checkmark.circle.fill" : "xmark.octagon.fill").foregroundColor(r.ok ? .green : .red).font(.title2).frame(width: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(r.name).font(.body.weight(.semibold)).lineLimit(1)
+                Text(r.source.replacingOccurrences(of: "https://github.com/", with: "")).font(.caption).foregroundColor(.secondary).lineLimit(1)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(r.date, style: .relative).font(.caption).foregroundColor(.secondary)
+                if r.ok { Text(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file)).font(.caption2).foregroundColor(.secondary) }
+            }
+            Image(systemName: r.ok ? "square.and.arrow.up" : "arrow.clockwise").foregroundColor(.accentColor).font(.footnote)
+        }.padding(.horizontal, 14).padding(.vertical, 12)
     }
 }
