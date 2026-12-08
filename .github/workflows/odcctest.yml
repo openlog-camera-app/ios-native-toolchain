@@ -1,0 +1,29 @@
+name: odcctest
+on:
+  workflow_dispatch:
+    inputs:
+      mac_run_id:
+        description: successful llvm run id with artifact llvm-mac
+        required: true
+jobs:
+  t:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: llvm-mac
+          path: out-mac
+          run-id: ${{ inputs.mac_run_id }}
+          github-token: ${{ github.token }}
+      - name: test
+        shell: bash
+        run: bash tools/test_odcc.sh 2>&1 | tee test.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: odcctest
+          path: |
+            test.log
+            testout
