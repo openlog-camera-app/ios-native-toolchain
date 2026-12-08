@@ -41,7 +41,8 @@ else
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
     -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen \
     -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DLLVM_BUILD_TOOLS=OFF \
-    -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h"
+    -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-dead_strip" -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h"
+  sed -i '' 's/-Wl,-z,defs//g' $W/b-ios/build.ninja
   time ninja -C $W/b-ios odcc clang-resource-headers
   ls -la $W/b-ios/lib/libodcc* || find $W/b-ios -name 'libodcc*'
   cp $W/b-ios/lib/libodcc.dylib $OUT/ || cp $(find $W/b-ios -name 'libodcc*.dylib' | head -1) $OUT/
