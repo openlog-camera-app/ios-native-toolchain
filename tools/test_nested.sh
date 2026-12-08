@@ -65,6 +65,6 @@ cd $ROOT/app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sou
 echo "=== nested xcodeproj + MRC + per-file flags"
 $O/projtest $O/proj $ROOT/out-mac/odcc-test $SUB $RES 18.5 $O/Nested.ipa $O/work
 unzip -tq $O/Nested.ipa
-echo "=== same project with project-wide ARC unspecified and no per-file flag: should auto-retry"
-sed -i 's/CLANG_ENABLE_OBJC_ARC = NO;//; s/-fno-objc-arc//' $R/iOS/Lab.xcodeproj/project.pbxproj
-$O/projtest $O/proj $ROOT/out-mac/odcc-test $SUB $RES 18.5 $O/Nested2.ipa $O/work2 | grep -E 'PLAN|clang|retry|PROJTEST|min iOS'
+echo "=== fallback (no xcodeproj): MRC library fails under ARC first, must auto-retry as MRC"
+rm -rf $R/iOS/Lab.xcodeproj
+$O/projtest $O/proj $ROOT/out-mac/odcc-test $SUB $RES 18.5 $O/Nested2.ipa $O/work2 | grep -E 'PLAN|clang|retry|failed|PROJTEST|min iOS|note' | cut -c1-200
