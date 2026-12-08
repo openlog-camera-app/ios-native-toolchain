@@ -1,0 +1,11 @@
+name: mksample
+on: workflow_dispatch
+jobs:
+  m:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/make_sample.sh
+      - run: cd sample-out/Sample && xcodebuild -project Sample.xcodeproj -scheme Sample -sdk iphoneos -configuration Release CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -15
+      - uses: actions/upload-artifact@v4
+        with: {name: sample, path: sample-out/Sample, retention-days: 1}
