@@ -18,6 +18,9 @@ struct ProjectPlan {
     var prefixHeader: URL?
     var notes: [String] = []
     var kind = "fallback"
+    var arc: Bool? = nil            // nil = unknown
+    var fileFlags: [String: [String]] = [:]
+    var otherFlags: [String] = []
 }
 
 enum ProjectScanner {
@@ -40,11 +43,23 @@ enum ProjectScanner {
     static func scan(_ dir: URL) -> ProjectPlan {
         let root = findRoot(dir)
         let fm = FileManager.default
-        let items = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        if let xp = items.first(where: { $0.pathExtension == "xcodeproj" }),
-           let p = try? fromXcodeproj(xp, root: root) { return p }
+        // find every .xcodeproj in the tree (shallowest first, never Pods.xcodeproj), first one with an app target wins
+        var projs: [URL] = []
+        if let en = fm.enumerator(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for case let u as URL in en {
+                if u.pathExtension == "xcodeproj" {
+                    en.skipDescendants()
+                    if u.lastPathComponent != "Pods.xcodeproj" && !u.path.contains("/Pods/") && !u.path.contains("/Carthage/") { projs.append(u) }
+                } else if u.pathComponents.count - root.pathComponents.count > 5 { en.skipDescendants() }
+            }
+        }
+        projs.sort { $0.pathComponents.count < $1.pathComponents.count }
+        for xp in projs {
+            if let p = try? fromXcodeproj(xp, root: root) { return p }
+        }
         var plan = fallback(root)
-        if items.contains(where: { $0.lastPathComponent == "Package.swift" }) {
+        if !projs.isEmpty { plan.notes.append("found \(projs.count) .xcodeproj but none with a usable app target: generic source scan used.") }
+        if (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil))?.contains(where: { $0.lastPathComponent == "Package.swift" }) == true {
             plan.notes.append("Package.swift found: using source scan (SwiftPM manifests are not evaluated).")
         }
         return plan
@@ -144,12 +159,22 @@ enum ProjectScanner {
             let arr = (defs as? [String]) ?? (str(defs)?.split(separator: " ").map(String.init) ?? [])
             p.defines = arr.filter { !$0.contains("$(") }
         }
+        if let v = str(setting("CLANG_ENABLE_OBJC_ARC")) { p.arc = (v.uppercased() == "YES") } else { p.arc = nil }
+        if let o = setting("OTHER_CFLAGS") {
+            let arr = (o as? [String]) ?? (str(o)?.split(separator: " ").map(String.init) ?? [])
+            p.otherFlags = arr.filter { !$0.contains("$(") && !$0.contains("${") }.map { $0.replacingOccurrences(of: "\"", with: "") }
+        }
         var hdr = Set<String>()
-        if let h = setting("HEADER_SEARCH_PATHS") {
+        for key in ["HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"] {
+            guard let h = setting(key) else { continue }
             let arr = (h as? [String]) ?? (str(h)?.split(separator: " ").map(String.init) ?? [])
-            for x in arr where !x.contains("$(inherited)") {
-                let c = x.replacingOccurrences(of: "$(SRCROOT)", with: projDir.path).replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "${SRCROOT}", with: projDir.path)
-                hdr.insert(c.hasPrefix("/") ? c : projDir.appendingPathComponent(c).path)
+            for x in arr where !x.contains("$(inherited)") && !x.contains("$(SDKROOT)") && !x.contains("$(DEVELOPER") {
+                var c = x.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$(SRCROOT)", with: projDir.path).replacingOccurrences(of: "${SRCROOT}", with: projDir.path).replacingOccurrences(of: "$(PROJECT_DIR)", with: projDir.path).replacingOccurrences(of: "${PROJECT_DIR}", with: projDir.path)
+                var recursive = false
+                if c.hasSuffix("/**") { c.removeLast(3); recursive = true } else if c.hasSuffix("/*") { c.removeLast(2); recursive = true }
+                let full = c.hasPrefix("/") ? c : projDir.appendingPathComponent(c).standardized.path
+                hdr.insert(full)
+                if recursive { for u in walk(URL(fileURLWithPath: full)) where (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { hdr.insert(u.path) } }
             }
         }
         var fws = Set<String>(["Foundation", "UIKit", "CoreGraphics"])
@@ -157,6 +182,7 @@ enum ProjectScanner {
             guard let phase = objs[ph], let isa = phase["isa"] as? String, let files = phase["files"] as? [String] else { continue }
             for bf in files {
                 guard let ref = objs[bf]?["fileRef"] as? String, let fo = objs[ref] else { continue }
+                let cflags = ((objs[bf]?["settings"] as? [String: Any])?["COMPILER_FLAGS"] as? String)?.split(separator: " ").map(String.init) ?? []
                 if isa == "PBXFrameworksBuildPhase" {
                     if let n = (fo["name"] as? String) ?? (fo["path"] as? String), n.hasSuffix(".framework") { fws.insert(String(n.dropLast(10))) }
                     continue
@@ -168,7 +194,7 @@ enum ProjectScanner {
                 guard let u = resolve(ref) else { continue }
                 let e = u.pathExtension.lowercased()
                 if isa == "PBXSourcesBuildPhase" {
-                    if srcExt.contains(e) { p.sources.append(u); hdr.insert(u.deletingLastPathComponent().path) }
+                    if srcExt.contains(e) { p.sources.append(u); hdr.insert(u.deletingLastPathComponent().path); if !cflags.isEmpty { p.fileFlags[u.path] = cflags } }
                     else if e == "swift" { p.swiftSources.append(u) }
                 } else if isa == "PBXResourcesBuildPhase" {
                     if e == "storyboard" || e == "xib" { p.storyboards.append(u) }
@@ -178,7 +204,7 @@ enum ProjectScanner {
             }
         }
         // add every header's directory under the project dir so quoted/angle includes resolve
-        for u in walk(projDir) where ["h", "hpp"].contains(u.pathExtension.lowercased()) { hdr.insert(u.deletingLastPathComponent().path) }
+        for u in walk(root) where ["h", "hpp"].contains(u.pathExtension.lowercased()) { hdr.insert(u.deletingLastPathComponent().path) }
         hdr.insert(projDir.path)
         p.headerDirs = hdr.sorted().map { URL(fileURLWithPath: $0) }
         p.frameworks = fws.sorted()

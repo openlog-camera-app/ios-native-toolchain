@@ -23,7 +23,7 @@ enum ProjectBuilder {
         let target = "arm64-apple-ios\(plan.minOS)"
         var objs: [String] = []
         let t0 = Date()
-        var common = ["-target", target, "-isysroot", t.sdk, "-resource-dir", t.resourceDir, "-fobjc-arc", "-O1",
+        var common = ["-target", target, "-isysroot", t.sdk, "-resource-dir", t.resourceDir, "-O1",
                       "-Wno-everything", "-fmodules-disable-diagnostic-validation"]
         for d in plan.headerDirs { common += ["-I", d.path] }
         for d in plan.defines { common += ["-D", d] }
@@ -35,15 +35,31 @@ enum ProjectBuilder {
         for (i, src) in plan.sources.enumerated() {
             let ext = src.pathExtension.lowercased()
             let obj = work.appendingPathComponent("\(i)-\(src.lastPathComponent).o").path
-            var args = common
-            if ext == "mm" || ext == "cpp" || ext == "cc" || ext == "cxx" { args += ["-std=gnu++17", "-stdlib=libc++"] }
-            if ext == "m" || ext == "c" { args += ["-std=gnu11"] }
-            if ext == "c" || ext == "cpp" || ext == "cc" || ext == "cxx" { args.removeAll { $0 == "-fobjc-arc" } }
-            args += ["-c", src.path, "-o", obj]
-            log("clang \(src.lastPathComponent)")
-            let (rc, out) = t.cc(args)
-            if !out.isEmpty { log(out) }
-            if rc != 0 { throw ZipError("compile failed: \(src.lastPathComponent) (rc=\(rc))") }
+            let objcLike = ext == "m" || ext == "mm"
+            let flags = plan.fileFlags[src.path] ?? []
+            // ARC decision: per-file flag wins, then project setting, else unknown (try ARC-off first like old Xcode, retry ARC on failure)
+            var arcOrder: [Bool]
+            if flags.contains("-fno-objc-arc") { arcOrder = [false] }
+            else if flags.contains("-fobjc-arc") { arcOrder = [true] }
+            else if let a = plan.arc { arcOrder = [a] }
+            else { arcOrder = plan.kind == "fallback" ? [true, false] : [false, true] }
+            if !objcLike { arcOrder = [false] }
+            var lastRC: Int32 = 0; var lastOut = ""
+            var ok = false
+            for (n, arc) in arcOrder.enumerated() {
+                var args = common
+                if arc { args += ["-fobjc-arc"] }
+                args += plan.otherFlags + flags.filter { $0 != "-fno-objc-arc" && $0 != "-fobjc-arc" }
+                if ext == "mm" || ext == "cpp" || ext == "cc" || ext == "cxx" { args += ["-std=gnu++17", "-stdlib=libc++"] }
+                if ext == "m" || ext == "c" { args += ["-std=gnu11"] }
+                args += ["-c", src.path, "-o", obj]
+                log("clang \(src.lastPathComponent)" + (objcLike ? (arc ? " (ARC)" : " (MRC)") : ""))
+                let (rc, out) = t.cc(args)
+                lastRC = rc; lastOut = out
+                if rc == 0 { if !out.isEmpty && n == 0 { log(out) }; ok = true; break }
+                if n + 1 < arcOrder.count { log("  failed, retrying with \(arcOrder[n + 1] ? "ARC" : "MRC")") }
+            }
+            if !ok { if !lastOut.isEmpty { log(lastOut) }; throw ZipError("compile failed: \(src.lastPathComponent) (rc=\(lastRC))") }
             objs.append(obj)
         }
         log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
