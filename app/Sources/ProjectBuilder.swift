@@ -1,0 +1,175 @@
+import Foundation
+
+struct ToolRunner {
+    var cc: ([String]) -> (Int32, String)
+    var ld: ([String]) -> (Int32, String)
+    var sdk: String
+    var resourceDir: String
+    var sdkVersion: String
+}
+
+enum ProjectBuilder {
+    /// Compile + link + package a ProjectPlan. Returns the IPA URL.
+    static func build(_ plan: ProjectPlan, tools t: ToolRunner, output: URL, work: URL, log: @escaping (String) -> Void) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        if !plan.swiftSources.isEmpty {
+            log("note: \(plan.swiftSources.count) Swift file(s) skipped (Swift compiler not available on device yet)")
+            if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not available yet.") }
+        }
+        for n in plan.notes { log("note: " + n) }
+        let target = "arm64-apple-ios\(plan.minOS)"
+        var objs: [String] = []
+        let t0 = Date()
+        var common = ["-target", target, "-isysroot", t.sdk, "-resource-dir", t.resourceDir, "-fobjc-arc", "-O1",
+                      "-Wno-everything", "-fmodules-disable-diagnostic-validation"]
+        for d in plan.headerDirs { common += ["-I", d.path] }
+        for d in plan.defines { common += ["-D", d] }
+        if let pre = plan.prefixHeader, fm.fileExists(atPath: pre.path) { common += ["-include", pre.path] }
+        for (i, src) in plan.sources.enumerated() {
+            let ext = src.pathExtension.lowercased()
+            let obj = work.appendingPathComponent("\(i)-\(src.lastPathComponent).o").path
+            var args = common
+            if ext == "mm" || ext == "cpp" || ext == "cc" || ext == "cxx" { args += ["-std=gnu++17", "-stdlib=libc++"] }
+            if ext == "m" || ext == "c" { args += ["-std=gnu11"] }
+            if ext == "c" || ext == "cpp" || ext == "cc" || ext == "cxx" { args.removeAll { $0 == "-fobjc-arc" } }
+            args += ["-c", src.path, "-o", obj]
+            log("clang \(src.lastPathComponent)")
+            let (rc, out) = t.cc(args)
+            if !out.isEmpty { log(out) }
+            if rc != 0 { throw ZipError("compile failed: \(src.lastPathComponent) (rc=\(rc))") }
+            objs.append(obj)
+        }
+        log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
+        let exeName = IPAPackager.safeName(plan.name).replacingOccurrences(of: " ", with: "")
+        let exe = work.appendingPathComponent(exeName).path
+        var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
+                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
+        for fw in plan.frameworks { largs += ["-framework", fw] }
+        let (lrc, lout) = t.ld(largs)
+        if !lout.isEmpty { log(lout) }
+        if lrc != 0 { throw ZipError("link failed (rc=\(lrc))") }
+
+        // Info.plist: start from the project's, force the keys the loader needs
+        var info: [String: Any] = [:]
+        if let ip = plan.infoPlist, let d = try? Data(contentsOf: ip),
+           let p = try PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any] { info = p }
+        func sub(_ v: Any) -> Any {
+            guard let s = v as? String else { return v }
+            return s.replacingOccurrences(of: "$(EXECUTABLE_NAME)", with: exeName).replacingOccurrences(of: "$(PRODUCT_NAME)", with: plan.name)
+                .replacingOccurrences(of: "$(PRODUCT_BUNDLE_IDENTIFIER)", with: plan.bundleID).replacingOccurrences(of: "${PRODUCT_NAME}", with: plan.name)
+                .replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: plan.name).replacingOccurrences(of: "${EXECUTABLE_NAME}", with: exeName)
+                .replacingOccurrences(of: "$(MARKETING_VERSION)", with: "1.0").replacingOccurrences(of: "$(CURRENT_PROJECT_VERSION)", with: "1")
+                .replacingOccurrences(of: "$(DEVELOPMENT_LANGUAGE)", with: "en")
+        }
+        info = info.mapValues(sub)
+        info["CFBundleExecutable"] = exeName
+        info["CFBundleIdentifier"] = plan.bundleID
+        info["CFBundleName"] = info["CFBundleName"] ?? plan.name
+        info["CFBundlePackageType"] = "APPL"
+        info["CFBundleInfoDictionaryVersion"] = "6.0"
+        info["CFBundleVersion"] = info["CFBundleVersion"] ?? "1"
+        info["CFBundleShortVersionString"] = info["CFBundleShortVersionString"] ?? "1.0"
+        info["MinimumOSVersion"] = plan.minOS
+        info["CFBundleSupportedPlatforms"] = ["iPhoneOS"]
+        info["DTPlatformName"] = "iphoneos"
+        info["LSRequiresIPhoneOS"] = true
+        info["UIDeviceFamily"] = info["UIDeviceFamily"] ?? [1, 2]
+        if info["UILaunchStoryboardName"] == nil && info["UILaunchScreen"] == nil { info["UILaunchScreen"] = [String: Any]() }
+
+        let w = ZipWriter()
+        let app = "Payload/\(IPAPackager.safeName(plan.name)).app"
+        w.addDirectory("Payload"); w.addDirectory(app)
+        var copied = Set<String>()
+        func addRes(_ u: URL, rel: String) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else { return }
+            if isDir.boolValue {
+                guard let en = fm.enumerator(at: u, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+                for case let f as URL in en {
+                    if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
+                    let sub = String(f.path.dropFirst(u.path.count + 1))
+                    if copied.insert("\(rel)/\(sub)").inserted, let d = try? Data(contentsOf: f) { w.addFile("\(app)/\(rel)/\(sub)", data: d) }
+                }
+            } else if copied.insert(rel).inserted, let d = try? Data(contentsOf: u) { w.addFile("\(app)/\(rel)", data: d) }
+        }
+        for r in plan.resources {
+            if r.lastPathComponent == "Info.plist" { continue }
+            // keep .lproj parent so localized strings land in the right place
+            let parent = r.deletingLastPathComponent().lastPathComponent
+            addRes(r, rel: parent.hasSuffix(".lproj") ? "\(parent)/\(r.lastPathComponent)" : r.lastPathComponent)
+        }
+        // Stage B hooks: storyboard->nib and asset catalog compilation (added by ResourceCompilers)
+        let rc = try ResourceCompilers.process(plan: plan, info: &info, log: log)
+        for (name, data) in rc.files { if copied.insert(name).inserted { w.addFile("\(app)/\(name)", data: data) } }
+        let infoData = try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+        w.addFile("\(app)/Info.plist", data: infoData)
+        w.addFile("\(app)/PkgInfo", data: Data("APPL????".utf8))
+        w.addFile("\(app)/\(exeName)", data: try Data(contentsOf: URL(fileURLWithPath: exe)), mode: 0o755)
+        try? fm.removeItem(at: output)
+        try w.finish().write(to: output)
+        let sz = (try? fm.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
+        log("IPA written: \(output.lastPathComponent) (\(sz) bytes)")
+        return output
+    }
+}
+
+/// Resource compilers: storyboard/xib -> nib, xcassets -> loose files. Filled in by later stages.
+enum ResourceCompilers {
+    struct Result { var files: [(String, Data)] = [] }
+    static func process(plan: ProjectPlan, info: inout [String: Any], log: (String) -> Void) throws -> Result {
+        var r = Result()
+        // Asset catalogs (minimal actool): AppIcon/imagesets -> loose PNGs, icon keys.
+        for cat in plan.xcassets { AssetCatalog.compile(cat, into: &r.files, info: &info, log: log) }
+        if !plan.storyboards.isEmpty {
+            log("note: \(plan.storyboards.count) storyboard/xib file(s): nib compiler not implemented yet; storyboard keys removed from Info.plist")
+            info.removeValue(forKey: "UIMainStoryboardFile")
+            info.removeValue(forKey: "UIMainStoryboardFile~ipad")
+            info.removeValue(forKey: "UILaunchStoryboardName")
+            if info["UILaunchScreen"] == nil { info["UILaunchScreen"] = [String: Any]() }
+        }
+        return r
+    }
+}
+
+/// Minimal actool replacement: copies image sets as loose PNGs named by image-set name (works for UIImage imageNamed:), and
+/// picks the largest AppIcon PNG as CFBundleIcons file entries.
+enum AssetCatalog {
+    static func compile(_ cat: URL, into files: inout [(String, Data)], info: inout [String: Any], log: (String) -> Void) {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(at: cat, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        var nsets = 0
+        var iconFiles: [String] = []
+        for case let u as URL in en where u.lastPathComponent == "Contents.json" {
+            let dir = u.deletingLastPathComponent()
+            guard let d = try? Data(contentsOf: u), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let imgs = j["images"] as? [[String: Any]] else { continue }
+            let ext = dir.pathExtension
+            if ext == "imageset" {
+                let base = String(dir.lastPathComponent.dropLast(9))
+                for im in imgs {
+                    guard let fn = im["filename"] as? String, let data = try? Data(contentsOf: dir.appendingPathComponent(fn)) else { continue }
+                    if let idiom = im["idiom"] as? String, idiom == "mac" { continue }
+                    if let app = im["appearances"] as? [[String: Any]], !app.isEmpty { continue }
+                    let scale = (im["scale"] as? String) ?? "1x"
+                    let fe = (fn as NSString).pathExtension
+                    let suffix = scale == "1x" ? "" : "@" + scale
+                    let name = base + suffix + "." + fe
+                    if !files.contains(where: { $0.0 == name }) { files.append((name, data)); }
+                }
+                nsets += 1
+            } else if ext == "appiconset" {
+                for im in imgs {
+                    guard let fn = im["filename"] as? String, let data = try? Data(contentsOf: dir.appendingPathComponent(fn)) else { continue }
+                    let name = "AppIcon-" + fn
+                    files.append((name, data)); iconFiles.append(name)
+                }
+            }
+        }
+        if !iconFiles.isEmpty {
+            let names = iconFiles.map { String($0.dropLast(4)) }
+            info["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": names, "CFBundleIconName": "AppIcon"]]
+        }
+        log("asset catalog \(cat.lastPathComponent): \(nsets) image set(s), \(iconFiles.count) app icon file(s) copied as loose files (no Assets.car)")
+    }
+}
