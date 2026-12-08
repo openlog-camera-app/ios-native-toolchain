@@ -26,4 +26,4 @@ jobs:
           name: projtest
           path: |
             ptest.log
-            ptout
+            ptout/*.ipa

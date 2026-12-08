@@ -4,7 +4,7 @@ ROOT=$PWD
 X=$(ls -d /Applications/Xcode_16.4.app); sudo xcode-select -s "$X"
 which xcodegen || brew install xcodegen
 chmod +x out-mac/odcc-test
-O=$ROOT/ptout; mkdir -p $O
+O=$ROOT/ptout; mkdir -p $O; trap "rm -rf $O/x $O/sdk.zip" EXIT
 bash tools/build_sdk.sh $ROOT/out-mac/clang-resource/include $O/sdk.zip
 mkdir -p $O/x && (cd $O/x && unzip -q ../sdk.zip)
 SUB=$O/x/iPhoneOS.sdk; RES=$O/x/clang
@@ -74,7 +74,7 @@ EOP
 xcodegen
 ls; cd $O/proj && (zip -qry ../demo-project.zip repo-main) ; cd $ROOT
 echo "=== swiftc-build projtest harness (macOS)"
-cd app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sources/ProjectPlan.swift Sources/ProjectBuilder.swift Tests/proj/main.swift -o $O/projtest 2>&1 | grep -v warning | head -30; cd $ROOT
+cd app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sources/ProjectPlan.swift Sources/ProjectBuilder.swift Tests/proj/main.swift -o $O/projtest 2>&1 | grep -v warning | head -30 || true; cd $ROOT
 echo "=== run from unzipped GitHub-style zip"
 mkdir -p $O/ex && unzip -q $O/demo-project.zip -d $O/ex
 $O/projtest $O/ex $ROOT/out-mac/odcc-test $SUB $RES 18.5 $O/Demo.ipa $O/work
