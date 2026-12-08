@@ -1,0 +1,48 @@
+name: llvm
+on:
+  workflow_dispatch:
+    inputs:
+      which:
+        description: 'mac, ios or both'
+        default: 'both'
+env:
+  LLVM_VER: 19.1.7
+jobs:
+  mac:
+    if: ${{ inputs.which != 'ios' }}
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: ~/ccache-mac, key: ccache-mac-${{ github.run_id }}, restore-keys: ccache-mac- }
+      - run: bash tools/build_llvm.sh mac 2>&1 | tee build-mac.log
+        env: { CCACHE_DIR: '~/ccache-mac' }
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: ~/ccache-mac, key: ccache-mac-${{ github.run_id }} }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: llvm-mac, path: out-mac }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: log-mac, path: build-mac.log }
+  ios:
+    if: ${{ inputs.which != 'mac' }}
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: ~/ccache-ios, key: ccache-ios-${{ github.run_id }}, restore-keys: ccache-ios- }
+      - run: bash tools/build_llvm.sh ios 2>&1 | tee build-ios.log
+        env: { CCACHE_DIR: '~/ccache-ios' }
+      - uses: actions/cache/save@v4
+        if: always()
+        with: { path: ~/ccache-ios, key: ccache-ios-${{ github.run_id }} }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: llvm-ios, path: out-ios }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: log-ios, path: build-ios.log }
