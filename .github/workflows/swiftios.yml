@@ -1,32 +1,41 @@
 name: swiftios
 on:
   workflow_dispatch:
+    inputs:
+      attempt:
+        description: "extra build-script flags"
+        default: ""
 jobs:
   try:
     runs-on: macos-15-intel
     timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
-      - shell: bash
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - name: fetch sources
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          set -x
           brew install cmake ninja || true
-          sudo xcode-select -s /Applications/Xcode_16.4.app
           mkdir -p ~/sw && cd ~/sw
           git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
           cd swift
           ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
-          cd ..; du -sh . ; ls
-          cd swift
-          ./utils/build-script --help | grep -iE 'host-target|iphoneos|--ios|stdlib-deployment|swift-darwin-supported' | head -30 || true
-      - shell: bash
+      - name: help
+        shell: bash
+        run: |
+          cd ~/sw/swift
+          ./utils/build-script --help > /tmp/help.txt 2>&1 || true
+          wc -l /tmp/help.txt
+          grep -nE 'host-target|iphoneos|--ios|stdlib-deployment|darwin-supported|skip-build|build-subdir|swift-darwin|build-swift-|llvm-targets|bootstrapping|swift-syntax|cross' /tmp/help.txt | cut -c1-200 | head -120 || true
+      - name: attempt
+        shell: bash
         run: |
           cd ~/sw/swift
           set +e
-          ./utils/build-script --release --host-target=iphoneos-arm64 --stdlib-deployment-targets= \
-            --skip-build-benchmarks --no-assertions --skip-test-swift --skip-test-cmark --skip-test-llvm \
-            --skip-build-libdispatch --skip-build-foundation --skip-build-xctest --skip-build-swiftpm \
-            --skip-build-llbuild --skip-build-swiftsyntax --skip-build-playgroundsupport \
-            --swift-darwin-supported-archs=arm64 --build-subdir=ios --jobs=4 2>&1 | tee /tmp/sb.log | tail -c 0
+          ./utils/build-script --release --host-target=iphoneos-arm64 --skip-build-benchmarks ${{ inputs.attempt }} --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 60
           echo "EXIT ${PIPESTATUS[0]}"
-          tail -80 /tmp/sb.log
