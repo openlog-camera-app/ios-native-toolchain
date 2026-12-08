@@ -188,15 +188,18 @@ final class ZipReader {
     func extract(to dir: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let base = dir.standardizedFileURL.path
         for e in entries {
-            if e.name.hasPrefix("/") || e.name.split(separator: "/").contains("..") { throw ZipError("unsafe path \(e.name)") }
-            let dest = dir.appendingPathComponent(e.name)
-            if !dest.standardizedFileURL.path.hasPrefix(base) { throw ZipError("unsafe path \(e.name)") }
+            let comps = e.name.split(separator: "/", omittingEmptySubsequences: true)
+            if e.name.hasPrefix("/") || comps.contains("..") || e.name.contains("\\") { throw ZipError("unsafe path \(e.name)") }
+            if comps.isEmpty { continue }
+            var dest = dir
+            for c in comps { dest.appendPathComponent(String(c)) }
             if e.isDirectory { try fm.createDirectory(at: dest, withIntermediateDirectories: true); continue }
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             let bytes = try contents(of: e)
             if (e.unixMode & 0o170000) == 0o120000 {
+                let target = String(decoding: bytes, as: UTF8.self)
+                if target.hasPrefix("/") || target.split(separator: "/").contains("..") { continue } // never create escaping symlinks
                 try? fm.removeItem(at: dest)
                 try fm.createSymbolicLink(atPath: dest.path, withDestinationPath: String(decoding: bytes, as: UTF8.self))
                 continue
