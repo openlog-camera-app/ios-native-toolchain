@@ -18,6 +18,8 @@ enum ProjectBuilder {
             if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not available yet.") }
         }
         for n in plan.notes { log("note: " + n) }
+        var plan = plan
+        if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
         let target = "arm64-apple-ios\(plan.minOS)"
         var objs: [String] = []
         let t0 = Date()
@@ -26,6 +28,10 @@ enum ProjectBuilder {
         for d in plan.headerDirs { common += ["-I", d.path] }
         for d in plan.defines { common += ["-D", d] }
         if let pre = plan.prefixHeader, fm.fileExists(atPath: pre.path) { common += ["-include", pre.path] }
+        let aliasDir = work.appendingPathComponent("aliases")
+        try fm.createDirectory(at: aliasDir, withIntermediateDirectories: true)
+        let nAlias = HeaderAliases.generate(root: plan.root, includeDirs: plan.headerDirs, aliasDir: aliasDir, log: log)
+        if nAlias > 0 { common += ["-I", aliasDir.path] }
         for (i, src) in plan.sources.enumerated() {
             let ext = src.pathExtension.lowercased()
             let obj = work.appendingPathComponent("\(i)-\(src.lastPathComponent).o").path

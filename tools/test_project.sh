@@ -74,7 +74,7 @@ EOP
 xcodegen
 ls; cd $O/proj && (zip -qry ../demo-project.zip repo-main) ; cd $ROOT
 echo "=== swiftc-build projtest harness (macOS)"
-cd app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sources/ProjectPlan.swift Sources/ProjectBuilder.swift Tests/proj/main.swift -o $O/projtest 2>&1 | grep -v warning | head -30 || true; cd $ROOT
+cd app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sources/ProjectPlan.swift Sources/ProjectBuilder.swift Sources/HeaderAliases.swift Tests/proj/main.swift -o $O/projtest 2>&1 | grep -v warning | head -30 || true; cd $ROOT
 echo "=== run from unzipped GitHub-style zip"
 mkdir -p $O/ex && unzip -q $O/demo-project.zip -d $O/ex
 $O/projtest $O/ex $ROOT/out-mac/odcc-test $SUB $RES 18.5 $O/Demo.ipa $O/work
