@@ -11,6 +11,7 @@ SUB=$O/x/iPhoneOS.sdk; RES=$O/x/clang
 echo "=== SDK check"; ls $SUB/System/Library/Frameworks | tr '\n' ' ' | cut -c1-600; echo
 for f in OpenGLES OpenAL AudioToolbox AVFoundation QuartzCore; do [ -d $SUB/System/Library/Frameworks/$f.framework/Headers ] && echo "headers OK: $f" || echo "headers MISSING: $f"; done
 ls $SUB/System/Library/Frameworks/OpenGLES.framework/ 2>&1 | head
+echo "=== rotation decls"; grep -rn "rotation;\|rotation:" $SUB/System/Library/Frameworks/*/Headers 2>/dev/null | grep -i "CGVector\|vector" | head; grep -rnE "\(CGVector\) *rotation|CGVector.*rotation" $SUB/System/Library/Frameworks/*/Headers $SUB/usr/include 2>/dev/null | head
 cd app && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Sources/ProjectPlan.swift Sources/ProjectBuilder.swift Sources/HeaderAliases.swift Tests/proj/main.swift -o $O/projtest 2>&1 | grep -v warning | head -40; cd $ROOT
 [ -x $O/projtest ] || { echo "PROJTEST BUILD FAILED"; exit 1; }
 # --- synthetic: app + static lib target (xcodegen dependency) + OpenGLES use
