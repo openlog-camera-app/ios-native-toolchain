@@ -1,0 +1,11 @@
+name: q
+on: workflow_dispatch
+jobs:
+  intel:
+    runs-on: macos-15-intel
+    steps:
+      - run: sysctl hw.ncpu hw.memsize; uname -m; ls -d /Applications/Xcode*; xcrun --sdk iphoneos --show-sdk-version
+  a26:
+    runs-on: macos-26
+    steps:
+      - run: sysctl hw.ncpu hw.memsize; uname -m; ls -d /Applications/Xcode*
