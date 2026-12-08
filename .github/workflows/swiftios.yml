@@ -1,0 +1,32 @@
+name: swiftios
+on:
+  workflow_dispatch:
+jobs:
+  try:
+    runs-on: macos-15-intel
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - shell: bash
+        run: |
+          set -x
+          brew install cmake ninja || true
+          sudo xcode-select -s /Applications/Xcode_16.4.app
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          cd swift
+          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -20
+          cd ..; du -sh . ; ls
+          cd swift
+          ./utils/build-script --help | grep -iE 'host-target|iphoneos|--ios|stdlib-deployment|swift-darwin-supported' | head -30
+      - shell: bash
+        run: |
+          cd ~/sw/swift
+          set +e
+          ./utils/build-script --release --host-target=iphoneos-arm64 --stdlib-deployment-targets= \
+            --skip-build-benchmarks --no-assertions --skip-test-swift --skip-test-cmark --skip-test-llvm \
+            --skip-build-libdispatch --skip-build-foundation --skip-build-xctest --skip-build-swiftpm \
+            --skip-build-llbuild --skip-build-swiftsyntax --skip-build-playgroundsupport \
+            --swift-darwin-supported-archs=arm64 --build-subdir=ios --jobs=4 2>&1 | tee /tmp/sb.log | tail -c 0
+          echo "EXIT ${PIPESTATUS[0]}"
+          tail -80 /tmp/sb.log
