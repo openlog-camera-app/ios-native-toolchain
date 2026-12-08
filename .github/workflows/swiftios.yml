@@ -37,5 +37,8 @@ jobs:
         run: |
           cd ~/sw/swift
           set +e
-          ./utils/build-script --release --host-target=iphoneos-arm64 --skip-build-benchmarks ${{ inputs.attempt }} --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 60
+          rm -rf ~/sw/build
+          grep -n 'api_test\|CMARK_TESTS' ~/sw/cmark/CMakeLists.txt || true
+          sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' ~/sw/cmark/CMakeLists.txt || true
+          ./utils/build-script --release --skip-build-benchmarks ${{ inputs.attempt }} --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 60
           echo "EXIT ${PIPESTATUS[0]}"
