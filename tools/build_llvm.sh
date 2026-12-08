@@ -23,7 +23,7 @@ COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_
   -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 OUT=$ROOT/out-$MODE; mkdir -p $OUT
 if [ "$MODE" = mac ]; then
-  cmake -S $S/llvm -B $W/b-mac "${COMMON[@]}" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+  cmake -S $S/llvm -B $W/b-mac "${COMMON[@]}" -DCMAKE_OSX_ARCHITECTURES=$(uname -m) -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
   time ninja -C $W/b-mac odcc-test clang-resource-headers
   cp $W/b-mac/bin/odcc-test $OUT/
   mkdir -p $OUT/clang-resource && cp -R $W/b-mac/lib/clang/*/include $OUT/clang-resource/

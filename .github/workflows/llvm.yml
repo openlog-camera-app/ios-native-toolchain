@@ -10,7 +10,7 @@ env:
 jobs:
   mac:
     if: ${{ inputs.which != 'ios' }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
           path: build-mac.log
   ios:
     if: ${{ inputs.which != 'mac' }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
