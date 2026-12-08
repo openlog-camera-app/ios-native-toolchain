@@ -21,6 +21,19 @@ struct ProjectPlan {
     var arc: Bool? = nil            // nil = unknown
     var fileFlags: [String: [String]] = [:]
     var otherFlags: [String] = []
+    var libs: [BuildUnit] = []      // static-library targets the app depends on (same or referenced projects)
+    var ldFlags: [String] = []      // extra linker args from OTHER_LDFLAGS / linked dylibs
+}
+
+/// One compile unit (a static-library target). Objects are linked straight into the app (equivalent to -all_load).
+struct BuildUnit {
+    var name: String
+    var sources: [URL] = []
+    var fileFlags: [String: [String]] = [:]
+    var defines: [String] = []
+    var prefixHeader: URL?
+    var arc: Bool? = nil
+    var otherFlags: [String] = []
 }
 
 enum ProjectScanner {
@@ -101,20 +114,18 @@ enum ProjectScanner {
 
     // MARK: pbxproj
 
-    static func fromXcodeproj(_ xp: URL, root: URL) throws -> ProjectPlan? {
-        let data = try Data(contentsOf: xp.appendingPathComponent("project.pbxproj"))
-        guard let top = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
-              let objs = top["objects"] as? [String: [String: Any]], let rootID = top["rootObject"] as? String,
-              let proj = objs[rootID], let targets = proj["targets"] as? [String] else { return nil }
-        let tid = targets.first { (objs[$0]?["productType"] as? String) == "com.apple.product-type.application" }
-        guard let tid, let target = objs[tid] else { return nil }
-        let projDir = xp.deletingLastPathComponent()
-
-        // parent map for group path resolution
-        var parent: [String: String] = [:]
-        for (id, o) in objs { if let ch = o["children"] as? [String] { for c in ch { parent[c] = id } } }
+    final class PBX {
+        let xp: URL; let objs: [String: [String: Any]]; let rootID: String; let proj: [String: Any]
+        let projDir: URL; var parent: [String: String] = [:]
+        init?(_ xp: URL) {
+            guard let data = try? Data(contentsOf: xp.appendingPathComponent("project.pbxproj")),
+                  let top = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+                  let o = top["objects"] as? [String: [String: Any]], let r = top["rootObject"] as? String, let p = o[r] else { return nil }
+            self.xp = xp; objs = o; rootID = r; proj = p; projDir = xp.deletingLastPathComponent()
+            for (id, ob) in o { if let ch = ob["children"] as? [String] { for c in ch { parent[c] = id } } }
+        }
+        var targets: [String] { (proj["targets"] as? [String]) ?? [] }
         func resolve(_ id: String) -> URL? {
-            guard let o = objs[id] else { return nil }
             var comps: [String] = []
             var cur: String? = id
             var base = projDir
@@ -127,87 +138,180 @@ enum ProjectScanner {
                 if let p = path { comps.insert(p, at: 0) }
                 cur = parent[c]
                 if cur == nil || objs[cur!]?["isa"] as? String == "PBXProject" { break }
-                _ = o
             }
             var u = base
             for c in comps { u.appendPathComponent(c) }
             return u
         }
+        func configSettings(_ o: [String: Any]) -> [String: Any] {
+            guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
+            let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
+            if let pick, let bs = objs[pick]?["buildSettings"] as? [String: Any] { return bs }
+            return [:]
+        }
+    }
+
+    static func strOf(_ v: Any?) -> String? { if let s = v as? String { return s }; if let a = v as? [String] { return a.joined(separator: " ") }; return nil }
+    static func listOf(_ v: Any?) -> [String] { if let a = v as? [String] { return a }; return strOf(v)?.split(separator: " ").map(String.init) ?? [] }
+    static func isStaticLib(_ o: [String: Any]) -> Bool { (o["productType"] as? String) == "com.apple.product-type.library.static" }
+
+    static func fromXcodeproj(_ xp: URL, root: URL) throws -> ProjectPlan? {
+        guard let main = PBX(xp) else { return nil }
+        let tid = main.targets.first { (main.objs[$0]?["productType"] as? String) == "com.apple.product-type.application" }
+        guard let tid, let target = main.objs[tid] else { return nil }
+        let projDir = main.projDir
+        let psettings = main.configSettings(main.proj)
+        let settings = main.configSettings(target)
+        func setting(_ k: String) -> Any? { settings[k] ?? psettings[k] }
+        let str = strOf
 
         var p = ProjectPlan(root: root)
         p.kind = "xcodeproj"
         p.name = (target["productName"] as? String) ?? (target["name"] as? String) ?? "App"
-        // build settings from the first (Release preferred) config
-        var settings: [String: Any] = [:]
-        if let cl = target["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] {
-            let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
-            if let pick, let bs = objs[pick]?["buildSettings"] as? [String: Any] { settings = bs }
-        }
-        var psettings: [String: Any] = [:]
-        if let cl = proj["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] {
-            let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
-            if let pick, let bs = objs[pick]?["buildSettings"] as? [String: Any] { psettings = bs }
-        }
-        func setting(_ k: String) -> Any? { settings[k] ?? psettings[k] }
-        func str(_ v: Any?) -> String? { if let s = v as? String { return s }; if let a = v as? [String] { return a.joined(separator: " ") }; return nil }
         if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) { p.bundleID = b.replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: p.name).replacingOccurrences(of: "$(PRODUCT_NAME)", with: p.name).replacingOccurrences(of: "${PRODUCT_NAME:rfc1034identifier}", with: p.name) }
         if let d = str(setting("IPHONEOS_DEPLOYMENT_TARGET")) { p.minOS = d }
         if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(ip.replacingOccurrences(of: "$(SRCROOT)/", with: "")) }
         if let pn = str(setting("PRODUCT_NAME")), !pn.contains("$") { p.name = pn }
         if let pre = str(setting("GCC_PREFIX_HEADER")) { p.prefixHeader = projDir.appendingPathComponent(pre.replacingOccurrences(of: "$(SRCROOT)/", with: "")) }
-        if let defs = setting("GCC_PREPROCESSOR_DEFINITIONS") {
-            let arr = (defs as? [String]) ?? (str(defs)?.split(separator: " ").map(String.init) ?? [])
-            p.defines = arr.filter { !$0.contains("$(") }
-        }
-        if let v = str(setting("CLANG_ENABLE_OBJC_ARC")) { p.arc = (v.uppercased() == "YES") } else { p.arc = nil }
-        if let o = setting("OTHER_CFLAGS") {
-            let arr = (o as? [String]) ?? (str(o)?.split(separator: " ").map(String.init) ?? [])
-            p.otherFlags = arr.filter { !$0.contains("$(") && !$0.contains("${") }.map { $0.replacingOccurrences(of: "\"", with: "") }
-        }
+
         var hdr = Set<String>()
-        for key in ["HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"] {
-            guard let h = setting(key) else { continue }
-            let arr = (h as? [String]) ?? (str(h)?.split(separator: " ").map(String.init) ?? [])
-            for x in arr where !x.contains("$(inherited)") && !x.contains("$(SDKROOT)") && !x.contains("$(DEVELOPER") {
-                var c = x.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$(SRCROOT)", with: projDir.path).replacingOccurrences(of: "${SRCROOT}", with: projDir.path).replacingOccurrences(of: "$(PROJECT_DIR)", with: projDir.path).replacingOccurrences(of: "${PROJECT_DIR}", with: projDir.path)
-                var recursive = false
-                if c.hasSuffix("/**") { c.removeLast(3); recursive = true } else if c.hasSuffix("/*") { c.removeLast(2); recursive = true }
-                let full = c.hasPrefix("/") ? c : projDir.appendingPathComponent(c).standardized.path
-                hdr.insert(full)
-                if recursive { for u in walk(URL(fileURLWithPath: full)) where (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { hdr.insert(u.path) } }
-            }
-        }
         var fws = Set<String>(["Foundation", "UIKit", "CoreGraphics"])
-        for ph in (target["buildPhases"] as? [String]) ?? [] {
-            guard let phase = objs[ph], let isa = phase["isa"] as? String, let files = phase["files"] as? [String] else { continue }
-            for bf in files {
-                guard let ref = objs[bf]?["fileRef"] as? String, let fo = objs[ref] else { continue }
-                let cflags = ((objs[bf]?["settings"] as? [String: Any])?["COMPILER_FLAGS"] as? String)?.split(separator: " ").map(String.init) ?? []
-                if isa == "PBXFrameworksBuildPhase" {
-                    if let n = (fo["name"] as? String) ?? (fo["path"] as? String), n.hasSuffix(".framework") { fws.insert(String(n.dropLast(10))) }
-                    continue
-                }
-                if fo["isa"] as? String == "PBXVariantGroup" {
-                    for c in (fo["children"] as? [String]) ?? [] { if let u = resolve(c) { p.resources.append(u) } }
-                    continue
-                }
-                guard let u = resolve(ref) else { continue }
-                let e = u.pathExtension.lowercased()
-                if isa == "PBXSourcesBuildPhase" {
-                    if srcExt.contains(e) { p.sources.append(u); hdr.insert(u.deletingLastPathComponent().path); if !cflags.isEmpty { p.fileFlags[u.path] = cflags } }
-                    else if e == "swift" { p.swiftSources.append(u) }
-                } else if isa == "PBXResourcesBuildPhase" {
-                    if e == "storyboard" || e == "xib" { p.storyboards.append(u) }
-                    else if e == "xcassets" { p.xcassets.append(u) }
-                    else { p.resources.append(u) }
+        var ldflags: [String] = []
+        var loaded: [String: PBX] = [main.xp.standardized.path: main]
+        var seenUnits = Set<String>()
+        var libs: [BuildUnit] = []
+        var notes: [String] = []
+
+        func headerDirs(_ ctx: PBX, _ get: (String) -> Any?) {
+            for key in ["HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"] {
+                guard let h = get(key) else { continue }
+                let pd = ctx.projDir.path
+                for x in listOf(h) where !x.contains("$(inherited)") && !x.contains("$(SDKROOT)") && !x.contains("$(DEVELOPER") {
+                    var c = x.replacingOccurrences(of: "\"", with: "").replacingOccurrences(of: "$(SRCROOT)", with: pd).replacingOccurrences(of: "${SRCROOT}", with: pd).replacingOccurrences(of: "$(PROJECT_DIR)", with: pd).replacingOccurrences(of: "${PROJECT_DIR}", with: pd)
+                    var recursive = false
+                    if c.hasSuffix("/**") { c.removeLast(3); recursive = true } else if c.hasSuffix("/*") { c.removeLast(2); recursive = true }
+                    let full = c.hasPrefix("/") ? c : ctx.projDir.appendingPathComponent(c).standardized.path
+                    hdr.insert(full)
+                    if recursive { for u in walk(URL(fileURLWithPath: full)) where (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { hdr.insert(u.path) } }
                 }
             }
         }
-        // add every header's directory under the project dir so quoted/angle includes resolve
+
+        /// Collect one target's sources/frameworks/ldflags. Returns its unit and the library targets it needs.
+        func collect(_ ctx: PBX, _ tgt: [String: Any], isApp: Bool) -> (BuildUnit, [(PBX, String)]) {
+            let ts = ctx.configSettings(tgt); let ps = ctx.configSettings(ctx.proj)
+            func get(_ k: String) -> Any? { ts[k] ?? ps[k] }
+            var u = BuildUnit(name: (tgt["name"] as? String) ?? "lib")
+            if let pre = str(get("GCC_PREFIX_HEADER")) { u.prefixHeader = ctx.projDir.appendingPathComponent(pre.replacingOccurrences(of: "$(SRCROOT)/", with: "").replacingOccurrences(of: "$(PROJECT_DIR)/", with: "")) }
+            if let defs = get("GCC_PREPROCESSOR_DEFINITIONS") { u.defines = listOf(defs).filter { !$0.contains("$(") } }
+            if let v = str(get("CLANG_ENABLE_OBJC_ARC")) { u.arc = (v.uppercased() == "YES") }
+            if let o = get("OTHER_CFLAGS") { u.otherFlags = listOf(o).filter { !$0.contains("$(") && !$0.contains("${") }.map { $0.replacingOccurrences(of: "\"", with: "") } }
+            headerDirs(ctx, get)
+            // linker flags (-lfoo, -framework X, -ObjC)
+            if let lf = get("OTHER_LDFLAGS") {
+                let a = listOf(lf).map { $0.replacingOccurrences(of: "\"", with: "") }
+                var i = 0
+                while i < a.count {
+                    let t = a[i]
+                    if (t == "-framework" || t == "-weak_framework") && i + 1 < a.count { fws.insert(a[i + 1]); i += 2; continue }
+                    if t.hasPrefix("-l") && t.count > 2 && !t.contains("$") { ldflags.append(t) }
+                    else if t == "-ObjC" || t == "-all_load" { ldflags.append(t) }
+                    i += 1
+                }
+            }
+            var need: [(PBX, String)] = []
+            func addTarget(_ c: PBX, _ id: String) { need.append((c, id)) }
+            // explicit target dependencies
+            for d in (tgt["dependencies"] as? [String]) ?? [] {
+                guard let dep = ctx.objs[d] else { continue }
+                if let t = dep["target"] as? String { addTarget(ctx, t); continue }
+                if let px = dep["targetProxy"] as? String, let proxy = ctx.objs[px], let rid = proxy["remoteGlobalIDString"] as? String {
+                    if let c = containerCtx(ctx, proxy["containerPortal"] as? String) { addTarget(c, rid) }
+                }
+            }
+            for ph in (tgt["buildPhases"] as? [String]) ?? [] {
+                guard let phase = ctx.objs[ph], let isa = phase["isa"] as? String, let files = phase["files"] as? [String] else { continue }
+                if isa == "PBXFrameworksBuildPhase" {
+                    for bf in files {
+                        guard let ref = ctx.objs[bf]?["fileRef"] as? String, let fo = ctx.objs[ref] else { continue }
+                        let fisa = fo["isa"] as? String
+                        let n = (fo["name"] as? String) ?? (fo["path"] as? String) ?? ""
+                        if fisa == "PBXReferenceProxy" {
+                            if let rr = fo["remoteRef"] as? String, let proxy = ctx.objs[rr], let rid = proxy["remoteGlobalIDString"] as? String,
+                               let c = containerCtx(ctx, proxy["containerPortal"] as? String) {
+                                if let t = c.targets.first(where: { (c.objs[$0]?["productReference"] as? String) == rid }) { addTarget(c, t) } else { addTarget(c, rid) }
+                            }
+                        } else if n.hasSuffix(".framework") { fws.insert(String(n.dropLast(10))) }
+                        else if n.hasSuffix(".dylib") || n.hasSuffix(".tbd") {
+                            var l = (n as NSString).deletingPathExtension; if l.hasPrefix("lib") { l.removeFirst(3) }; ldflags.append("-l" + l)
+                        } else if n.hasSuffix(".a") {
+                            if let t = ctx.targets.first(where: { (ctx.objs[$0]?["productReference"] as? String) == ref }) { addTarget(ctx, t) }
+                            else if let t = ctx.targets.first(where: { isStaticLib(ctx.objs[$0] ?? [:]) && "lib\((ctx.objs[$0]?["productName"] as? String) ?? (ctx.objs[$0]?["name"] as? String) ?? "").a" == n }) { addTarget(ctx, t) }
+                            else { notes.append("linked library \(n) has no matching static-library target; not built") }
+                        }
+                    }
+                    continue
+                }
+                guard isa == "PBXSourcesBuildPhase" else { continue }
+                for bf in files {
+                    guard let ref = ctx.objs[bf]?["fileRef"] as? String, let fo = ctx.objs[ref], let url = ctx.resolve(ref) else { continue }
+                    if fo["isa"] as? String == "PBXVariantGroup" { continue }
+                    let cflags = ((ctx.objs[bf]?["settings"] as? [String: Any])?["COMPILER_FLAGS"] as? String)?.split(separator: " ").map(String.init) ?? []
+                    let e = url.pathExtension.lowercased()
+                    if srcExt.contains(e) { u.sources.append(url); hdr.insert(url.deletingLastPathComponent().path); if !cflags.isEmpty { u.fileFlags[url.path] = cflags } }
+                    else if e == "swift" && isApp { p.swiftSources.append(url) }
+                }
+            }
+            return (u, need)
+        }
+        func containerCtx(_ ctx: PBX, _ portal: String?) -> PBX? {
+            guard let portal else { return nil }
+            if portal == ctx.rootID { return ctx }
+            guard let u = ctx.resolve(portal) else { return nil }
+            let key = u.standardized.path
+            if let c = loaded[key] { return c }
+            guard let c = PBX(u) else { notes.append("referenced project \(u.lastPathComponent) not readable"); return nil }
+            loaded[key] = c; return c
+        }
+        func visit(_ ctx: PBX, _ tid: String, depth: Int) {
+            guard depth < 8, let t = ctx.objs[tid], isStaticLib(t) else { return }
+            let key = ctx.xp.standardized.path + "#" + tid
+            if !seenUnits.insert(key).inserted { return }
+            let (u, need) = collect(ctx, t, isApp: false)
+            for (c, id) in need { visit(c, id, depth: depth + 1) }
+            if !u.sources.isEmpty { libs.append(u) }
+        }
+
+        // app target: unit + resources
+        let (appUnit, need) = collect(main, target, isApp: true)
+        p.sources = appUnit.sources; p.fileFlags = appUnit.fileFlags
+        p.defines = appUnit.defines; p.arc = appUnit.arc; p.otherFlags = appUnit.otherFlags
+        if appUnit.prefixHeader != nil { p.prefixHeader = appUnit.prefixHeader }
+        for (c, id) in need { visit(c, id, depth: 0) }
+        for ph in (target["buildPhases"] as? [String]) ?? [] {
+            guard let phase = main.objs[ph], (phase["isa"] as? String) == "PBXResourcesBuildPhase", let files = phase["files"] as? [String] else { continue }
+            for bf in files {
+                guard let ref = main.objs[bf]?["fileRef"] as? String, let fo = main.objs[ref] else { continue }
+                if fo["isa"] as? String == "PBXVariantGroup" {
+                    for c in (fo["children"] as? [String]) ?? [] { if let u = main.resolve(c) { p.resources.append(u) } }
+                    continue
+                }
+                guard let u = main.resolve(ref) else { continue }
+                let e = u.pathExtension.lowercased()
+                if e == "storyboard" || e == "xib" { p.storyboards.append(u) }
+                else if e == "xcassets" { p.xcassets.append(u) }
+                else { p.resources.append(u) }
+            }
+        }
+        // every header directory in the repo, so quoted/angle includes resolve across targets
         for u in walk(root) where ["h", "hpp"].contains(u.pathExtension.lowercased()) { hdr.insert(u.deletingLastPathComponent().path) }
-        hdr.insert(projDir.path)
+        for c in loaded.values { hdr.insert(c.projDir.path) }
         p.headerDirs = hdr.sorted().map { URL(fileURLWithPath: $0) }
         p.frameworks = fws.sorted()
+        p.libs = libs
+        p.ldFlags = Array(NSOrderedSet(array: ldflags)) as? [String] ?? ldflags
+        p.notes += notes
+        if !libs.isEmpty { p.notes.append("static library targets: " + libs.map { "\($0.name) (\($0.sources.count) files)" }.joined(separator: ", ")) }
         if p.sources.isEmpty && p.swiftSources.isEmpty { return nil }
         return p
     }

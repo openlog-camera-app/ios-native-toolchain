@@ -24,49 +24,61 @@ enum ProjectBuilder {
         var objs: [String] = []
         let t0 = Date()
         var common = ["-target", target, "-isysroot", t.sdk, "-resource-dir", t.resourceDir, "-O1",
-                      "-Wno-everything", "-fmodules-disable-diagnostic-validation"]
+                      "-Wno-everything", "-fmodules-disable-diagnostic-validation",
+                      "-Wno-error", "-Wno-implicit-function-declaration", "-Wno-incompatible-pointer-types", "-Wno-int-conversion",
+                      "-Wno-return-type", "-Wno-implicit-int", "-Wno-deprecated-non-prototype", "-Wno-incompatible-function-pointer-types",
+                      "-Wno-error=implicit-function-declaration", "-Wno-error=int-conversion", "-Wno-error=incompatible-pointer-types"]
         for d in plan.headerDirs { common += ["-I", d.path] }
-        for d in plan.defines { common += ["-D", d] }
-        if let pre = plan.prefixHeader, fm.fileExists(atPath: pre.path) { common += ["-include", pre.path] }
         let aliasDir = work.appendingPathComponent("aliases")
         try fm.createDirectory(at: aliasDir, withIntermediateDirectories: true)
         let nAlias = HeaderAliases.generate(root: plan.root, includeDirs: plan.headerDirs, aliasDir: aliasDir, log: log)
         if nAlias > 0 { common += ["-I", aliasDir.path] }
-        for (i, src) in plan.sources.enumerated() {
+        var units = [BuildUnit(name: plan.name, sources: plan.sources, fileFlags: plan.fileFlags, defines: plan.defines, prefixHeader: plan.prefixHeader, arc: plan.arc, otherFlags: plan.otherFlags)]
+        units += plan.libs
+        var idx = 0
+        for unit in units {
+          if units.count > 1 { log("target \(unit.name): \(unit.sources.count) file(s)") }
+          var ucommon = common
+          for d in unit.defines { ucommon += ["-D", d] }
+          if let pre = unit.prefixHeader, fm.fileExists(atPath: pre.path) { ucommon += ["-include", pre.path] }
+          for src in unit.sources {
+            idx += 1
             let ext = src.pathExtension.lowercased()
-            let obj = work.appendingPathComponent("\(i)-\(src.lastPathComponent).o").path
+            let obj = work.appendingPathComponent("\(idx)-\(src.lastPathComponent).o").path
             let objcLike = ext == "m" || ext == "mm"
-            let flags = plan.fileFlags[src.path] ?? []
-            // ARC decision: per-file flag wins, then project setting, else unknown (try ARC-off first like old Xcode, retry ARC on failure)
+            let flags = unit.fileFlags[src.path] ?? []
+            // ARC decision: per-file flag wins, then target setting. Xcode's default for an unset setting is MRC, so an
+            // xcodeproj project never retries in the other mode. Only the settings-less fallback scan tries both.
             var arcOrder: [Bool]
             if flags.contains("-fno-objc-arc") { arcOrder = [false] }
             else if flags.contains("-fobjc-arc") { arcOrder = [true] }
-            else if let a = plan.arc { arcOrder = [a] }
-            else { arcOrder = plan.kind == "fallback" ? [true, false] : [false, true] }
+            else if let a = unit.arc { arcOrder = [a] }
+            else { arcOrder = plan.kind == "fallback" ? [true, false] : [false] }
             if !objcLike { arcOrder = [false] }
-            var lastRC: Int32 = 0; var lastOut = ""
+            var errs: [String] = []
             var ok = false
             for (n, arc) in arcOrder.enumerated() {
-                var args = common
+                var args = ucommon
                 if arc { args += ["-fobjc-arc"] }
-                args += plan.otherFlags + flags.filter { $0 != "-fno-objc-arc" && $0 != "-fobjc-arc" }
+                args += unit.otherFlags + flags.filter { $0 != "-fno-objc-arc" && $0 != "-fobjc-arc" }
                 if ext == "mm" || ext == "cpp" || ext == "cc" || ext == "cxx" { args += ["-std=gnu++17", "-stdlib=libc++"] }
                 if ext == "m" || ext == "c" { args += ["-std=gnu11"] }
                 args += ["-c", src.path, "-o", obj]
                 log("clang \(src.lastPathComponent)" + (objcLike ? (arc ? " (ARC)" : " (MRC)") : ""))
                 let (rc, out) = t.cc(args)
-                lastRC = rc; lastOut = out
                 if rc == 0 { if !out.isEmpty && n == 0 { log(out) }; ok = true; break }
+                errs.append("--- errors compiling \(src.lastPathComponent) as \(arc ? "ARC" : "MRC") (rc=\(rc)):\n" + out)
                 if n + 1 < arcOrder.count { log("  failed, retrying with \(arcOrder[n + 1] ? "ARC" : "MRC")") }
             }
-            if !ok { if !lastOut.isEmpty { log(lastOut) }; throw ZipError("compile failed: \(src.lastPathComponent) (rc=\(lastRC))") }
+            if !ok { for e in errs { log(e) }; throw ZipError("compile failed: \(src.lastPathComponent)") }
             objs.append(obj)
+          }
         }
         log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
         let exeName = IPAPackager.safeName(plan.name).replacingOccurrences(of: " ", with: "")
         let exe = work.appendingPathComponent(exeName).path
         var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
-                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
+                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
         for fw in plan.frameworks { largs += ["-framework", fw] }
         let (lrc, lout) = t.ld(largs)
         if !lout.isEmpty { log(lout) }
