@@ -1,0 +1,30 @@
+name: app
+on:
+  workflow_dispatch:
+    inputs:
+      llvm_run_id:
+        description: run id of a successful llvm workflow (artifact llvm-ios). Empty = build app without toolchain
+        default: ''
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download toolchain artifact
+        if: ${{ inputs.llvm_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: llvm-ios
+          path: out-ios
+          run-id: ${{ inputs.llvm_run_id }}
+          github-token: ${{ github.token }}
+      - name: build
+        run: bash tools/build_app.sh 2>&1 | tee build-app.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-out
+          path: |
+            outapp
+            build-app.log

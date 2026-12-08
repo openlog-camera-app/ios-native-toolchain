@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+ROOT=$PWD
+X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
+which xcodegen || brew install xcodegen
+mkdir -p outapp
+cd app
+echo "== macOS self-test of zip/IPA writer"
+mkdir -p /tmp/zt && swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/main.swift -o /tmp/zt/ziptest
+/tmp/zt/ziptest /tmp/zt/work | tail -12
+(cd /tmp/zt/work && unzip -tq "Test App.ipa" && unzip -Z "Test App.ipa" | head -8 && plutil -lint extracted/Payload/*/Info.plist)
+cp "/tmp/zt/work/Test App.ipa" $ROOT/outapp/ziptest-sample.ipa
+cp project.base.yml project.yml
+if [ -f $ROOT/out-ios/libodcc.dylib ]; then
+  echo "== bundling toolchain"
+  FW=Frameworks/odcc.framework; mkdir -p $FW
+  cp $ROOT/out-ios/libodcc.dylib $FW/odcc
+  install_name_tool -id @rpath/odcc.framework/odcc $FW/odcc
+  cat > $FW/Info.plist <<'EOP'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>odcc</string><key>CFBundleIdentifier</key><string>dev.nativeipa.odcc</string>
+<key>CFBundleName</key><string>odcc</string><key>CFBundlePackageType</key><string>FMWK</string><key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string><key>MinimumOSVersion</key><string>15.0</string><key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+</dict></plist>
+EOP
+  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip
+  cat >> project.yml <<'EOP'
+    dependencies:
+      - framework: Frameworks/odcc.framework
+        embed: true
+        codeSign: false
+        link: false
+    sources:
+      - path: Sources
+      - path: sdk.zip
+        buildPhase: resources
+EOP
+  # replace the base 'sources' block (python keeps yaml valid)
+  python3 - <<'EOP'
+import re
+s=open('project.yml').read()
+first=s.index("    sources:\n      - path: Sources\n    info:")
+s=s[:first]+"    info:"+s[first+len("    sources:\n      - path: Sources\n    info:"):]
+open('project.yml','w').write(s)
+EOP
+fi
+xcodegen generate
+xcodebuild -project NativeIPA.xcodeproj -scheme NativeIPA -configuration Release -sdk iphoneos -derivedDataPath build \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
+APP=build/Build/Products/Release-iphoneos/NativeIPA.app
+ls -la $APP; ls -la $APP/Frameworks 2>/dev/null || true
+mkdir -p ipa/Payload && cp -R $APP ipa/Payload/ && (cd ipa && zip -qry -X $ROOT/outapp/NativeIPA.ipa Payload)
+unzip -tq $ROOT/outapp/NativeIPA.ipa; ls -la $ROOT/outapp
+file $APP/NativeIPA; vtool -show-build $APP/NativeIPA | head -8
