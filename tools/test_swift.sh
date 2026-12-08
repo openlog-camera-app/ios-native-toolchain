@@ -31,8 +31,9 @@ ls -la $O/hello_swift.o; file $O/hello_swift.o
 echo "=== B. the frontend command line swiftc uses"
 swiftc -### -sdk $SUB -target arm64-apple-ios15.0 -parse-as-library -O -module-name HelloSwift -c samples/hello.swift -o $O/hello_swift.o 2>&1 | head -3 | cut -c1-1500
 echo "=== C. link with OUR lld (odcc-test ld)"
+FE0=$(xcrun -f swift-frontend); TCL=$(dirname $FE0)/../lib/swift/iphoneos; ls -la $TCL | head -20
 chmod +x out-mac/odcc-test
-out-mac/odcc-test ld -arch arm64 -platform_version ios 15.0 18.5 -syslibroot $SUB -o $O/HelloSwift $O/hello_swift.o -lSystem -lobjc -L$SUB/usr/lib/swift -rpath /usr/lib/swift -framework Foundation -framework UIKit -lswiftCore 2>&1 | tail -15
+out-mac/odcc-test ld -arch arm64 -platform_version ios 15.0 18.5 -syslibroot $SUB -o $O/HelloSwift $O/hello_swift.o -lSystem -lobjc -L$SUB/usr/lib/swift -rpath /usr/lib/swift -framework Foundation -framework UIKit -lswiftCore -L$TCL -lswiftCompatibility56 -lswiftCompatibilityPacks -lswiftCompatibilityConcurrency 2>&1 | tail -15
 file $O/HelloSwift; otool -L $O/HelloSwift | head -20; vtool -show-build $O/HelloSwift | head -8
 echo "=== D. swift-frontend binary facts (what we would have to cross-build)"
 FE=$(xcrun -f swift-frontend); ls -la $FE; otool -L $FE | head -12
