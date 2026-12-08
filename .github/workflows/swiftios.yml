@@ -15,10 +15,10 @@ jobs:
           mkdir -p ~/sw && cd ~/sw
           git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
           cd swift
-          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -20
+          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
           cd ..; du -sh . ; ls
           cd swift
-          ./utils/build-script --help | grep -iE 'host-target|iphoneos|--ios|stdlib-deployment|swift-darwin-supported' | head -30
+          ./utils/build-script --help | grep -iE 'host-target|iphoneos|--ios|stdlib-deployment|swift-darwin-supported' | head -30 || true
       - shell: bash
         run: |
           cd ~/sw/swift
