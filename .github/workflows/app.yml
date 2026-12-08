@@ -26,6 +26,7 @@ jobs:
         if: always()
         with:
           name: app-out
+          retention-days: 1
           path: |
             outapp
             build-app.log
