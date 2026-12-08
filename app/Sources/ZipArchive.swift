@@ -1,0 +1,202 @@
+import Foundation
+import Compression
+
+struct ZipError: LocalizedError {
+    let message: String
+    init(_ m: String) { message = m }
+    var errorDescription: String? { message }
+}
+
+enum CRC32 {
+    static let table: [UInt32] = (0..<256).map { i -> UInt32 in
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1) }
+        return c
+    }
+    static func checksum(_ data: Data) -> UInt32 {
+        var c: UInt32 = 0xFFFFFFFF
+        data.withUnsafeBytes { (p: UnsafeRawBufferPointer) in
+            for b in p { c = table[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) }
+        }
+        return c ^ 0xFFFFFFFF
+    }
+}
+
+private func rawDeflate(_ src: Data) -> Data? {
+    if src.count < 32 { return nil }
+    let cap = src.count + src.count / 8 + 1024
+    var dst = Data(count: cap)
+    let n: Int = dst.withUnsafeMutableBytes { (d: UnsafeMutableRawBufferPointer) -> Int in
+        src.withUnsafeBytes { (s: UnsafeRawBufferPointer) -> Int in
+            compression_encode_buffer(d.bindMemory(to: UInt8.self).baseAddress!, cap,
+                                      s.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                      nil, COMPRESSION_ZLIB)
+        }
+    }
+    if n == 0 || n >= src.count { return nil }
+    return Data(dst.prefix(n))
+}
+
+private func rawInflate(_ src: Data, expected: Int) -> Data? {
+    if expected == 0 { return Data() }
+    var dst = Data(count: expected)
+    let n: Int = dst.withUnsafeMutableBytes { (d: UnsafeMutableRawBufferPointer) -> Int in
+        src.withUnsafeBytes { (s: UnsafeRawBufferPointer) -> Int in
+            compression_decode_buffer(d.bindMemory(to: UInt8.self).baseAddress!, expected,
+                                      s.bindMemory(to: UInt8.self).baseAddress!, src.count,
+                                      nil, COMPRESSION_ZLIB)
+        }
+    }
+    return n == expected ? dst : nil
+}
+
+final class ZipWriter {
+    private struct Entry {
+        var name: String; var crc: UInt32; var csize: UInt32; var usize: UInt32
+        var method: UInt16; var offset: UInt32; var mode: UInt16; var isDir: Bool
+    }
+    private var out = Data()
+    private var entries: [Entry] = []
+    private let dosTime: UInt16
+    private let dosDate: UInt16
+
+    init(date: Date = Date()) {
+        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        let y = max(1980, c.year ?? 1980)
+        dosDate = UInt16(((y - 1980) << 9) | ((c.month ?? 1) << 5) | (c.day ?? 1))
+        dosTime = UInt16(((c.hour ?? 0) << 11) | ((c.minute ?? 0) << 5) | ((c.second ?? 0) / 2))
+    }
+
+    private func u16(_ v: UInt16) { out.append(UInt8(v & 0xFF)); out.append(UInt8(v >> 8)) }
+    private func u32(_ v: UInt32) { u16(UInt16(v & 0xFFFF)); u16(UInt16(v >> 16)) }
+
+    func addDirectory(_ name: String, mode: UInt16 = 0o755) {
+        let n = name.hasSuffix("/") ? name : name + "/"
+        write(name: n, data: Data(), mode: mode, isDir: true, allowCompress: false)
+    }
+
+    func addFile(_ name: String, data: Data, mode: UInt16 = 0o644) {
+        write(name: name, data: data, mode: mode, isDir: false, allowCompress: true)
+    }
+
+    private func write(name: String, data: Data, mode: UInt16, isDir: Bool, allowCompress: Bool) {
+        let nameData = Data(name.utf8)
+        let crc = CRC32.checksum(data)
+        var payload = data
+        var method: UInt16 = 0
+        if allowCompress, let d = rawDeflate(data) { payload = d; method = 8 }
+        let offset = UInt32(out.count)
+        u32(0x04034b50); u16(20); u16(0x0800); u16(method); u16(dosTime); u16(dosDate)
+        u32(crc); u32(UInt32(payload.count)); u32(UInt32(data.count))
+        u16(UInt16(nameData.count)); u16(0)
+        out.append(nameData); out.append(payload)
+        entries.append(Entry(name: name, crc: crc, csize: UInt32(payload.count), usize: UInt32(data.count),
+                             method: method, offset: offset, mode: mode, isDir: isDir))
+    }
+
+    func finish() -> Data {
+        let cdStart = UInt32(out.count)
+        for e in entries {
+            let nameData = Data(e.name.utf8)
+            u32(0x02014b50); u16((3 << 8) | 20); u16(20); u16(0x0800); u16(e.method); u16(dosTime); u16(dosDate)
+            u32(e.crc); u32(e.csize); u32(e.usize)
+            u16(UInt16(nameData.count)); u16(0); u16(0); u16(0); u16(0)
+            let typeBits: UInt32 = e.isDir ? 0o040000 : 0o100000
+            let ext: UInt32 = ((typeBits | UInt32(e.mode)) << 16) | (e.isDir ? 0x10 : 0)
+            u32(ext); u32(e.offset)
+            out.append(nameData)
+        }
+        let cdSize = UInt32(out.count) - cdStart
+        u32(0x06054b50); u16(0); u16(0); u16(UInt16(entries.count)); u16(UInt16(entries.count))
+        u32(cdSize); u32(cdStart); u16(0)
+        return out
+    }
+}
+
+struct ZipEntry {
+    let name: String; let method: UInt16; let csize: Int; let usize: Int
+    let localOffset: Int; let unixMode: UInt32; let crc: UInt32
+    var isDirectory: Bool { name.hasSuffix("/") }
+}
+
+final class ZipReader {
+    private let data: Data
+    let entries: [ZipEntry]
+
+    private static func le16(_ d: Data, _ i: Int) -> Int { Int(d[d.startIndex + i]) | (Int(d[d.startIndex + i + 1]) << 8) }
+    private static func le32(_ d: Data, _ i: Int) -> Int { le16(d, i) | (le16(d, i + 2) << 16) }
+
+    init(url: URL) throws {
+        let d = try Data(contentsOf: url, options: .mappedIfSafe)
+        data = d
+        let n = d.count
+        if n < 22 { throw ZipError("zip too small") }
+        var eocd = -1
+        var i = n - 22
+        let lowest = max(0, n - 22 - 65536)
+        while i >= lowest {
+            if ZipReader.le32(d, i) == 0x06054b50 { eocd = i; break }
+            i -= 1
+        }
+        if eocd < 0 { throw ZipError("zip end record not found") }
+        let total = ZipReader.le16(d, eocd + 10)
+        var p = ZipReader.le32(d, eocd + 16)
+        var list: [ZipEntry] = []
+        for _ in 0..<total {
+            if p + 46 > n || ZipReader.le32(d, p) != 0x02014b50 { throw ZipError("bad central directory") }
+            let madeBy = ZipReader.le16(d, p + 4)
+            let method = UInt16(ZipReader.le16(d, p + 10))
+            let crc = UInt32(ZipReader.le32(d, p + 16))
+            let cs = ZipReader.le32(d, p + 20)
+            let us = ZipReader.le32(d, p + 24)
+            let nl = ZipReader.le16(d, p + 28), el = ZipReader.le16(d, p + 30), cl = ZipReader.le16(d, p + 32)
+            let ext = ZipReader.le32(d, p + 38)
+            let off = ZipReader.le32(d, p + 42)
+            if cs == 0xFFFFFFFF || us == 0xFFFFFFFF || off == 0xFFFFFFFF { throw ZipError("zip64 not supported") }
+            let nameData = d.subdata(in: (d.startIndex + p + 46)..<(d.startIndex + p + 46 + nl))
+            let name = String(decoding: nameData, as: UTF8.self)
+            let mode: UInt32 = (madeBy >> 8) == 3 ? UInt32(ext >> 16) : 0
+            list.append(ZipEntry(name: name, method: method, csize: cs, usize: us, localOffset: off, unixMode: mode, crc: crc))
+            p += 46 + nl + el + cl
+        }
+        entries = list
+    }
+
+    func contents(of e: ZipEntry) throws -> Data {
+        let p = e.localOffset
+        if p + 30 > data.count || ZipReader.le32(data, p) != 0x04034b50 { throw ZipError("bad local header for \(e.name)") }
+        let nl = ZipReader.le16(data, p + 26), el = ZipReader.le16(data, p + 28)
+        let start = data.startIndex + p + 30 + nl + el
+        guard start + e.csize <= data.endIndex else { throw ZipError("truncated entry \(e.name)") }
+        let raw = data.subdata(in: start..<(start + e.csize))
+        switch e.method {
+        case 0: return raw
+        case 8:
+            guard let out = rawInflate(raw, expected: e.usize) else { throw ZipError("inflate failed for \(e.name)") }
+            return out
+        default: throw ZipError("unsupported method \(e.method) for \(e.name)")
+        }
+    }
+
+    func extract(to dir: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let base = dir.standardizedFileURL.path
+        for e in entries {
+            if e.name.hasPrefix("/") || e.name.split(separator: "/").contains("..") { throw ZipError("unsafe path \(e.name)") }
+            let dest = dir.appendingPathComponent(e.name)
+            if !dest.standardizedFileURL.path.hasPrefix(base) { throw ZipError("unsafe path \(e.name)") }
+            if e.isDirectory { try fm.createDirectory(at: dest, withIntermediateDirectories: true); continue }
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let bytes = try contents(of: e)
+            if (e.unixMode & 0o170000) == 0o120000 {
+                try? fm.removeItem(at: dest)
+                try fm.createSymbolicLink(atPath: dest.path, withDestinationPath: String(decoding: bytes, as: UTF8.self))
+                continue
+            }
+            try bytes.write(to: dest)
+            let perm = e.unixMode & 0o777
+            if perm != 0 { try fm.setAttributes([.posixPermissions: NSNumber(value: perm)], ofItemAtPath: dest.path) }
+        }
+    }
+}

@@ -1,0 +1,64 @@
+import Foundation
+
+struct SourceFile: Identifiable, Hashable { var id = UUID(); var name: String; var text: String }
+
+struct BuildRequest {
+    var appName: String
+    var bundleID: String
+    var files: [SourceFile]
+    var minOS = "15.0"
+    var extraFrameworks = ["Foundation", "UIKit", "CoreGraphics", "QuartzCore"]
+    var optimization = "-O1"
+}
+
+enum NativeBuilder {
+    static func build(_ req: BuildRequest, log: @escaping (String) -> Void) throws -> URL {
+        let tc = Toolchain.shared
+        guard tc.available else { throw ZipError("Toolchain unavailable: \(tc.loadError ?? "unknown")") }
+        try SDKManager.ensure(log: log)
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent("build-\(UUID().uuidString.prefix(8))")
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let sdk = SDKManager.sdkPath
+        let target = "arm64-apple-ios\(req.minOS)"
+        var objs: [String] = []
+        let t0 = Date()
+        for f in req.files {
+            let ext = (f.name as NSString).pathExtension.lowercased()
+            guard ["c", "m", "mm", "cpp", "cc"].contains(ext) else { log("skip \(f.name)"); continue }
+            let src = work.appendingPathComponent(f.name)
+            try f.text.write(to: src, atomically: true, encoding: .utf8)
+            let obj = work.appendingPathComponent(f.name + ".o").path
+            var args = ["-target", target, "-isysroot", sdk, "-resource-dir", SDKManager.resourceDir,
+                        "-fobjc-arc", req.optimization, "-c", src.path, "-o", obj]
+            if ext == "mm" || ext == "cpp" || ext == "cc" { args += ["-std=gnu++17", "-stdlib=libc++"] }
+            log("clang \(f.name) ...")
+            let (rc, out) = tc.compile(args)
+            if !out.isEmpty { log(out) }
+            if rc != 0 { throw ZipError("compile failed (\(f.name), rc=\(rc))") }
+            objs.append(obj)
+        }
+        if objs.isEmpty { throw ZipError("no compilable source files") }
+        log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
+        let exeName = IPAPackager.safeName(req.appName).replacingOccurrences(of: " ", with: "")
+        let exe = work.appendingPathComponent(exeName).path
+        var largs = ["-arch", "arm64", "-platform_version", "ios", req.minOS, SDKManager.sdkVersion,
+                     "-syslibroot", sdk, "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
+        for fw in req.extraFrameworks { largs += ["-framework", fw] }
+        let t1 = Date()
+        log("lld link ...")
+        let (lrc, lout) = tc.link(largs)
+        if !lout.isEmpty { log(lout) }
+        if lrc != 0 { throw ZipError("link failed (rc=\(lrc))") }
+        let size = (try? fm.attributesOfItem(atPath: exe)[.size] as? Int) ?? 0
+        log(String(format: "linked %@ (%d bytes) in %.2fs", exeName, size, Date().timeIntervalSince(t1)))
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let ipa = docs.appendingPathComponent(IPAPackager.safeName(req.appName) + ".ipa")
+        let spec = AppBundleSpec(name: req.appName, bundleID: req.bundleID, executable: exeName, minOS: req.minOS)
+        try IPAPackager.packageNativeApp(executable: URL(fileURLWithPath: exe), spec: spec, output: ipa)
+        let isz = (try? fm.attributesOfItem(atPath: ipa.path)[.size] as? Int) ?? 0
+        log("IPA written: \(ipa.lastPathComponent) (\(isz) bytes)")
+        return ipa
+    }
+}
