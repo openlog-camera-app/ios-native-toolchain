@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 let sampleMain = """
 #import <UIKit/UIKit.h>
@@ -54,6 +55,9 @@ struct ContentView: View {
     @State private var ipaURL: URL?
     @State private var showShare = false
     @State private var newFile = ""
+    @State private var repoURL = ""
+    @State private var ghToken = ""
+    @State private var showImporter = false
 
     var body: some View {
         NavigationView {
@@ -61,6 +65,12 @@ struct ContentView: View {
                 Section(header: Text("Toolchain")) {
                     Text("clang/lld: \(Toolchain.shared.available ? Toolchain.shared.version : (Toolchain.shared.loadError ?? "unavailable"))").font(.footnote)
                     Text("SDK: \(SDKManager.ready ? "ready (iOS \(SDKManager.sdkVersion))" : "unpacks on first build")").font(.footnote)
+                }
+                Section(header: Text("Project (zip or GitHub)")) {
+                    Button("Import project .zip from Files") { showImporter = true }.disabled(building)
+                    TextField("https://github.com/owner/repo", text: $repoURL).autocapitalization(.none).disableAutocorrection(true)
+                    SecureField("GitHub token (private repos only, optional)", text: $ghToken)
+                    Button("Download repo and build IPA") { buildRepo() }.disabled(building || repoURL.isEmpty)
                 }
                 Section(header: Text("App")) {
                     TextField("Name", text: $appName)
@@ -92,6 +102,9 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("Native IPA")
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip]) { res in
+                if case .success(let u) = res { buildZip(u) }
+            }
             .sheet(isPresented: $showShare) { if let u = ipaURL { ShareSheet(url: u) } }
         }
         .navigationViewStyle(.stack)
@@ -110,6 +123,40 @@ struct ContentView: View {
                 append("ERROR: \(error.localizedDescription)")
                 DispatchQueue.main.async { building = false }
             }
+        }
+    }
+
+    func runProject(_ prep: @escaping () throws -> URL) {
+        building = true; logText = ""; ipaURL = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let dir = try prep()
+                defer { try? FileManager.default.removeItem(at: dir) }
+                let u = try NativeBuilder.buildProject(dir: dir, log: { append($0) })
+                DispatchQueue.main.async { ipaURL = u; building = false; showShare = true }
+            } catch {
+                append("ERROR: \(error.localizedDescription)")
+                DispatchQueue.main.async { building = false }
+            }
+        }
+    }
+
+    func buildZip(_ picked: URL) {
+        runProject {
+            let ok = picked.startAccessingSecurityScopedResource(); defer { if ok { picked.stopAccessingSecurityScopedResource() } }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("in-\(UUID().uuidString.prefix(6)).zip")
+            try FileManager.default.copyItem(at: picked, to: tmp)
+            return try ProjectImport.extract(zip: tmp, log: { append($0) })
+        }
+    }
+
+    func buildRepo() {
+        let url = repoURL, tok = ghToken
+        runProject {
+            let urls = ProjectImport.githubZipURLs(url)
+            if urls.isEmpty { throw ZipError("not a GitHub repo URL") }
+            let z = try ProjectImport.download(urls: urls, token: tok, log: { append($0) })
+            return try ProjectImport.extract(zip: z, log: { append($0) })
         }
     }
 }

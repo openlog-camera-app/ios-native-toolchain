@@ -61,4 +61,18 @@ enum NativeBuilder {
         log("IPA written: \(ipa.lastPathComponent) (\(isz) bytes)")
         return ipa
     }
+
+    static func buildProject(dir: URL, log: @escaping (String) -> Void) throws -> URL {
+        let tc = Toolchain.shared
+        guard tc.available else { throw ZipError("Toolchain unavailable: \(tc.loadError ?? "unknown")") }
+        try SDKManager.ensure(log: log)
+        let plan = ProjectScanner.scan(dir)
+        log("project: \(plan.name) [\(plan.kind)] bundle=\(plan.bundleID) min iOS \(plan.minOS); \(plan.sources.count) C/ObjC, \(plan.swiftSources.count) Swift, \(plan.storyboards.count) storyboard/xib, \(plan.xcassets.count) asset catalog(s)")
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("pbuild-\(UUID().uuidString.prefix(6))")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let out = docs.appendingPathComponent(IPAPackager.safeName(plan.name) + ".ipa")
+        let tools = ToolRunner(cc: { tc.compile($0) }, ld: { tc.link($0) }, sdk: SDKManager.sdkPath, resourceDir: SDKManager.resourceDir, sdkVersion: SDKManager.sdkVersion)
+        return try ProjectBuilder.build(plan, tools: tools, output: out, work: work, log: log)
+    }
 }
