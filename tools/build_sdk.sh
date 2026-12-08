@@ -4,7 +4,7 @@
 # PERSONAL-USE ONLY: contains Apple SDK files; never commit or redistribute.
 set -euo pipefail
 RES=$1; OUTZIP=$2
-SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+SDK=$(realpath $(xcrun --sdk iphoneos --show-sdk-path))
 T=$(mktemp -d); D=$T/iPhoneOS.sdk; mkdir -p $D $T/clang
 cp -R $RES $T/clang/include
 cp $SDK/SDKSettings.json $D/

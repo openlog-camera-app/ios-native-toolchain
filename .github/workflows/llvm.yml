@@ -22,6 +22,7 @@ jobs:
       - name: build
         env:
           CCACHE_DIR: ~/ccache-mac
+        shell: bash
         run: bash tools/build_llvm.sh mac 2>&1 | tee build-mac.log
       - uses: actions/cache/save@v4
         if: always()
@@ -52,6 +53,7 @@ jobs:
       - name: build
         env:
           CCACHE_DIR: ~/ccache-ios
+        shell: bash
         run: bash tools/build_llvm.sh ios 2>&1 | tee build-ios.log
       - uses: actions/cache/save@v4
         if: always()

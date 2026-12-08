@@ -6,6 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: probe
+        shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
       - uses: actions/upload-artifact@v4
         if: always()
