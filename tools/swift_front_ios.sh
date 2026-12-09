@@ -31,6 +31,7 @@ cmake -S $SW -B $W/b-sw -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" \
 echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 [ -f $W/b-sw/build.ninja ] || { echo "no build.ninja"; exit 1; }
 sed -i '' 's/-Wl,-z,defs//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-sw/build.ninja
+for d in llvm clang; do mkdir -p $OUT/include/$d/Config; for h in $W/b-ios/include/$d/Config/*.h; do [ -e $OUT/include/$d/Config/$(basename $h) ] || cp $h $OUT/include/$d/Config/; done; done; ls $OUT/include/llvm/Config
 mkdir -p $OUT/share/clang; [ -e $OUT/share/clang/features.json ] || echo "{\"features\":[]}" > $OUT/share/clang/features.json
 time ninja -C $W/b-sw -k 0 swiftFrontendTool > $ROOT/ninja.log 2>&1; grep -A12 "FAILED:" $ROOT/ninja.log | grep -v warning | head -90; tail -3 $ROOT/ninja.log
 echo "NINJA_RC=${PIPESTATUS[0]}"
