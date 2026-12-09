@@ -1,0 +1,36 @@
+#!/bin/bash
+# Stage B: native tblgens + iOS arm64 LLVM/Clang static libs from the Swift fork (~/sw/llvm-project), installed to $OUT.
+set -uo pipefail
+ROOT=$PWD
+X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
+mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
+which ninja cmake ccache >/dev/null || brew install ninja ccache cmake
+S=$HOME/sw/llvm-project
+ls $S | head -30; git -C $S log -1 --oneline | head -2
+W=$HOME/work; mkdir -p $W
+OUT=$ROOT/swllvm-ios; mkdir -p $OUT
+LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+echo "=== native tblgens"
+cmake -S $S/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 -DLLVM_ENABLE_PROJECTS="clang" \
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_INCLUDE_TESTS=OFF "${LAUNCH[@]}" || exit 1
+time ninja -C $W/b-nat llvm-tblgen llvm-min-tblgen clang-tblgen || exit 1
+ls $W/b-nat/bin
+echo "=== iOS arm64 libs"
+cmake -S $S/llvm -B $W/b-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_TARGETS_TO_BUILD=AArch64 \
+  -DLLVM_ENABLE_PROJECTS="clang" -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+  -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+  -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DCLANG_ENABLE_ARCMT=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DLLVM_ENABLE_PLUGINS=OFF \
+  -DCLANG_PLUGIN_SUPPORT=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DCLANGD_BUILD_XPC=OFF \
+  "${LAUNCH[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen \
+  -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF \
+  -DLLVM_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX=$OUT -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h" || exit 1
+sed -i '' 's/-Wl,-z,defs//g; s/ -lrt / /g; s/ -lrt$//g' $W/b-ios/build.ninja
+time ninja -C $W/b-ios llvm-libraries clang-libraries clang-resource-headers 2>&1 | tail -40
+echo "NINJA_RC=${PIPESTATUS[0]}"
+ninja -C $W/b-ios -t targets all | grep -E "^install-(llvm|clang)(-libraries|-headers|-cmake-exports)|^install-cmake-exports|^install-clang-resource" | head -20
+time ninja -C $W/b-ios install-llvm-libraries install-clang-libraries install-llvm-headers install-clang-headers install-cmake-exports install-clang-cmake-exports 2>&1 | tail -15
+find $OUT -maxdepth 3 | head -40; du -sh $OUT; ls $OUT/lib | wc -l
+mkdir -p $OUT/native && cp $W/b-nat/bin/*tblgen $OUT/native/
+ccache -s | head -6
