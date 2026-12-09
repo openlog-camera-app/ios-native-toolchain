@@ -32,7 +32,7 @@ echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 [ -f $W/b-sw/build.ninja ] || { echo "no build.ninja"; exit 1; }
 sed -i '' 's/-Wl,-z,defs//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-sw/build.ninja
 mkdir -p $OUT/share/clang; [ -e $OUT/share/clang/features.json ] || echo "{\"features\":[]}" > $OUT/share/clang/features.json
-time ninja -C $W/b-sw -k 0 swiftFrontendTool 2>&1 | tail -80
+time ninja -C $W/b-sw -k 0 swiftFrontendTool > $ROOT/ninja.log 2>&1; grep -A12 "FAILED:" $ROOT/ninja.log | grep -v warning | head -90; tail -3 $ROOT/ninja.log
 echo "NINJA_RC=${PIPESTATUS[0]}"
 find $W/b-sw -name 'libswift*.a' | head -80; find $W/b-sw -name 'libswift*.a' | wc -l
 mkdir -p $FRONT/lib && find $W/b-sw -name 'libswift*.a' -exec cp {} $FRONT/lib/ \; ; cp $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a $FRONT/lib/ 2>/dev/null
