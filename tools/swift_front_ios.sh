@@ -18,7 +18,7 @@ mkdir -p $W/nativeswift   # no host swift tools (diagnostic DB not needed for sw
 mkdir -p $OUT/bin; for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang clang-tblgen; do [ -e $OUT/bin/$f ] || cp $W/b-nat/bin/$f $OUT/bin/$f 2>/dev/null || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; ls $OUT/bin | head -20
 echo "=== swift configure (iOS arm64, standalone)"
 cmake -S $SW -B $W/b-sw -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" \
-  -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
+  -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
   -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen \
   -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$W/b-nat/bin -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$W/b-nat/bin -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$W/nativeswift \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
