@@ -11,7 +11,7 @@ IOSC=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECT
   "-DCMAKE_C_FLAGS=-include $ROOT/od_prelude.h" "-DCMAKE_CXX_FLAGS=-include $ROOT/od_prelude.h")
 echo "=== cmark (iOS)"
 sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' $CM/CMakeLists.txt || true
-cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF -DCMAKE_INSTALL_PREFIX=$W/cmark-ios 2>&1 | tail -5
+cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_INSTALL_PREFIX=$W/cmark-ios 2>&1 | tail -15
 ninja -C $W/b-cmark libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a
 mkdir -p $W/nativeswift   # no host swift tools (diagnostic DB not needed for swiftFrontendTool)
@@ -26,7 +26,7 @@ cmake -S $SW -B $W/b-sw -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" \
   -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
   -DSWIFT_HOST_VARIANT_SDK=IOS -DSWIFT_HOST_VARIANT_ARCH=arm64 -DSWIFT_HOST_TRIPLE=arm64-apple-ios15.0 -DSWIFT_PRIMARY_VARIANT_SDK=IOS -DSWIFT_PRIMARY_VARIANT_ARCH=arm64 \
   -DSWIFT_SDKS=IOS -DSWIFT_ENABLE_BACKTRACING=OFF -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_REFLECTION=OFF -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=OFF \
-  -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_MACOSX_BUNDLE=OFF 2>&1 | tail -60
+  -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_Swift_COMPILER_TARGET=arm64-apple-ios15.0 2>&1 | tail -80
 echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 [ -f $W/b-sw/build.ninja ] || { echo "no build.ninja"; exit 1; }
 sed -i '' 's/-Wl,-z,defs//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-sw/build.ninja
