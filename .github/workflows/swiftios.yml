@@ -8,7 +8,7 @@ on:
 jobs:
   try:
     runs-on: macos-15-intel
-    timeout-minutes: 340
+    timeout-minutes: 358
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -32,13 +32,39 @@ jobs:
           ./utils/build-script --help > /tmp/help.txt 2>&1 || true
           wc -l /tmp/help.txt
           grep -nE 'host-target|iphoneos|--ios|stdlib-deployment|darwin-supported|skip-build|build-subdir|swift-darwin|build-swift-|llvm-targets|bootstrapping|swift-syntax|cross' /tmp/help.txt | cut -c1-200 | head -120 || true
+      - name: ccache restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache
+          key: ccache-swiftios-${{ github.run_id }}
+          restore-keys: ccache-swiftios-
       - name: attempt
         shell: bash
+        timeout-minutes: 330
+        env:
+          CCACHE_DIR: /Users/runner/ccache
+          CCACHE_MAXSIZE: 4G
+          CCACHE_COMPRESS: "1"
+          CCACHE_SLOPPINESS: pch_defines,time_macros
         run: |
+          brew install ccache || true
+          ccache -z || true
           cd ~/sw/swift
           set +e
           rm -rf ~/sw/build
           grep -n 'api_test\|CMARK_TESTS' ~/sw/cmark/CMakeLists.txt || true
           sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' ~/sw/cmark/CMakeLists.txt || true
-          ./utils/build-script --release --skip-build-benchmarks ${{ inputs.attempt }} --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 80
+          ./utils/build-script --release --skip-build-benchmarks ${{ inputs.attempt }} --cmake-c-launcher=$(which ccache) --cmake-cxx-launcher=$(which ccache) --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 80
           echo "EXIT ${PIPESTATUS[0]}"
+      - name: ccache stats
+        if: always()
+        shell: bash
+        env:
+          CCACHE_DIR: /Users/runner/ccache
+        run: ccache -s || true; du -sh ~/ccache || true
+      - name: ccache save
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/ccache
+          key: ccache-swiftios-${{ github.run_id }}
