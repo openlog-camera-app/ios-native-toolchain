@@ -98,7 +98,7 @@ final class BuildSession: ObservableObject, Identifiable {
             progress = 0.25 + 0.55 * Double(seen.count) / Double(max(total, 1))
         }
         else if line.hasPrefix("compiled ") { set(2, .done, line.replacingOccurrences(of: "compiled ", with: "")); set(3, .active, "Linking"); progress = 0.85 }
-        else if line.hasPrefix("asset catalog") || line.hasPrefix("note:") { set(3, .active, "Packaging resources"); progress = 0.92 }
+        else if (line.hasPrefix("asset catalog") || line.hasPrefix("note:")) && steps[2].state == .done { set(3, .active, "Packaging resources"); progress = 0.92 }
         else if line.hasPrefix("IPA written") { set(3, .done, line.replacingOccurrences(of: "IPA written: ", with: "")); progress = 1 }
     }
 
