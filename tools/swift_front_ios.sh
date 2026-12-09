@@ -38,3 +38,14 @@ echo "NINJA_RC=${PIPESTATUS[0]}"
 find $W/b-sw -name 'libswift*.a' | head -80; find $W/b-sw -name 'libswift*.a' | wc -l
 mkdir -p $FRONT/lib && find $W/b-sw -name 'libswift*.a' -exec cp {} $FRONT/lib/ \; ; cp $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a $FRONT/lib/ 2>/dev/null
 du -sh $FRONT; ccache -s | head -5
+echo "=== link test: odswift wrapper + all libs, iOS arm64"
+SDKP=$(xcrun --sdk iphoneos --show-sdk-path)
+mkdir -p $ROOT/lt && cd $ROOT/lt
+clang++ -std=c++17 -target arm64-apple-ios15.0 -isysroot $SDKP -DODSWIFT_TEST_MAIN -fno-rtti -include $ROOT/od_prelude.h \
+  -I$SW/include -I$W/b-sw/include -I$OUT/include -I$HOME/sw/llvm-project/clang/include -I$HOME/sw/cmark/src -I$W/b-cmark/src \
+  -c $ROOT/tools/wrapper/odswift.cpp -o odswift.o 2>&1 | grep -E "error|Error" | head -20
+ls -la odswift.o
+clang++ -target arm64-apple-ios15.0 -isysroot $SDKP odswift.o $FRONT/lib/*.a $OUT/lib/libclang*.a $OUT/lib/libLLVM*.a -lz -lncurses -lc++ \
+  -framework Foundation -o odswift_test > link.log 2>&1; echo "LINK_RC=$?"
+grep -E "Undefined symbols|undefined" -A3 link.log | head -40; grep -c "Undefined" link.log
+ls -la odswift_test 2>/dev/null; mkdir -p $ROOT/swfront-ios/wrapper && cp odswift.o $ROOT/swfront-ios/wrapper/ 2>/dev/null; cp link.log $ROOT/swfront-ios/wrapper/
