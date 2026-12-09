@@ -1,0 +1,50 @@
+name: swiftfront
+on:
+  workflow_dispatch:
+jobs:
+  b:
+    runs-on: macos-15-intel
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          brew install cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          cd swift
+          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+          restore-keys: ccache-swllvm-
+      - name: build
+        timeout-minutes: 325
+        shell: bash
+        run: bash tools/swift_front_ios.sh 2>&1 | tee swfront.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swfront-ios
+          path: |
+            swfront-ios
+            stageB.log
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swfront.log
+          path: swfront.log
