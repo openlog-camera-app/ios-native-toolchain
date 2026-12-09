@@ -1,0 +1,1 @@
+Portions adapted from emexlab/LLVM-On-iOS (MIT License). tools/swift-ios-presets.ini and tools/swift_patch.py follow its Scripts/ recipe.

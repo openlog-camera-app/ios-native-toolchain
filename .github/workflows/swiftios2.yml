@@ -1,0 +1,46 @@
+name: swiftios2
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "free text"
+        default: ""
+jobs:
+  try:
+    runs-on: macos-15-intel
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - name: fetch sources
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          brew install cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          cd swift
+          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
+      - name: help
+        shell: bash
+        run: |
+          cd ~/sw/swift
+          python3 $GITHUB_WORKSPACE/tools/swift_patch.py
+          ./utils/build-script --preset-file=$GITHUB_WORKSPACE/tools/swift-ios-presets.ini --preset=ios_arm64_crosscompiler --cmake-c-launcher=$(which ccache) --cmake-cxx-launcher=$(which ccache) --jobs=4 2>&1 | tee /tmp/sb.log | tail -n 80
+          echo "EXIT ${PIPESTATUS[0]}"
+      - name: ccache stats
+        if: always()
+        shell: bash
+        env:
+          CCACHE_DIR: /Users/runner/ccache
+        run: ccache -s || true; du -sh ~/ccache || true
+      - name: ccache save
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/ccache
+          key: ccache-swiftios2-${{ github.run_id }}
