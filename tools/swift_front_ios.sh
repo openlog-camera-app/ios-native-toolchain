@@ -15,6 +15,7 @@ cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCM
 ninja -C $W/b-cmark libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a
 mkdir -p $W/nativeswift   # no host swift tools (diagnostic DB not needed for swiftFrontendTool)
+for f in $(grep -rhoE "\$\{_IMPORT_PREFIX\}/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { mkdir -p $OUT/bin; printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done
 echo "=== swift configure (iOS arm64, standalone)"
 cmake -S $SW -B $W/b-sw -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" \
   -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
