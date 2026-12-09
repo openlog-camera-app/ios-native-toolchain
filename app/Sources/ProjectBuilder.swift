@@ -20,6 +20,7 @@ enum ProjectBuilder {
         for n in plan.notes { log("note: " + n) }
         var plan = plan
         if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
+        SDKPatches.apply(sdk: t.sdk, log: log)
         let target = "arm64-apple-ios\(plan.minOS)"
         var objs: [String] = []
         let t0 = Date()
@@ -205,5 +206,17 @@ enum AssetCatalog {
             info["CFBundleIcons"] = ["CFBundlePrimaryIcon": ["CFBundleIconFiles": names, "CFBundleIconName": "AppIcon"]]
         }
         log("asset catalog \(cat.lastPathComponent): \(nsets) image set(s), \(iconFiles.count) app icon file(s) copied as loose files (no Assets.car)")
+    }
+}
+
+/// Compatibility patches to the bundled SDK headers (compile-time only, never touches runtime ABI).
+/// Legacy ObjC code (cocos2d etc.) sends `rotation` to an `id`; without Xcode's module visibility clang picks
+/// UIFocusMovementHint's `CGVector rotation` and errors. Dropping that one declaration restores the old behavior.
+enum SDKPatches {
+    static func apply(sdk: String, log: (String) -> Void) {
+        let path = sdk + "/System/Library/Frameworks/UIKit.framework/Headers/UIFocusMovementHint.h"
+        guard var text = try? String(contentsOfFile: path, encoding: .utf8), text.contains("CGVector rotation") else { return }
+        text = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.contains("CGVector rotation") }.joined(separator: "\n")
+        do { try text.write(toFile: path, atomically: true, encoding: .utf8); log("sdk patch: removed UIFocusMovementHint.rotation (id-dispatch ambiguity)") } catch {}
     }
 }
