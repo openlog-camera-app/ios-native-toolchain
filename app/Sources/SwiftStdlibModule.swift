@@ -18,6 +18,10 @@ enum SwiftStdlibModule {
     static var probeOK: URL { SDKManager.root.appendingPathComponent("swiftopt.ok") }
     /// Written when the module build itself failed, so later builds do not retry a minutes-long job.
     static var moduleFailed: URL { SDKManager.root.appendingPathComponent("swiftmod.off") }
+    /// Written before the module build starts and removed after it finishes. If it is still there at launch,
+    /// the build killed the app (the frontend runs in-process, so a stdlib module build can be jetsam-killed)
+    /// and we must not try it again on this install.
+    static var moduleBusy: URL { SDKManager.root.appendingPathComponent("swiftmod.busy") }
     static var probeFailed: URL { SDKManager.root.appendingPathComponent("swiftopt.off") }
     static let perfDiagnostic = "metadata allocation or locks"
 
@@ -95,6 +99,12 @@ enum SwiftStdlibModule {
             log("Swift module: no interface in this SDK subset; staying at -Onone")
             return false
         }
+        if fm.fileExists(atPath: moduleBusy.path) {
+            log("Swift module: previous attempt killed the app (still busy at launch); not retrying, using fallback mode")
+            try? Data("previous attempt crashed the app".utf8).write(to: moduleFailed)
+            try? fm.removeItem(at: moduleBusy)
+            return false
+        }
         guard let raw = interfaceFlags() else {
             log("Swift module: interface has no swift-module-flags line; staying at -Onone")
             return false
@@ -118,8 +128,10 @@ enum SwiftStdlibModule {
         args += ["-sil-debug-serialization"]
         args.append(interfacePath)
         log("Swift module: building binary module at -Onone from the interface (\(raw.count) flags)...")
+        try? Data("building".utf8).write(to: moduleBusy)
         let t0 = Date()
         let (rc, output) = Toolchain.shared.swift(args)
+        try? fm.removeItem(at: moduleBusy)
         guard rc == 0 else {
             log("Swift module: build failed (rc=\(rc)); staying at -Onone")
             for l in output.split(separator: "\n").suffix(8) { log("  " + l) }
