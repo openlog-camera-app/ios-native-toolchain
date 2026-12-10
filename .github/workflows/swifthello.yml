@@ -1,0 +1,13 @@
+name: swifthello
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          swiftc -target arm64-apple-ios15.0 -sdk $SDK -parse-as-library -emit-object samples/SwiftHello/*.swift -module-name SwiftHello -o /tmp/h.o 2>&1 | head -20; echo "RC=${PIPESTATUS[0]}"
+          ls -la /tmp/h.o
