@@ -101,8 +101,10 @@ enum ProjectBuilder {
             let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             log("module cache: \(cacheBase.path)")
+            let useOpt = SwiftStdlibModule.optimizationUsable
+            let optFlag = useOpt ? "-O" : "-Onone"
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
-                         "-module-name", modName, "-Onone", "-enable-objc-interop", "-swift-version", "5",
+                         "-module-name", modName, optFlag, "-enable-objc-interop", "-swift-version", "5",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
@@ -111,10 +113,21 @@ enum ProjectBuilder {
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += plan.swiftSources.map { $0.path }
             sargs += ["-o", sobj]
-            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName)")
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : ""))
             log("swift args: " + sargs.dropFirst().joined(separator: " "))
-            let (src, sout) = sw(sargs)
+            var (src, sout) = sw(sargs)
             if !sout.isEmpty { log(sout) }
+            if src != 0 && optFlag == "-O" {
+                // -O needs the prebuilt stdlib module. If the interface build ran instead (or another interface
+                // module tripped the same performance pass), fall back to -Onone so the build still lands.
+                if sout.contains(SwiftStdlibModule.perfDiagnostic) {
+                    SwiftStdlibModule.markOptimizationOff(reason: "-O build hit the stdlib performance diagnostic")
+                }
+                log("swift: -O build failed, retrying at -Onone")
+                let alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
+                (src, sout) = sw(alt)
+                if !sout.isEmpty { log(sout) }
+            }
             if src != 0 { throw ZipError("Swift compile failed (rc=\(src))") }
             objs.append(sobj)
             log(String(format: "swift compiled in %.2fs", Date().timeIntervalSince(t1)))
@@ -258,9 +271,36 @@ enum AssetCatalog {
 /// UIFocusMovementHint's `CGVector rotation` and errors. Dropping that one declaration restores the old behavior.
 enum SDKPatches {
     static func apply(sdk: String, log: (String) -> Void) {
+        stripInterfaceOptimization(sdk: sdk, log: log)
         let path = sdk + "/System/Library/Frameworks/UIKit.framework/Headers/UIFocusMovementHint.h"
         guard var text = try? String(contentsOfFile: path, encoding: .utf8), text.contains("CGVector rotation") else { return }
         text = text.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.contains("CGVector rotation") }.joined(separator: "\n")
         do { try text.write(toFile: path, atomically: true, encoding: .utf8); log("sdk patch: removed UIFocusMovementHint.rotation (id-dispatch ambiguity)") } catch {}
+    }
+
+    /// An interface module is built with the flags recorded in its own `swift-module-flags:` line, and those
+    /// carry -O. That is what makes the stdlib's @_noLocks entry points trip the performance diagnostic on
+    /// device no matter what optimization level the client asks for, so drop the optimization level from every
+    /// recorded flag list. The module then builds unoptimized, and the client's own -O still optimizes the code
+    /// it inlines from it.
+    static func stripInterfaceOptimization(sdk: String, log: (String) -> Void) {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(atPath: sdk) else { return }
+        var patched = 0
+        for case let rel as String in en where rel.hasSuffix(".swiftinterface") {
+            let full = sdk + "/" + rel
+            guard let text = try? String(contentsOfFile: full, encoding: .utf8),
+                  let r = text.range(of: "// swift-module-flags:") else { continue }
+            let lineEnd = text[r.upperBound...].firstIndex(of: "\n") ?? text.endIndex
+            let line = String(text[r.lowerBound..<lineEnd])
+            var flags = line.dropFirst("// swift-module-flags:".count).split(separator: " ").map(String.init)
+            let before = flags.count
+            flags.removeAll { $0 == "-O" || $0 == "-Ounchecked" || $0 == "-Osize" }
+            guard flags.count != before else { continue }
+            let newLine = "// swift-module-flags: " + flags.joined(separator: " ")
+            let out = text.replacingCharacters(in: r.lowerBound..<lineEnd, with: newLine)
+            if (try? out.write(toFile: full, atomically: true, encoding: .utf8)) != nil { patched += 1 }
+        }
+        if patched > 0 { log("sdk patch: dropped -O from the recorded module flags in \(patched) interface(s)") }
     }
 }
