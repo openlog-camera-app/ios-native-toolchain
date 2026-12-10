@@ -79,6 +79,22 @@ enum ProjectBuilder {
         }
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
+            // Macros need swift-syntax, which this toolchain build does not include. Fail early with one clear message.
+            let macroRE = try! NSRegularExpression(pattern: #"(@(Observable|Model|Query|Entry|Previewable|Test|Suite|ObservationTracked|ObservationIgnored|DebugDescription|Generable|Guide)\b|#(Preview|Predicate|Expression|expect|require|externalMacro|Playground)\b)"#)
+            var hits: [String] = []
+            for f in plan.swiftSources {
+                guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+                for (i, line) in text.components(separatedBy: "\n").enumerated() {
+                    let code = line.components(separatedBy: "//")[0]
+                    if let m = macroRE.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)), let r = Range(m.range, in: code) {
+                        hits.append("\(f.lastPathComponent):\(i + 1): \(code[r])")
+                    }
+                }
+            }
+            if !hits.isEmpty {
+                for h in hits.prefix(12) { log("macro use: " + h) }
+                throw ZipError("Swift macros are not supported in this build of the toolchain (found \(hits.count) use(s), e.g. \(hits[0])). Remove them, or use the non-macro equivalent (e.g. ObservableObject/@Published instead of @Observable, no #Preview).")
+            }
             let sobj = work.appendingPathComponent("swift-module.o").path
             let mod = IPAPackager.safeName(plan.name).filter { $0.isLetter || $0.isNumber || $0 == "_" }
             let modName = mod.isEmpty || mod.first!.isNumber ? "App" + mod : mod
