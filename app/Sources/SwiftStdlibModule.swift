@@ -204,8 +204,17 @@ enum SwiftStdlibModule {
         try? Data(reason.utf8).write(to: probeFailed)
     }
 
+    /// The on-device module build is off by default: the frontend runs in-process, and building the stdlib
+    /// interface that way exceeded the app's memory budget on a phone. Compiles run at -Onone with
+    /// -sil-debug-serialization instead. The optimized path belongs in CI, where memory is not the limit.
+    static let enabledOnDevice = false
+
     /// Module build plus probe, once per unpacked toolchain. Returns whether -O may be used.
     static func prepare(log: (String) -> Void) -> Bool {
+        if !enabledOnDevice {
+            log("module step disabled: on-device build exceeds memory budget; compiling with -sil-debug-serialization")
+            return false
+        }
         let fm = FileManager.default
         guard ensureModule(log: log) else { return false }
         if fm.fileExists(atPath: probeOK.path) { return true }
