@@ -1,0 +1,9 @@
+name: mactest
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - run: echo "macos runner ok $(date -u)"; uname -a; xcodebuild -version
