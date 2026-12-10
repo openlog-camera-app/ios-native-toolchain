@@ -16,6 +16,8 @@ enum SwiftStdlibModule {
     static var binary: String { moduleDir + "/arm64-apple-ios.swiftmodule" }
     static var interfacePath: String { moduleDir + "/arm64-apple-ios.swiftinterface" }
     static var probeOK: URL { SDKManager.root.appendingPathComponent("swiftopt.ok") }
+    /// Written when the module build itself failed, so later builds do not retry a minutes-long job.
+    static var moduleFailed: URL { SDKManager.root.appendingPathComponent("swiftmod.off") }
     static var probeFailed: URL { SDKManager.root.appendingPathComponent("swiftopt.off") }
     static let perfDiagnostic = "metadata allocation or locks"
 
@@ -54,6 +56,11 @@ enum SwiftStdlibModule {
             log("Swift module: binary present (\(sizeString(binary))), interface build skipped")
             return true
         }
+        if fm.fileExists(atPath: moduleFailed.path) {
+            let why = (try? String(contentsOf: moduleFailed, encoding: .utf8)) ?? "failed earlier"
+            log("Swift module: not built on this install (\(why)); staying at -Onone")
+            return false
+        }
         guard Toolchain.shared.swiftAvailable else {
             log("Swift module: no Swift compiler in this build; staying at -Onone")
             return false
@@ -85,6 +92,7 @@ enum SwiftStdlibModule {
         guard rc == 0 else {
             log("Swift module: build failed (rc=\(rc)); staying at -Onone")
             for l in output.split(separator: "\n").suffix(8) { log("  " + l) }
+            try? Data("interface build failed rc=\(rc)".utf8).write(to: moduleFailed)
             try? fm.removeItem(at: tmp)
             return false
         }
@@ -93,6 +101,7 @@ enum SwiftStdlibModule {
             try fm.moveItem(at: out, to: URL(fileURLWithPath: binary))
         } catch {
             log("Swift module: could not install (\(error.localizedDescription)); staying at -Onone")
+            try? Data("install failed".utf8).write(to: moduleFailed)
             try? fm.removeItem(at: tmp)
             return false
         }
