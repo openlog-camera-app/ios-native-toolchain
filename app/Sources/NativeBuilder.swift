@@ -72,7 +72,7 @@ enum NativeBuilder {
         defer { try? FileManager.default.removeItem(at: work) }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let out = docs.appendingPathComponent(IPAPackager.safeName(plan.name) + ".ipa")
-        let tools = ToolRunner(cc: { tc.compile($0) }, ld: { tc.link($0) }, sdk: SDKManager.sdkPath, resourceDir: SDKManager.resourceDir, sdkVersion: SDKManager.sdkVersion)
+        let tools = ToolRunner(cc: { tc.compile($0) }, ld: { tc.link($0) }, sw: tc.swiftAvailable ? { tc.swift($0) } : nil, swiftResourceDir: SDKManager.swiftResourceDir, sdk: SDKManager.sdkPath, resourceDir: SDKManager.resourceDir, sdkVersion: SDKManager.sdkVersion)
         return try ProjectBuilder.build(plan, tools: tools, output: out, work: work, log: log)
     }
 }

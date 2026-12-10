@@ -3,6 +3,8 @@ import Foundation
 struct ToolRunner {
     var cc: ([String]) -> (Int32, String)
     var ld: ([String]) -> (Int32, String)
+    var sw: (([String]) -> (Int32, String))? = nil
+    var swiftResourceDir: String = ""
     var sdk: String
     var resourceDir: String
     var sdkVersion: String
@@ -13,9 +15,9 @@ enum ProjectBuilder {
     static func build(_ plan: ProjectPlan, tools t: ToolRunner, output: URL, work: URL, log: @escaping (String) -> Void) throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
-        if !plan.swiftSources.isEmpty {
-            log("note: \(plan.swiftSources.count) Swift file(s) skipped (Swift compiler not available on device yet)")
-            if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not available yet.") }
+        if !plan.swiftSources.isEmpty && t.sw == nil {
+            log("note: \(plan.swiftSources.count) Swift file(s) skipped (Swift compiler is not bundled in this build)")
+            if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not bundled in this build.") }
         }
         for n in plan.notes { log("note: " + n) }
         var plan = plan
@@ -75,11 +77,33 @@ enum ProjectBuilder {
             objs.append(obj)
           }
         }
+        if !plan.swiftSources.isEmpty, let sw = t.sw {
+            let t1 = Date()
+            let sobj = work.appendingPathComponent("swift-module.o").path
+            let mod = IPAPackager.safeName(plan.name).filter { $0.isLetter || $0.isNumber || $0 == "_" }
+            let modName = mod.isEmpty || mod.first!.isNumber ? "App" + mod : mod
+            var sargs = ["swift-frontend", "-c", "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
+                         "-module-name", modName, "-O", "-enable-objc-interop", "-swift-version", "5",
+                         "-runtime-compatibility-version", "none",
+                         "-disable-autolinking-runtime-compatibility-dynamic-replacements",
+                         "-disable-autolinking-runtime-compatibility-concurrency",
+                         "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+            for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
+            if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
+            sargs += plan.swiftSources.map { $0.path }
+            sargs += ["-o", sobj]
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName)")
+            let (src, sout) = sw(sargs)
+            if !sout.isEmpty { log(sout) }
+            if src != 0 { throw ZipError("Swift compile failed (rc=\(src))") }
+            objs.append(sobj)
+            log(String(format: "swift compiled in %.2fs", Date().timeIntervalSince(t1)))
+        }
         log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
         let exeName = IPAPackager.safeName(plan.name).replacingOccurrences(of: " ", with: "")
         let exe = work.appendingPathComponent(exeName).path
         var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
-                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
+                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + (plan.swiftSources.isEmpty ? [] : ["-L", t.sdk + "/usr/lib/swift", "-rpath", "/usr/lib/swift"]) + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
         for fw in plan.frameworks { largs += ["-framework", fw] }
         let (lrc, lout) = t.ld(largs)
         if !lout.isEmpty { log(lout) }

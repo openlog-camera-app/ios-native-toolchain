@@ -23,6 +23,10 @@ if [ -f $ROOT/out-ios/libodcc.dylib ]; then
 <key>CFBundleShortVersionString</key><string>1.0</string><key>MinimumOSVersion</key><string>15.0</string><key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
 </dict></plist>
 EOP
+  if [ -f $ROOT/out-swift/lt_out/odswift.framework.zip ]; then
+    echo "== bundling odswift.framework"; (cd $PWD/Frameworks && unzip -qo $ROOT/out-swift/lt_out/odswift.framework.zip); ls -la Frameworks/odswift.framework
+    HAVE_SWIFT=1
+  fi
   bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip
   cat >> project.yml <<'EOP'
     dependencies:
@@ -30,6 +34,14 @@ EOP
         embed: true
         codeSign: false
         link: false
+EOP
+  [ "${HAVE_SWIFT:-0}" = 1 ] && cat >> project.yml <<'EOP'
+      - framework: Frameworks/odswift.framework
+        embed: true
+        codeSign: false
+        link: false
+EOP
+  cat >> project.yml <<'EOP'
     sources:
       - path: Sources
       - path: sdk.zip

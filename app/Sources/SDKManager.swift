@@ -2,13 +2,14 @@ import Foundation
 
 /// Unpacks the bundled SDK subset (headers + .tbd stubs + clang resource headers) on first launch.
 enum SDKManager {
-    static let marker = "sdk-v1.ok"
+    static let marker = "sdk-v2.ok"
     static var root: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("toolchain", isDirectory: true)
     }
     static var sdkPath: String { root.appendingPathComponent("iPhoneOS.sdk").path }
     static var resourceDir: String { root.appendingPathComponent("clang").path }
+    static var swiftResourceDir: String { root.appendingPathComponent("swiftres").path }
     static var ready: Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(marker).path) }
 
     static var sdkVersion: String {

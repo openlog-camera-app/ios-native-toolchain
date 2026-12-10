@@ -23,7 +23,11 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S); [ -d $S/Modules ] || continue
   mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
 done
+# swift resource dir: shims + clang builtin headers (frontend -resource-dir)
+TC=$(dirname $(xcrun --find swift-frontend))/..
+mkdir -p $T/swiftres/clang && cp -R $TC/lib/swift/shims $T/swiftres/shims && cp -R $RES $T/swiftres/clang/include
+du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8
 du -sh $D $T/clang
-(cd $T && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang)
+(cd $T && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang swiftres)
 ls -la "$OUTZIP"
