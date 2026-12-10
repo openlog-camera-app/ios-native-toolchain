@@ -23,6 +23,7 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S); [ -d $S/Modules ] || continue
   mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
 done
+python3 $(dirname $0)/strip_macros.py $D | tail -15
 # swift resource dir: shims + clang builtin headers (frontend -resource-dir)
 TC=$(dirname $(xcrun --find swift-frontend))/..
 mkdir -p $T/swiftres/clang
