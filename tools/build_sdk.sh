@@ -17,6 +17,13 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   mkdir -p $D/System/Library/Frameworks/$f
   cp -R $S/Headers $D/System/Library/Frameworks/$f/
 done
+# Swift: stdlib + overlay modules and per-framework Modules dirs (swiftmodule/swiftinterface/modulemap)
+if [ -d $SDK/usr/lib/swift ]; then mkdir -p $D/usr/lib && cp -R $SDK/usr/lib/swift $D/usr/lib/swift; fi
+for S in $SDK/System/Library/Frameworks/*.framework; do
+  f=$(basename $S); [ -d $S/Modules ] || continue
+  mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
+done
+du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8
 du -sh $D $T/clang
 (cd $T && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang)
 ls -la "$OUTZIP"
