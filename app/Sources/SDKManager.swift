@@ -65,5 +65,12 @@ enum SDKManager {
         try Data("ok".utf8).write(to: root.appendingPathComponent(marker))
         try Data(want.utf8).write(to: idFile)
         log(String(format: "SDK unpacked: %d entries in %.1fs (id %@, version %@)", r.entries.count, Date().timeIntervalSince(t0), want, sdkVersion))
+        let iface = sdkPath + "/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface"
+        if let text = try? String(contentsOfFile: iface, encoding: .utf8) {
+            for line in text.split(separator: "\n").prefix(8) where line.hasPrefix("// swift-module-flags:") {
+                log("Swift interface flags: " + line)
+                break
+            }
+        }
     }
 }
