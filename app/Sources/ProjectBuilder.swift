@@ -82,12 +82,15 @@ enum ProjectBuilder {
             let sobj = work.appendingPathComponent("swift-module.o").path
             let mod = IPAPackager.safeName(plan.name).filter { $0.isLetter || $0.isNumber || $0 == "_" }
             let modName = mod.isEmpty || mod.first!.isNumber ? "App" + mod : mod
-            var sargs = ["swift-frontend", "-c", "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
+            let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
+            try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
+            log("module cache: \(cacheBase.path)")
+            var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
                          "-module-name", modName, "-O", "-enable-objc-interop", "-swift-version", "5",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
-                         "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+                         "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += plan.swiftSources.map { $0.path }
