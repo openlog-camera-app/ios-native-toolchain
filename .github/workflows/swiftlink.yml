@@ -1,0 +1,42 @@
+name: swiftlink
+on:
+  workflow_dispatch:
+    inputs:
+      libs_run:
+        description: swiftfront run id holding swfront-ios
+        default: "48449354418"
+jobs:
+  b:
+    runs-on: macos-15-intel
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+          restore-keys: ccache-swllvm-
+      - uses: actions/download-artifact@v4
+        with:
+          name: swfront-ios
+          run-id: ${{ inputs.libs_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dl
+      - name: link
+        shell: bash
+        run: |
+          mkdir -p swfront-ios && cp -R dl/swfront-ios/* swfront-ios/ 2>/dev/null || cp -R dl/* swfront-ios/
+          ls swfront-ios | head
+          bash tools/link_test.sh 2>&1 | tee lt.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lt
+          path: |
+            lt.log
+            lt_out
+          retention-days: 3

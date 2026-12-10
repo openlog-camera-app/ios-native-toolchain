@@ -1,5 +1,6 @@
 // In-process Swift frontend entry for iOS (no exec). Calls swift::performFrontend.
 #include "swift/FrontendTool/FrontendTool.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include <cstdio>
 extern "C" int odswift_main(int argc, const char **argv) {
