@@ -86,6 +86,9 @@ enum SwiftStdlibModule {
                     "-sdk", SDKManager.sdkPath,
                     "-resource-dir", SDKManager.swiftResourceDir]
         args += flags
+        // The diagnostic pass pipeline runs for every module; -sil-debug-serialization is the one mode that
+        // skips it, so the module build cannot die on a stdlib body the way a normal compile does.
+        args += ["-Xfrontend", "-sil-debug-serialization"]
         args.append(interfacePath)
         log("Swift module: building binary module at -Onone from the interface (\(raw.count) flags)...")
         let t0 = Date()

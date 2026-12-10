@@ -123,8 +123,9 @@ enum ProjectBuilder {
                 if sout.contains(SwiftStdlibModule.perfDiagnostic) {
                     SwiftStdlibModule.markOptimizationOff(reason: "-O build hit the stdlib performance diagnostic")
                 }
-                log("swift: -O build failed, retrying at -Onone")
-                let alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
+                log("swift: -O build failed, retrying at -Onone with -sil-debug-serialization (diagnostic passes off)")
+                var alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
+                alt.insert(contentsOf: ["-Xfrontend", "-sil-debug-serialization"], at: 1)
                 (src, sout) = sw(alt)
                 if !sout.isEmpty { log(sout) }
             }
