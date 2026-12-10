@@ -18,6 +18,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 }
 UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))
 SW
+FS=$(xcrun --sdk iphoneos --show-sdk-path); echo "full sdk Swift.swiftmodule:"; find $FS/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; echo "toolchain:"; find "$(dirname $(xcrun --find swift-frontend))/../lib/swift" -maxdepth 3 -name "Swift.swiftmodule" | head; find /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform -name "Swift.swiftmodule" -maxdepth 8 | head; echo subset:; find $SUB/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; ls $SUB/usr/lib/swift | head -30
 echo "=== frontend compile with SUBSET sdk"
 XF=$(xcrun --find swift-frontend)
 $XF -frontend -c -primary-file t/main.swift -target arm64-apple-ios15.0 -sdk $SUB -module-name Hello -o t/main.o -parse-as-library 2>&1 | head -30; echo "COMPILE_RC=${PIPESTATUS[0]}"
