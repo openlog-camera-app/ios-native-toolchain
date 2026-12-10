@@ -2,7 +2,7 @@
 # Stage C: Swift frontend static libs for iOS arm64 (CMake standalone against the stage-B LLVM/Clang install).
 set -uo pipefail
 ROOT=$PWD
-bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log
+bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; ccache -s | head -6
 W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; CM=$HOME/sw/cmark
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "stage B install missing"; exit 1; }
 FRONT=$ROOT/swfront-ios; mkdir -p $FRONT
