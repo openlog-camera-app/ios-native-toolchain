@@ -115,31 +115,34 @@ def fix_macro_uses(lines):
         out.append(new)
     return out, fixed
 
-# Known-bad interface bodies: our frontend reports ERROR(performance_metadata_type) for generic
-# calls inside the stdlib's availability check and then refuses to build the Swift module.
-# These rewrites use Builtin conversions instead, with identical results on 64-bit iOS.
-KNOWN_FIXES = [
-    ('let major32 = Int32(truncatingIfNeeded:Int(queryVersion.0))',
-     'let major32 = Int32(Builtin.truncOrBitCast_Word_Int32(major))'),
-    ('let minor32 = Int32(truncatingIfNeeded:Int(queryVersion.1))',
-     'let minor32 = Int32(Builtin.truncOrBitCast_Word_Int32(minor))'),
-    ('let patch32 = Int32(truncatingIfNeeded:Int(queryVersion.2))',
-     'let patch32 = Int32(Builtin.truncOrBitCast_Word_Int32(patch))'),
-]
+# An interface is compiled with the flags recorded in its own `swift-module-flags:` line, so a
+# module built from an interface is always built at the optimization level Apple recorded (-O).
+# Our frontend then reports ERROR(performance_metadata_type) from the SIL performance pass for
+# generic calls inside stdlib bodies ("Using type 'Int32' can cause metadata allocation or
+# locks") and refuses to build the module. Dropping -O from the recorded flags builds those
+# modules unoptimized instead, which is the level our CI compile already proves works.
+FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
 
-def apply_known_fixes(lines):
+def drop_recorded_O(text):
     n = 0
-    out = []
-    for ln in lines:
-        for old, new in KNOWN_FIXES:
-            if old in ln:
-                ln = ln.replace(old, new)
-                n += 1
-        out.append(ln)
-    return out, n
+    def fix(m):
+        nonlocal n
+        line = m.group(1)
+        toks = line.split(' ')
+        out = [t for t in toks if t != '-O']
+        if len(out) != len(toks):
+            n += 1
+            return ' '.join(out)
+        return line
+    return FLAGS_LINE.sub(fix, text), n
 
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
+    text, flagfix = drop_recorded_O(text)
+    if flagfix:
+        global FLAGS_FIXED
+        FLAGS_FIXED += flagfix
+        open(path, 'w', encoding='utf-8', errors='surrogateescape').write(text)
     lines = text.split('\n')
     # mark [start, end) ranges to delete, widest scaffolding included
     doomed = []
@@ -155,11 +158,6 @@ def strip_file(path):
             continue
         i += 1
     if not removed:
-        text2 = open(path, encoding='utf-8', errors='surrogateescape').read()
-        lines2, known = apply_known_fixes(text2.split('\n'))
-        if known:
-            open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines2))
-            print('strip: %s rewrote %d known-bad interface line(s)' % (path, known))
         return 0
     keep = [True] * len(lines)
     for start, end in doomed:
@@ -167,9 +165,6 @@ def strip_file(path):
             keep[k] = False
     lines = [ln for ln, k in zip(lines, keep) if k]
     lines, uses = fix_macro_uses(lines)
-    lines, known = apply_known_fixes(lines)
-    if known:
-        print('strip: %s rewrote %d known-bad interface line(s)' % (path, known))
     if uses:
         print('strip: %s replaced %d #isolation use(s)' % (path, uses))
     # drop conditional blocks left with nothing but blanks and comments
@@ -202,6 +197,8 @@ def strip_file(path):
                 break
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines))
     return removed
+
+FLAGS_FIXED = 0
 
 def check(path):
     problems = []
@@ -237,6 +234,7 @@ def main(root):
                 print('strip: %s removed %d macro decl(s)' % (p, removed))
             problems.extend(check(p))
     print('TOTAL removed %d macro decl(s) in %d file(s)' % (total, files))
+    print('sdk patch: dropped -O from the recorded module flags in %d interface(s)' % FLAGS_FIXED)
     for pr in problems[:20]:
         print('WARN ' + pr)
     if total == 0:
