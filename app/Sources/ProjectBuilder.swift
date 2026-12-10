@@ -120,6 +120,7 @@ enum ProjectBuilder {
             sargs += ["-o", sobj]
             log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " + -sil-debug-serialization (fallback mode)"))
             log("swift args: " + sargs.dropFirst().joined(separator: " "))
+            log("swift module source: " + SwiftStdlibModule.moduleSourceDescription())
             var (src, sout) = sw(sargs)
             if !sout.isEmpty { log(sout) }
             if src != 0 && optFlag == "-O" {

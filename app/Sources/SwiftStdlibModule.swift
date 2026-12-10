@@ -209,6 +209,24 @@ enum SwiftStdlibModule {
     /// -sil-debug-serialization instead. The optimized path belongs in CI, where memory is not the limit.
     static let enabledOnDevice = false
 
+    /// What the compiler will actually load for `import Swift`, so the log proves it instead of us guessing.
+    /// A binary module next to the interface wins; otherwise a cached build is reused; otherwise the
+    /// frontend builds the module from the interface inside the compile, which is the expensive path.
+    static func moduleSourceDescription() -> String {
+        let fm = FileManager.default
+        if let a = try? fm.attributesOfItem(atPath: binary), let n = a[.size] as? NSNumber {
+            return "SDK binary module " + binary + " (" + ByteCountFormatter.string(fromByteCount: n.int64Value, countStyle: .file) + ")"
+        }
+        let cache = SDKManager.moduleCache.path
+        if let items = try? fm.contentsOfDirectory(atPath: cache) {
+            let mods = items.filter { $0.hasSuffix(".swiftmodule") }
+            if !mods.isEmpty {
+                return "module cache " + cache + ": " + mods.prefix(3).joined(separator: ", ") + (mods.count > 3 ? " (+\(mods.count - 3) more)" : "")
+            }
+        }
+        return "interface build inside the compile (no binary or cached Swift module found)"
+    }
+
     /// Module build plus probe, once per unpacked toolchain. Returns whether -O may be used.
     static func prepare(log: (String) -> Void) -> Bool {
         if !enabledOnDevice {
