@@ -25,7 +25,12 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
 done
 # swift resource dir: shims + clang builtin headers (frontend -resource-dir)
 TC=$(dirname $(xcrun --find swift-frontend))/..
-mkdir -p $T/swiftres/clang && cp -RL $TC/lib/swift/shims $T/swiftres/shims && cp -RL $RES $T/swiftres/clang/include; ls $T/swiftres $T/swiftres/clang | head
+mkdir -p $T/swiftres/clang
+echo "TC=$TC"; ls $TC/lib/swift | head -30
+SH=$(find $TC/lib/swift $TC/lib -maxdepth 2 -name shims -type d 2>/dev/null | head -1); echo "SH=$SH"
+cp -RL "$SH" $T/swiftres/shims || echo "shims copy failed"
+cp -RL "$RES" $T/swiftres/clang/include || echo "clang include copy failed"
+ls $T/swiftres $T/swiftres/clang | head
 du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8
 du -sh $D $T/clang
