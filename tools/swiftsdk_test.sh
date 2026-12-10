@@ -5,6 +5,12 @@ swiftc --version 2>&1 | head -2
 RES=$(clang -print-resource-dir)/include
 bash tools/build_sdk.sh "$RES" /tmp/sdk.zip 2>&1 | tail -15
 mkdir -p /tmp/s && cd /tmp/s && unzip -qo /tmp/sdk.zip && SUB=/tmp/s/iPhoneOS.sdk
+# The device frontend is a different build than the SDK's binary .swiftmodule files, so it always
+# falls back to .swiftinterface. Delete the binaries here too, so this test parses the same
+# (macro-stripped) interfaces the phone will parse instead of silently using the binaries.
+echo "binary swiftmodules: $(find $SUB -name '*.swiftmodule' -type f | wc -l), interfaces: $(find $SUB -name '*.swiftinterface' | wc -l)"
+find $SUB -name '*.swiftmodule' -type f -delete
+echo "after delete: $(find $SUB -name '*.swiftmodule' -type f | wc -l) binaries left"
 mkdir -p t && cat > t/main.swift <<'SW'
 import Foundation
 import UIKit
