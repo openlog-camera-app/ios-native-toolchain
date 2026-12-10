@@ -102,7 +102,7 @@ enum ProjectBuilder {
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             log("module cache: \(cacheBase.path)")
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
-                         "-module-name", modName, "-O", "-enable-objc-interop", "-swift-version", "5",
+                         "-module-name", modName, "-Onone", "-enable-objc-interop", "-swift-version", "5",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
