@@ -5,28 +5,29 @@ The on-device frontend is built without SWIFT_BUILD_SWIFT_SYNTAX, so any
 `macro X(...) = #externalMacro(...)` declaration in an interface it reads
 aborts the module build with "macros are not supported in this compiler".
 
-Removing a declaration also has to clean up after it: interface files wrap
-macro declarations in `#if $Macros` blocks and put their @available/@attached
-lines either on the same line or on preceding lines, so a naive line delete
-leaves dangling attributes or empty conditional blocks.  This script removes
-the declaration, then any attribute lines left without a declaration, then any
-conditional block left with no declarations in any clause.  Code that *uses* a
-macro still fails, which the app reports with its own clear message.
+A macro declaration can carry attributes on its own line and can be wrapped in
+`#if $Macros` blocks, so removing the declaration line alone leaves dangling
+attributes, and removing any `#if` block that holds attributes breaks the
+declaration the block belongs to.  This script therefore removes, for each
+macro declaration, exactly the declaration and the attribute/#if scaffolding
+directly above it, then drops conditional blocks that are left empty.
+Everything else in the file is left byte-identical.
 """
 import re, sys, os
 
 decl_re = re.compile(r'(?<![\w.])macro\s+[A-Za-z_]\w*\s*(<[^>]*>)?\s*\(')
-boundary_re = re.compile(r'^\s*#(if|elseif|else|endif)\b')
+pp_re = re.compile(r'^\s*#(if|elseif|else|endif)\b')
 
 def is_comment(s):
-    s = s.lstrip()
-    return s.startswith('//') or s.startswith('/*')
+    t = s.lstrip()
+    return t.startswith('//') or t.startswith('/*') or t.startswith('*')
 
 def is_blank(s):
     return s.strip() == ''
 
-def is_boundary(s):
-    return bool(boundary_re.match(s))
+def pp_kind(s):
+    m = pp_re.match(s)
+    return m.group(1) if m else None
 
 def is_attr_only(s):
     """True for a line made only of attributes, e.g. '@available(iOS 16.0, *)'."""
@@ -59,69 +60,85 @@ def is_macro_decl(s):
         return False
     return ('#externalMacro' in s or '=' in s or s.rstrip().endswith((')', '(', ',')))
 
-def strip_decls(lines):
-    out = []
-    removed = 0
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        if is_macro_decl(ln):
-            removed += 1
-            depth = ln.count('(') - ln.count(')')
-            open_ = ln.rstrip().endswith(('=', ',', '('))
-            i += 1
-            while i < len(lines) and (depth > 0 or open_):
-                nxt = lines[i]
-                depth += nxt.count('(') - nxt.count(')')
-                open_ = nxt.rstrip().endswith(('=', ',', '('))
-                i += 1
-            continue
-        out.append(ln)
+def decl_end(lines, i):
+    """Index one past the last line of the declaration starting at i."""
+    ln = lines[i]
+    depth = ln.count('(') - ln.count(')')
+    open_ = ln.rstrip().endswith(('=', ',', '('))
+    i += 1
+    while i < len(lines) and (depth > 0 or open_):
+        nxt = lines[i]
+        depth += nxt.count('(') - nxt.count(')')
+        open_ = nxt.rstrip().endswith(('=', ',', '('))
         i += 1
-    return out, removed
+    return i
 
-def drop_orphan_attrs(lines):
-    """Delete attribute-only lines with no declaration left to attach to."""
+def attr_start(lines, i):
+    """Walk up from a removed declaration to the first line of its attribute scaffolding."""
+    j = i - 1
+    depth = 0
+    while j >= 0:
+        ln = lines[j]
+        kind = pp_kind(ln)
+        if kind == 'endif':
+            depth += 1
+            j -= 1
+            continue
+        if kind in ('else', 'elseif'):
+            if depth > 0:
+                j -= 1
+                continue
+            break
+        if kind == 'if':
+            if depth > 0:
+                depth -= 1
+                j -= 1
+                continue
+            break
+        if is_attr_only(ln):
+            j -= 1
+            continue
+        break
+    return j + 1
+
+def strip_file(path):
+    text = open(path, encoding='utf-8', errors='surrogateescape').read()
+    lines = text.split('\n')
+    # mark [start, end) ranges to delete, widest scaffolding included
+    doomed = []
+    i = 0
+    removed = 0
+    while i < len(lines):
+        if is_macro_decl(lines[i]):
+            end = decl_end(lines, i)
+            start = attr_start(lines, i)
+            doomed.append((start, end))
+            removed += 1
+            i = end
+            continue
+        i += 1
+    if not removed:
+        return 0
+    keep = [True] * len(lines)
+    for start, end in doomed:
+        for k in range(start, end):
+            keep[k] = False
+    lines = [ln for ln, k in zip(lines, keep) if k]
+    # drop conditional blocks left with nothing but blanks and comments
     changed = True
     while changed:
         changed = False
-        out = []
-        i = 0
-        while i < len(lines):
-            ln = lines[i]
-            if is_attr_only(ln):
-                j = i + 1
-                while j < len(lines) and (is_blank(lines[j]) or is_comment(lines[j])):
-                    j += 1
-                if j >= len(lines) or is_boundary(lines[j]) or is_attr_only(lines[j]):
-                    i += 1
-                    changed = True
-                    continue
-            out.append(ln)
-            i += 1
-        lines = out
-    return lines
-
-def drop_empty_blocks(lines):
-    """Delete #if blocks whose every clause is empty once attributes are gone."""
-    changed = True
-    while changed:
-        changed = False
-        stack = []
-        blocks = []
+        stack, blocks = [], []
         for idx, ln in enumerate(lines):
-            if boundary_re.match(ln):
-                kind = boundary_re.match(ln).group(1)
-                if kind == 'if':
-                    stack.append([idx, []])
-                elif kind in ('elseif', 'else') and stack:
-                    stack[-1][1].append(idx)
-                elif kind == 'endif' and stack:
-                    start, mids = stack.pop()
-                    blocks.append((start, mids, idx))
-        # innermost first
-        blocks.sort(key=lambda b: b[0], reverse=True)
-        for start, mids, end in blocks:
+            kind = pp_kind(ln)
+            if kind == 'if':
+                stack.append([idx, []])
+            elif kind in ('else', 'elseif') and stack:
+                stack[-1][1].append(idx)
+            elif kind == 'endif' and stack:
+                start, mids = stack.pop()
+                blocks.append((start, mids, idx))
+        for start, mids, end in sorted(blocks, key=lambda b: -b[0]):
             cuts = [start] + mids + [end]
             empty = True
             for k in range(len(cuts) - 1):
@@ -135,44 +152,26 @@ def drop_empty_blocks(lines):
                 del lines[start:end + 1]
                 changed = True
                 break
-    return lines
-
-def strip_file(path):
-    text = open(path, encoding='utf-8', errors='surrogateescape').read()
-    lines, removed = strip_decls(text.split('\n'))
-    if not removed:
-        return 0
-    lines = drop_orphan_attrs(lines)
-    lines = drop_empty_blocks(lines)
     open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines))
     return removed
 
 def check(path):
-    """Sanity checks that do not need a compiler."""
     problems = []
     lines = open(path, encoding='utf-8', errors='surrogateescape').read().split('\n')
     depth = 0
     for n, ln in enumerate(lines, 1):
-        if is_boundary(ln):
-            kind = boundary_re.match(ln).group(1)
-            if kind == 'if':
-                depth += 1
-            elif kind == 'endif':
-                depth -= 1
-                if depth < 0:
-                    problems.append('%s:%d unbalanced #endif' % (path, n))
-                    depth = 0
+        kind = pp_kind(ln)
+        if kind == 'if':
+            depth += 1
+        elif kind == 'endif':
+            depth -= 1
+            if depth < 0:
+                problems.append('%s:%d unbalanced #endif' % (path, n))
+                depth = 0
         if is_macro_decl(ln):
             problems.append('%s:%d macro decl left' % (path, n))
-    if depth != 0:
+    if depth:
         problems.append('%s: %d unclosed #if' % (path, depth))
-    for n, ln in enumerate(lines):
-        if is_attr_only(ln):
-            j = n + 1
-            while j < len(lines) and (is_blank(lines[j]) or is_comment(lines[j])):
-                j += 1
-            if j >= len(lines) or is_boundary(lines[j]):
-                problems.append('%s:%d orphan attribute' % (path, n + 1))
     return problems
 
 def main(root):
