@@ -21,7 +21,7 @@ SW
 FS=$(xcrun --sdk iphoneos --show-sdk-path); echo "full sdk Swift.swiftmodule:"; find $FS/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; echo "toolchain:"; find "$(dirname $(xcrun --find swift-frontend))/../lib/swift" -maxdepth 3 -name "Swift.swiftmodule" | head; find /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform -name "Swift.swiftmodule" -maxdepth 8 | head; echo subset:; find $SUB/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; ls $SUB/usr/lib/swift | head -30
 echo "=== frontend compile with SUBSET sdk"
 XF=$(xcrun --find swift-frontend)
-$XF -frontend -c -primary-file t/main.swift -target arm64-apple-ios15.0 -sdk $SUB -module-name Hello -o t/main.o -parse-as-library 2>&1 | head -30; echo "COMPILE_RC=${PIPESTATUS[0]}"
+$XF -frontend -c -primary-file t/main.swift -target arm64-apple-ios15.0 -sdk $SUB -module-name Hello -o t/main.o 2>&1 | head -30; echo "COMPILE_RC=${PIPESTATUS[0]}"
 ls -la t/main.o
 echo "=== link with real clang against full SDK (link side uses odcc/ld in app)"
 clang -target arm64-apple-ios15.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path) t/main.o -o t/Hello -framework UIKit -framework Foundation -L$(xcrun --sdk iphoneos --show-sdk-path)/usr/lib/swift -Wl,-rpath,/usr/lib/swift 2>&1 | head; echo "LINK_RC=${PIPESTATUS[0]}"; ls -la t/Hello
