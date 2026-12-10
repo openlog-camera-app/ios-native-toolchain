@@ -112,6 +112,7 @@ enum ProjectBuilder {
             sargs += plan.swiftSources.map { $0.path }
             sargs += ["-o", sobj]
             log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName)")
+            log("swift args: " + sargs.dropFirst().joined(separator: " "))
             let (src, sout) = sw(sargs)
             if !sout.isEmpty { log(sout) }
             if src != 0 { throw ZipError("Swift compile failed (rc=\(src))") }

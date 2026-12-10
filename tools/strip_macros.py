@@ -115,6 +115,29 @@ def fix_macro_uses(lines):
         out.append(new)
     return out, fixed
 
+# Known-bad interface bodies: our frontend reports ERROR(performance_metadata_type) for generic
+# calls inside the stdlib's availability check and then refuses to build the Swift module.
+# These rewrites use Builtin conversions instead, with identical results on 64-bit iOS.
+KNOWN_FIXES = [
+    ('let major32 = Int32(truncatingIfNeeded:Int(queryVersion.0))',
+     'let major32 = Int32(Builtin.truncOrBitCast_Word_Int32(major))'),
+    ('let minor32 = Int32(truncatingIfNeeded:Int(queryVersion.1))',
+     'let minor32 = Int32(Builtin.truncOrBitCast_Word_Int32(minor))'),
+    ('let patch32 = Int32(truncatingIfNeeded:Int(queryVersion.2))',
+     'let patch32 = Int32(Builtin.truncOrBitCast_Word_Int32(patch))'),
+]
+
+def apply_known_fixes(lines):
+    n = 0
+    out = []
+    for ln in lines:
+        for old, new in KNOWN_FIXES:
+            if old in ln:
+                ln = ln.replace(old, new)
+                n += 1
+        out.append(ln)
+    return out, n
+
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     lines = text.split('\n')
@@ -132,6 +155,11 @@ def strip_file(path):
             continue
         i += 1
     if not removed:
+        text2 = open(path, encoding='utf-8', errors='surrogateescape').read()
+        lines2, known = apply_known_fixes(text2.split('\n'))
+        if known:
+            open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines2))
+            print('strip: %s rewrote %d known-bad interface line(s)' % (path, known))
         return 0
     keep = [True] * len(lines)
     for start, end in doomed:
@@ -139,6 +167,9 @@ def strip_file(path):
             keep[k] = False
     lines = [ln for ln, k in zip(lines, keep) if k]
     lines, uses = fix_macro_uses(lines)
+    lines, known = apply_known_fixes(lines)
+    if known:
+        print('strip: %s rewrote %d known-bad interface line(s)' % (path, known))
     if uses:
         print('strip: %s replaced %d #isolation use(s)' % (path, uses))
     # drop conditional blocks left with nothing but blanks and comments
