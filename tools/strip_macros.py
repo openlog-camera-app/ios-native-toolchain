@@ -101,6 +101,20 @@ def attr_start(lines, i):
         break
     return j + 1
 
+iso_use = re.compile(r'=\s*#isolation\b')
+
+def fix_macro_uses(lines):
+    """`#isolation` is a macro use, not a builtin literal: without its declaration it fails to
+    typecheck. Replace it in default arguments with nil (nonisolated default)."""
+    fixed = 0
+    out = []
+    for ln in lines:
+        new, n = iso_use.subn('= nil', ln)
+        if n:
+            fixed += n
+        out.append(new)
+    return out, fixed
+
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     lines = text.split('\n')
@@ -124,6 +138,9 @@ def strip_file(path):
         for k in range(start, end):
             keep[k] = False
     lines = [ln for ln, k in zip(lines, keep) if k]
+    lines, uses = fix_macro_uses(lines)
+    if uses:
+        print('strip: %s replaced %d #isolation use(s)' % (path, uses))
     # drop conditional blocks left with nothing but blanks and comments
     changed = True
     while changed:

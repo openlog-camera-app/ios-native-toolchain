@@ -80,7 +80,7 @@ enum ProjectBuilder {
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
             // Macros need swift-syntax, which this toolchain build does not include. Fail early with one clear message.
-            let macroRE = try! NSRegularExpression(pattern: #"(@(Observable|Model|Query|Entry|Previewable|Test|Suite|ObservationTracked|ObservationIgnored|DebugDescription|Generable|Guide)\b|#(Preview|Predicate|Expression|expect|require|externalMacro|Playground)\b)"#)
+            let macroRE = try! NSRegularExpression(pattern: #"(@(Observable|Model|Query|Entry|Previewable|Test|Suite|ObservationTracked|ObservationIgnored|DebugDescription|Generable|Guide|TaskLocal|CasePathable)\b|#(Preview|Predicate|Expression|expect|require|externalMacro|Playground)\b)"#)
             var hits: [String] = []
             for f in plan.swiftSources {
                 guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }

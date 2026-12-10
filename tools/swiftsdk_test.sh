@@ -27,8 +27,9 @@ SW
 FS=$(xcrun --sdk iphoneos --show-sdk-path); echo "full sdk Swift.swiftmodule:"; find $FS/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; echo "toolchain:"; find "$(dirname $(xcrun --find swift-frontend))/../lib/swift" -maxdepth 3 -name "Swift.swiftmodule" | head; find /Applications/Xcode_16.4.app/Contents/Developer/Platforms/iPhoneOS.platform -name "Swift.swiftmodule" -maxdepth 8 | head; echo subset:; find $SUB/usr/lib/swift -maxdepth 2 -name "Swift.swiftmodule*" | head; ls $SUB/usr/lib/swift | head -30
 grep -rn "macro " /tmp/s/iPhoneOS.sdk --include=*.swiftinterface | grep -v "^.*//" | head -8; echo RES=$RES; ls /tmp/s/swiftres /tmp/s/swiftres/clang; ls /tmp/s/swiftres/clang/include | head -8; ls /tmp/s/swiftres/clang/include | wc -l; ls "$(dirname $(xcrun --find swift-frontend))/../lib/swift/clang/"; ls -la "$(dirname $(xcrun --find swift-frontend))/../lib/swift/" | head -5
 echo "=== frontend compile with SUBSET sdk"
+echo "summary of interface errors from the last run (rerun shows them inline)"
 XF=$(xcrun --find swift-frontend)
-$XF -frontend -c -primary-file t/main.swift -target arm64-apple-ios15.0 -sdk $SUB -resource-dir /tmp/s/swiftres -module-name Hello -runtime-compatibility-version none -disable-autolinking-runtime-compatibility-dynamic-replacements -disable-autolinking-runtime-compatibility-concurrency -o t/main.o 2>&1 | head -30; echo "COMPILE_RC=${PIPESTATUS[0]}"
+$XF -frontend -c -primary-file t/main.swift -target arm64-apple-ios15.0 -sdk $SUB -resource-dir /tmp/s/swiftres -module-name Hello -runtime-compatibility-version none -disable-autolinking-runtime-compatibility-dynamic-replacements -disable-autolinking-runtime-compatibility-concurrency -o t/main.o 2>&1 | head -60; echo "COMPILE_RC=${PIPESTATUS[0]}"
 ls -la t/main.o
 echo "=== link with real clang against full SDK (link side uses odcc/ld in app)"
 clang -target arm64-apple-ios15.0 -isysroot $(xcrun --sdk iphoneos --show-sdk-path) t/main.o -o t/Hello -framework UIKit -framework Foundation -L$(xcrun --sdk iphoneos --show-sdk-path)/usr/lib/swift -Wl,-rpath,/usr/lib/swift 2>&1 | head; echo "LINK_RC=${PIPESTATUS[0]}"; ls -la t/Hello
