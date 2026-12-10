@@ -39,7 +39,9 @@ jobs:
         if: always()
         with:
           name: swllvm-ios
-          path: swllvm-ios
+          path: |
+            swllvm-ios
+            swhost
           retention-days: 3
       - uses: actions/upload-artifact@v4
         if: always()
