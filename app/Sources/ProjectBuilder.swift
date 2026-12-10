@@ -101,8 +101,10 @@ enum ProjectBuilder {
             let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             log("module cache: \(cacheBase.path)")
+            let useOpt = SwiftStdlibModule.optimizationUsable
+            let optFlag = useOpt ? "-O" : "-Onone"
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
-                         "-module-name", modName, "-Onone", "-enable-objc-interop", "-swift-version", "5",
+                         "-module-name", modName, optFlag, "-enable-objc-interop", "-swift-version", "5",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
@@ -111,9 +113,20 @@ enum ProjectBuilder {
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += plan.swiftSources.map { $0.path }
             sargs += ["-o", sobj]
-            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName)")
-            let (src, sout) = sw(sargs)
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : ""))
+            var (src, sout) = sw(sargs)
             if !sout.isEmpty { log(sout) }
+            if src != 0 && optFlag == "-O" {
+                // -O needs the prebuilt stdlib module. If the interface build ran instead (or another interface
+                // module tripped the same performance pass), fall back to -Onone so the build still lands.
+                if sout.contains(SwiftStdlibModule.perfDiagnostic) {
+                    SwiftStdlibModule.markOptimizationOff(reason: "-O build hit the stdlib performance diagnostic")
+                }
+                log("swift: -O build failed, retrying at -Onone")
+                let alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
+                (src, sout) = sw(alt)
+                if !sout.isEmpty { log(sout) }
+            }
             if src != 0 { throw ZipError("Swift compile failed (rc=\(src))") }
             objs.append(sobj)
             log(String(format: "swift compiled in %.2fs", Date().timeIntervalSince(t1)))

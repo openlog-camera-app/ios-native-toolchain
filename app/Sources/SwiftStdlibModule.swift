@@ -1,0 +1,169 @@
+import Foundation
+
+/// Builds a binary `Swift.swiftmodule` once, from the SDK subset's `Swift.swiftinterface`, at -Onone.
+///
+/// Why this exists: the SDK ships the standard library as an interface only (no binary module), so the
+/// frontend SILGens the Swift module from that interface inside every compile. At -O that runs the
+/// performance-diagnostics pass over the stdlib's `@_noLocks` entry points and reports
+/// "Using type 'Int32' can cause metadata allocation or locks" as an error. Functions deserialized from
+/// a binary module are skipped by that pass ("Don't rerun diagnostics on deserialized functions"), so a
+/// prebuilt module both restores -O and removes the interface build from every compile.
+///
+/// The module is built with the interface's own module flags (minus the optimization level), so it is the
+/// same module the loader would have produced itself, only unoptimized.
+enum SwiftStdlibModule {
+    static var moduleDir: String { SDKManager.sdkPath + "/usr/lib/swift/Swift.swiftmodule" }
+    static var binary: String { moduleDir + "/arm64-apple-ios.swiftmodule" }
+    static var interfacePath: String { moduleDir + "/arm64-apple-ios.swiftinterface" }
+    static var probeOK: URL { SDKManager.root.appendingPathComponent("swiftopt.ok") }
+    static var probeFailed: URL { SDKManager.root.appendingPathComponent("swiftopt.off") }
+    static let perfDiagnostic = "metadata allocation or locks"
+
+    static var binaryPresent: Bool { FileManager.default.fileExists(atPath: binary) }
+    /// True only when the module is installed and an -O probe compile passed on this device.
+    static var optimizationUsable: Bool {
+        binaryPresent && FileManager.default.fileExists(atPath: probeOK.path)
+    }
+
+    private static func sizeString(_ path: String) -> String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let n = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        return ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
+    }
+
+    /// The interface's `swift-module-flags:` line, which is exactly what the loader builds the module with.
+    private static func interfaceFlags() -> [String]? {
+        guard let text = try? String(contentsOfFile: interfacePath, encoding: .utf8) else { return nil }
+        for line in text.split(separator: "\n").prefix(6) {
+            guard line.hasPrefix("// swift-module-flags:") else { continue }
+            let rest = line.dropFirst("// swift-module-flags:".count)
+            return rest.split(separator: " ").map(String.init)
+        }
+        return nil
+    }
+
+    private static func unoptimized(_ flags: [String]) -> [String] {
+        flags.filter { $0 != "-O" && $0 != "-Ounchecked" && $0 != "-Osize" }
+    }
+
+    /// Installs the binary module if it is missing. Returns true when it is on disk afterwards.
+    @discardableResult
+    static func ensureModule(log: (String) -> Void) -> Bool {
+        let fm = FileManager.default
+        if binaryPresent {
+            log("Swift module: binary present (\(sizeString(binary))), interface build skipped")
+            return true
+        }
+        guard Toolchain.shared.swiftAvailable else {
+            log("Swift module: no Swift compiler in this build; staying at -Onone")
+            return false
+        }
+        guard fm.fileExists(atPath: interfacePath) else {
+            log("Swift module: no interface in this SDK subset; staying at -Onone")
+            return false
+        }
+        guard let raw = interfaceFlags() else {
+            log("Swift module: interface has no swift-module-flags line; staying at -Onone")
+            return false
+        }
+        let flags = unoptimized(raw)
+        let tmp = SDKManager.root.appendingPathComponent("swiftmod.tmp")
+        try? fm.removeItem(at: tmp)
+        let outDir = tmp.appendingPathComponent("Swift.swiftmodule")
+        try? fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+        let out = outDir.appendingPathComponent("arm64-apple-ios.swiftmodule")
+        var args = ["swift-frontend", "-emit-module", "-parse-as-library",
+                    "-emit-module-path", out.path,
+                    "-module-cache-path", SDKManager.moduleCache.path,
+                    "-sdk", SDKManager.sdkPath,
+                    "-resource-dir", SDKManager.swiftResourceDir]
+        args += flags
+        args.append(interfacePath)
+        log("Swift module: building binary module at -Onone from the interface (\(raw.count) flags)...")
+        let t0 = Date()
+        let (rc, output) = Toolchain.shared.swift(args)
+        guard rc == 0 else {
+            log("Swift module: build failed (rc=\(rc)); staying at -Onone")
+            for l in output.split(separator: "\n").suffix(8) { log("  " + l) }
+            try? fm.removeItem(at: tmp)
+            return false
+        }
+        do {
+            try? fm.removeItem(atPath: binary)
+            try fm.moveItem(at: out, to: URL(fileURLWithPath: binary))
+        } catch {
+            log("Swift module: could not install (\(error.localizedDescription)); staying at -Onone")
+            try? fm.removeItem(at: tmp)
+            return false
+        }
+        try? fm.removeItem(at: tmp)
+        log(String(format: "Swift module: built in %.1fs, %@", Date().timeIntervalSince(t0), sizeString(binary)))
+        return true
+    }
+
+    /// Compiles a small file at -O that forces an availability check, exercising the exact path that failed
+    /// on device before we promise the user -O. Its Foundation import also drags in a second interface module.
+    @discardableResult
+    static func probe(log: (String) -> Void) -> Bool {
+        let fm = FileManager.default
+        guard binaryPresent, Toolchain.shared.swiftAvailable else { return false }
+        let work = fm.temporaryDirectory.appendingPathComponent("swiftopt-\(UUID().uuidString.prefix(6))")
+        try? fm.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: work) }
+        let src = work.appendingPathComponent("probe.swift")
+        let code = """
+        import Foundation
+        public func optProbe() -> String {
+            if #available(iOS 16.0, *) { return ProcessInfo.processInfo.operatingSystemVersionString }
+            return "old"
+        }
+        """
+        try? code.write(to: src, atomically: true, encoding: .utf8)
+        var args = ["swift-frontend", "-c", "-module-cache-path", SDKManager.moduleCache.path,
+                    "-target", "arm64-apple-ios15.0", "-sdk", SDKManager.sdkPath,
+                    "-resource-dir", SDKManager.swiftResourceDir,
+                    "-module-name", "OptProbe", "-O", "-enable-objc-interop", "-swift-version", "5",
+                    "-runtime-compatibility-version", "none",
+                    "-disable-autolinking-runtime-compatibility-dynamic-replacements",
+                    "-disable-autolinking-runtime-compatibility-concurrency",
+                    "-Xcc", "-fmodules-cache-path=" + SDKManager.moduleCache.path,
+                    "-Xcc", "-isysroot", "-Xcc", SDKManager.sdkPath,
+                    "-Xcc", "-resource-dir", "-Xcc", SDKManager.resourceDir,
+                    src.path, "-o", work.appendingPathComponent("probe.o").path]
+        args.removeAll { $0.isEmpty }
+        let t0 = Date()
+        let (rc, output) = Toolchain.shared.swift(args)
+        if rc == 0 {
+            try? Data("ok".utf8).write(to: probeOK)
+            try? fm.removeItem(at: probeFailed)
+            log(String(format: "Swift -O probe: passed in %.1fs (binary module used, no performance diagnostics)", Date().timeIntervalSince(t0)))
+            return true
+        }
+        markOptimizationOff(reason: "probe failed rc=\(rc)")
+        for l in output.split(separator: "\n").suffix(10) { log("  " + l) }
+        return false
+    }
+
+    /// Called when an -O build trips the stdlib performance diagnostic: stop offering -O until the app
+    /// re-unpacks its toolchain, so the next build goes straight to -Onone instead of failing twice.
+    static func markOptimizationOff(reason: String) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: probeOK)
+        try? Data(reason.utf8).write(to: probeFailed)
+    }
+
+    /// Module build plus probe, once per unpacked toolchain. Returns whether -O may be used.
+    static func prepare(log: (String) -> Void) -> Bool {
+        let fm = FileManager.default
+        guard ensureModule(log: log) else { return false }
+        if fm.fileExists(atPath: probeOK.path) { return true }
+        if fm.fileExists(atPath: probeFailed.path) {
+            let why = (try? String(contentsOf: probeFailed, encoding: .utf8)) ?? "failed earlier"
+            log("Swift: -O unavailable on this device (\(why)); building at -Onone")
+            return false
+        }
+        if probe(log: log) { return true }
+        log("Swift: -O probe failed, builds stay at -Onone")
+        return false
+    }
+}

@@ -68,6 +68,7 @@ enum NativeBuilder {
         try SDKManager.ensure(log: log)
         let plan = ProjectScanner.scan(dir)
         log("project: \(plan.name) [\(plan.kind)] bundle=\(plan.bundleID) min iOS \(plan.minOS); \(plan.sources.count + plan.libs.reduce(0) { $0 + $1.sources.count }) C/ObjC, \(plan.swiftSources.count) Swift, \(plan.storyboards.count) storyboard/xib, \(plan.xcassets.count) asset catalog(s)")
+        if !plan.swiftSources.isEmpty { SwiftStdlibModule.prepare(log: log) }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("pbuild-\(UUID().uuidString.prefix(6))")
         defer { try? FileManager.default.removeItem(at: work) }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
