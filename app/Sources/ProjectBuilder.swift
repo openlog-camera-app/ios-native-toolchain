@@ -109,11 +109,16 @@ enum ProjectBuilder {
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+            if !useOpt {
+                // -Onone alone still builds the stdlib interface module and dies in the diagnostic pipeline;
+                // -sil-debug-serialization is the one mode whose diagnostic pipeline skips that pass.
+                sargs += ["-sil-debug-serialization"]
+            }
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += plan.swiftSources.map { $0.path }
             sargs += ["-o", sobj]
-            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : ""))
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " + -sil-debug-serialization (fallback mode)"))
             log("swift args: " + sargs.dropFirst().joined(separator: " "))
             var (src, sout) = sw(sargs)
             if !sout.isEmpty { log(sout) }
@@ -125,7 +130,7 @@ enum ProjectBuilder {
                 }
                 log("swift: -O build failed, retrying at -Onone with -sil-debug-serialization (diagnostic passes off)")
                 var alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
-                alt.insert(contentsOf: ["-Xfrontend", "-sil-debug-serialization"], at: 1)
+                if !alt.contains("-sil-debug-serialization") { alt.insert("-sil-debug-serialization", at: 1) }
                 (src, sout) = sw(alt)
                 if !sout.isEmpty { log(sout) }
             }

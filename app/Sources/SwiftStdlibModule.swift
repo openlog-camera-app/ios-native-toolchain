@@ -44,6 +44,32 @@ enum SwiftStdlibModule {
         return nil
     }
 
+    /// The recorded flags are driver-style; we invoke swift-frontend directly, which rejects -Xfrontend.
+    /// Unwrap those pairs (keeping the argument the driver would have forwarded) and drop -driver-mode.
+    private static func frontendStyle(_ flags: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < flags.count {
+            let f = flags[i]
+            if f == "-Xfrontend" {
+                if i + 1 < flags.count { out.append(flags[i + 1]) }
+                i += 2
+                continue
+            }
+            if f == "-driver-mode" {
+                i += 2
+                continue
+            }
+            if f.hasPrefix("-driver-mode=") {
+                i += 1
+                continue
+            }
+            out.append(f)
+            i += 1
+        }
+        return out
+    }
+
     private static func unoptimized(_ flags: [String]) -> [String] {
         flags.filter { $0 != "-O" && $0 != "-Ounchecked" && $0 != "-Osize" }
     }
@@ -74,7 +100,8 @@ enum SwiftStdlibModule {
             return false
         }
         log("Swift module: interface flags: " + raw.joined(separator: " "))
-        let flags = unoptimized(raw)
+        let flags = unoptimized(frontendStyle(raw))
+        log("Swift module: passing \(flags.count) frontend flags (driver wrappers unwrapped)")
         let tmp = SDKManager.root.appendingPathComponent("swiftmod.tmp")
         try? fm.removeItem(at: tmp)
         let outDir = tmp.appendingPathComponent("Swift.swiftmodule")
@@ -88,7 +115,7 @@ enum SwiftStdlibModule {
         args += flags
         // The diagnostic pass pipeline runs for every module; -sil-debug-serialization is the one mode that
         // skips it, so the module build cannot die on a stdlib body the way a normal compile does.
-        args += ["-Xfrontend", "-sil-debug-serialization"]
+        args += ["-sil-debug-serialization"]
         args.append(interfacePath)
         log("Swift module: building binary module at -Onone from the interface (\(raw.count) flags)...")
         let t0 = Date()
