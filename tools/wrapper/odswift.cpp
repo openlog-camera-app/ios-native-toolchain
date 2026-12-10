@@ -10,3 +10,5 @@ extern "C" int odswift_main(int argc, const char **argv) {
 #ifdef ODSWIFT_TEST_MAIN
 int main(int argc, const char **argv) { return odswift_main(argc, argv); }
 #endif
+// ASTGen (swift-syntax) is not built; stub the one symbol Sema references.
+extern "C" __attribute__((weak)) int swift_ASTGen_evaluatePoundIfCondition() { return -1; }
