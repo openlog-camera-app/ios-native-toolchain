@@ -39,8 +39,16 @@ ninja -C $W/b-cmark-host 2>&1 | tail -3
 
 echo "=== host swift-frontend"
 T1=$(date +%s)
+mkdir -p $W/nativeswift
+# swift's cmake wants the build-tree variables, which an installed prefix does not export
 cmake -S $S/swift -B $W/b-host -G Ninja -DCMAKE_BUILD_TYPE=Release "${LAUNCH[@]}" \
   -DLLVM_DIR=$LLVM/lib/cmake/llvm -DClang_DIR=$LLVM/lib/cmake/clang \
+  -DLLVM_BUILD_LIBRARY_DIR=$LLVM/lib -DLLVM_BUILD_MAIN_SRC_DIR=$S/llvm-project/llvm \
+  -DLLVM_BUILD_MAIN_INCLUDE_DIR=$S/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$LLVM \
+  -DLLVM_BUILD_INCLUDE_DIR=$LLVM/include -DLLVM_BUILD_ROOT=$LLVM \
+  -DLLVM_NATIVE_TOOL_DIR=$LLVM/bin -DLLVM_TABLEGEN=$LLVM/bin/llvm-tblgen -DCLANG_TABLEGEN=$LLVM/bin/clang-tblgen \
+  -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$LLVM/bin -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$LLVM/bin \
+  -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$W/nativeswift \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$S/cmark -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-host \
   -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$S/swift-corelibs-libdispatch \
   -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=OFF -DSWIFT_BUILD_SDK_OVERLAY=OFF \
