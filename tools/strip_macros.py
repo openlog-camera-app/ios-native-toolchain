@@ -286,8 +286,20 @@ def main(root):
         print('  %s:%d  %s  ->  %s' % (path, lineno, before, after))
     for pr in problems[:20]:
         print('WARN ' + pr)
+    # Loud failures. A silent zero here is how a build ships an unpatched SDK: every one of these has
+    # happened for real (no macro decls because the walk root was wrong, a site that stopped matching,
+    # a #if left unbalanced by a bad strip).
+    fatal = []
     if total == 0:
-        print('WARN no macro declarations found - check the walk root')
+        fatal.append('no macro declarations found in %s - wrong walk root, or the interface format changed' % root)
+    if QUERY_FIXED == 0:
+        fatal.append('no Int32(truncatingIfNeeded: Int(...)) site rewritten - the interface text changed')
+    if problems:
+        fatal.append('%d interface problem(s), first: %s' % (len(problems), problems[0]))
+    if fatal:
+        for f in fatal:
+            print('FATAL ' + f)
+        sys.exit(2)
 
 if __name__ == '__main__':
     main(sys.argv[1] if len(sys.argv) > 1 else '.')

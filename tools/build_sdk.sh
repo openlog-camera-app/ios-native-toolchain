@@ -23,7 +23,8 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S); [ -d $S/Modules ] || continue
   mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
 done
-python3 $(dirname $0)/strip_macros.py $D | tail -15
+python3 $(dirname $0)/strip_macros.py "$D" 2>&1 | tee $T/strip.log | tail -25
+# pipefail is on, so a nonzero strip_macros.py fails the build instead of shipping an unpatched SDK.
 # swift resource dir: shims + clang builtin headers (frontend -resource-dir)
 TC=$(dirname $(xcrun --find swift-frontend))/..
 mkdir -p $T/swiftres/clang
@@ -34,9 +35,19 @@ cp -RL "$RES" $T/swiftres/clang/include || echo "clang include copy failed"
 ls $T/swiftres $T/swiftres/clang | head
 # Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
 if [ "$HOSTFRONT" = "xcode" ]; then HOSTFRONT=$(xcrun -f swift-frontend); fi
-if [ -n "$HOSTFRONT" ] && [ -x "$HOSTFRONT" ]; then
+if [ -n "$HOSTFRONT" ]; then
+  # -x alone passes for a directory, and a directory in this slot is how a modules tree once became
+  # the "frontend". Require a regular file that is executable.
+  if [ ! -f "$HOSTFRONT" ] || [ ! -x "$HOSTFRONT" ]; then
+    echo "FATAL host frontend '$HOSTFRONT' is not an executable file"; exit 1
+  fi
   echo "== emitting binary Swift modules (host frontend: $HOSTFRONT)"
-  bash $(dirname $0)/build_modules.sh "$HOSTFRONT" "$D" "$T/swiftres" || echo "MODULE EMISSION FAILED: sdk.zip ships interfaces only"
+  if ! bash $(dirname $0)/build_modules.sh "$HOSTFRONT" "$D" "$T/swiftres"; then
+    echo "FATAL module emission failed"; exit 1
+  fi
+  NMOD=$(find "$D" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ')
+  if [ "$NMOD" -eq 0 ]; then echo "FATAL modules were requested but none were installed"; exit 1; fi
+  echo "== modules installed: $NMOD"
 else
   echo "== no host frontend given: sdk.zip ships interfaces only"
 fi
@@ -50,6 +61,7 @@ if [ -n "$PREMODS" ] && [ -d "$PREMODS" ]; then
     if cp "$M" "$D/$REL"; then N=$((N+1)); fi
   done <<< "$(find "$PREMODS" -name '*-apple-ios.swiftmodule')"
   echo "prebuilt modules installed: $N"
+  if [ "$N" -eq 0 ]; then echo "FATAL prebuilt modules were requested from $PREMODS but none were found"; exit 1; fi
 fi
 du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8

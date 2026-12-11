@@ -35,7 +35,14 @@ EOP
   if [ -d "$ROOT/out-mods" ]; then PM=$ROOT/out-mods; HF=""; fi
   if [ -z "$PM" ] && [ -z "$HF" ] && [ "${NO_MODULES:-0}" != "1" ]; then HF=xcode; fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
-  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip $HF $PM
+  bash $ROOT/tools/build_sdk.sh "$ROOT/out-ios/clang-resource/include" "$PWD/sdk.zip" "${HF:-}" "${PM:-}"
+  # A zero-module sdk.zip is indistinguishable from a deliberate interfaces-only build once it is
+  # zipped, so check the archive itself whenever modules were requested.
+  if [ -n "${PM:-}" ] || [ -n "${HF:-}" ]; then
+    ZMODS=$(unzip -l sdk.zip | grep -c -- "-apple-ios.swiftmodule" || true)
+    echo "modules inside sdk.zip: $ZMODS"
+    if [ "${ZMODS:-0}" -eq 0 ]; then echo "FATAL modules were requested but sdk.zip carries none"; exit 1; fi
+  fi
   cat >> project.yml <<'EOP'
     dependencies:
       - framework: Frameworks/odcc.framework
