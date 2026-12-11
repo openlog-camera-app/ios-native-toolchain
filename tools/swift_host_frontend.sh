@@ -84,7 +84,7 @@ ID=$ROOT/iface/Swift.swiftmodule; mkdir -p $ID; cp "$PIF" $ID/
 # swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does.
 COMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
-         -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" t/main.swift)
+         -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
 
 echo "=== test 1: client at -O, WITH the prebuilt binary module (-I swhost)"
 $HF "${COMPILE[@]}" -module-cache-path /tmp/mc2 -module-name OptProbe -I $OUT -o /tmp/probe.o 2>&1 | tail -20

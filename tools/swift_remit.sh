@@ -50,11 +50,12 @@ emit $ROOT/xcD D "$DFLAGS"
 # swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does.
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
-          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" t/main.swift)
+          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
 probe() { # $1 dir, $2 label
   "$FRONT" "${XCOMPILE[@]}" -module-cache-path "/tmp/mcp$2" -module-name "P$2" -I "$1" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
   local rc=$?
   echo "$2_RC=$rc"
+  echo "--- $2 module load decisions:"; grep -iE "loading module 'Swift'|loaded module 'Swift'|building module 'Swift'|Swift.swiftmodule" "/tmp/probe$2.log" | head -6
   if [ $rc -ne 0 ]; then echo "--- $2 first 20 lines"; head -20 "/tmp/probe$2.log"; fi
   return 0
 }
