@@ -6,6 +6,10 @@ on:
         description: 'reuse the swhost-llvm artifact from this run id (empty = build llvm in this run)'
         required: false
         default: ''
+      only:
+        description: "set to xcheck to run just the interface cross-check"
+        required: false
+        default: ''
 permissions:
   actions: read
   contents: read
@@ -25,10 +29,12 @@ jobs:
           path: |
             xcheck.log
             patched
-            xc
+            xcA
+            xcB
+            xcC
           retention-days: 3
   llvm:
-    if: inputs.llvm_run_id == ''
+    if: inputs.llvm_run_id == '' && inputs.only != 'xcheck'
     runs-on: macos-15-intel
     timeout-minutes: 330
     steps:
@@ -71,7 +77,7 @@ jobs:
           retention-days: 3
   front:
     needs: llvm
-    if: always() && (needs.llvm.result == 'success' || inputs.llvm_run_id != '')
+    if: always() && inputs.only != 'xcheck' && (needs.llvm.result == 'success' || inputs.llvm_run_id != '')
     runs-on: macos-15-intel
     timeout-minutes: 330
     steps:

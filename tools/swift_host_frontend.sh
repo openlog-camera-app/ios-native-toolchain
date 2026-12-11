@@ -65,7 +65,9 @@ ls -la $OUT
 
 
 echo "=== emit the stdlib module from the patched interface, with our own host frontend"
-FLAGS=$PFLAGS
+# The cross-check found the interface build traps (SIGILL in runSILDiagnosticPasses) when
+# -sil-debug-serialization is in the recorded flags, so emit without it and try it only as evidence.
+FLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
 echo "FLAGS=$FLAGS"
 T2=$(date +%s)
 # shellcheck disable=SC2086

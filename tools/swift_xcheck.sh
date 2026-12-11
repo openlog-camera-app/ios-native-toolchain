@@ -1,48 +1,71 @@
 #!/bin/bash
-# Patch the SDK interface exactly as sdk.zip ships it, then prove the mechanism with the runner's own
-# Xcode swift-frontend. Needs no LLVM and no host build, so it answers the mechanism question in
-# minutes; the host frontend built in the other job must reproduce the same result.
+# Patch the SDK interface exactly as sdk.zip ships it, then establish the mechanism with the runner's
+# own Xcode swift-frontend, which needs no LLVM and no host build. Three emits and one probe/control
+# pair, each printed with its RC so the log carries the evidence rather than an assertion:
+#   A  patched interface, recorded flags minus -O and minus -sil-debug-serialization  (expect 0)
+#   B  patched interface, recorded flags minus -O only (keeps -sil-debug-serialization)
+#   C  patched interface, recorded flags untouched (keeps -O)                          (expect failure)
+#   APROBE    client at -O with A's binary module          (expect 0)
+#   ACONTROL  client at -O with the interface, no module    (must fail)
 set -uo pipefail
 ROOT=$PWD
 X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
 sudo xcode-select -s "$X"; xcodebuild -version
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 RES=$(dirname "$(xcrun --find swift-frontend)")/../lib/swift
-IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
-echo "SDK=$SDK"; echo "RES=$RES"; ls -la "$IF" || exit 1
+RAW=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+echo "SDK=$SDK"; echo "RES=$RES"; ls -la "$RAW" || exit 1
 
 echo "=== patch the interface exactly as sdk.zip ships it (strip macros, drop -O)"
 PD=$ROOT/patched/usr/lib/swift/Swift.swiftmodule; mkdir -p $PD
-cp "$IF" $PD/
+cp "$RAW" $PD/
 python3 tools/strip_macros.py $ROOT/patched 2>&1 | tail -5
 PIF=$PD/arm64-apple-ios.swiftinterface
 echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
-grep -m1 '^// swift-module-flags:' "$PIF"
 PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
+AFLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
+OFLAGS=$(printf '%s' "$RAW" | grep -m1 '^// swift-module-flags:' | sed 's#^// swift-module-flags: ##')
 echo "PFLAGS=$PFLAGS"
+echo "AFLAGS=$AFLAGS"
+echo "OFLAGS=$OFLAGS"
 
 XF=$(xcrun -f swift-frontend); $XF -version 2>&1 | head -2
-mkdir -p xc/Swift.swiftmodule xciface/Swift.swiftmodule t
+mkdir -p xcA/Swift.swiftmodule xcB/Swift.swiftmodule xcC/Swift.swiftmodule xciface/Swift.swiftmodule t
 cp "$PIF" xciface/Swift.swiftmodule/
-T3=$(date +%s)
-# shellcheck disable=SC2086
-$XF -emit-module -parse-as-library -emit-module-path xc/Swift.swiftmodule/arm64-apple-ios.swiftmodule \
-  -module-cache-path /tmp/mcx -sdk "$SDK" -resource-dir "$RES" $PFLAGS "$PIF" 2>&1 | tail -8
-echo "XMOD_RC=${PIPESTATUS[0]} XMOD_SECS=$(( $(date +%s) - T3 ))"
-du -h xc/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null
 cat > t/main.swift <<'SW'
 public func probe() -> String {
   if #available(iOS 16.0, *) { return "new" }
   return "old"
 }
 SW
+
+emit() { # $1 = out dir, $2 = label, $3 = flags
+  local T0=$(date +%s)
+  # shellcheck disable=SC2086
+  "$XF" -emit-module -parse-as-library -emit-module-path "$1/Swift.swiftmodule/arm64-apple-ios.swiftmodule" \
+    -module-cache-path "/tmp/mc$2" -sdk "$SDK" -resource-dir "$RES" $3 "$PIF" >"/tmp/emit$2.log" 2>&1
+  local rc=$?
+  echo "${2}_RC=$rc ${2}_SECS=$(( $(date +%s) - T0 )) bytes=$(stat -f%z "$1/Swift.swiftmodule/arm64-apple-ios.swiftmodule" 2>/dev/null || echo none)"
+  if [ $rc -ne 0 ]; then echo "--- ${2} first 12 log lines"; head -12 "/tmp/emit$2.log"; echo "--- ${2} last 12 log lines"; tail -12 "/tmp/emit$2.log"; fi
+}
+echo "=== emit A: patched interface, no -O, no -sil-debug-serialization"
+emit $ROOT/xcA A "$AFLAGS"
+echo "=== emit B: patched interface, no -O, with -sil-debug-serialization"
+emit $ROOT/xcB B "$PFLAGS"
+echo "=== emit C: patched interface, recorded flags untouched (keeps -O)"
+emit $ROOT/xcC C "$OFLAGS"
+
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
-echo "=== XPROBE: client at -O with the binary module built from the patched interface"
-$XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcx2 -module-name XOptProbe -I $ROOT/xc -o /tmp/xprobe.o 2>&1 | tail -12
-echo "XPROBE_RC=${PIPESTATUS[0]}"
-echo "=== XCONTROL: same compile, patched interface instead of the binary module"
-$XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcx3 -module-name XOptProbe2 -I $ROOT/xciface -o /tmp/xprobe2.o 2>&1 | tail -12
-echo "XCONTROL_RC=${PIPESTATUS[0]}"
-echo "=== XCONTROL diagnostic lines (must be the performance/availability one):"
-$XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcx4 -module-name XOptProbe3 -I $ROOT/xciface -o /tmp/xprobe3.o 2>&1 | grep -iE 'Int32|metadata|availability|error:' | head -10
+if [ -s $ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule ]; then
+  echo "=== APROBE: client at -O with A's binary module"
+  $XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp1 -module-name XOptProbe -I $ROOT/xcA -o /tmp/xprobe.o 2>&1 | tail -12
+  echo "APROBE_RC=${PIPESTATUS[0]}"
+else
+  echo "APROBE_RC=skipped (no module from emit A)"
+fi
+echo "=== ACONTROL: identical compile, patched interface instead of a binary module"
+$XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp2 -module-name XOptProbe2 -I $ROOT/xciface -o /tmp/xprobe2.o >/tmp/ctrl.log 2>&1
+echo "ACONTROL_RC=$?"
+echo "--- control output, first 25 lines"; head -25 /tmp/ctrl.log
+echo "--- control diagnostic grep:"; grep -iE 'Int32|metadata|availability|error:' /tmp/ctrl.log | head -10
