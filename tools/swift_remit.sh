@@ -46,9 +46,6 @@ emit() { # $1 dir, $2 label, $3 flags
   echo "${2}_RC=$rc ${2}_SECS=$(( $(date +%s) - T0 )) ${2}_BYTES=$sz"
   if [ $rc -ne 0 ]; then echo "--- ${2} last 12 lines"; tail -12 "/tmp/emit$2.log"; fi
 }
-echo "=== CONTROL: identical compile, patched interface in place, no binary module"
-probe "" CONTROL
-
 echo "=== our frontend, emit A (no -O, no -sil-debug-serialization, target as recorded)"
 emit $ROOT/xcA A "$AFLAGS"
 echo "=== our frontend, emit D (same flags, -target arm64-apple-ios15.0)"
@@ -72,6 +69,9 @@ probe() { # $1 module file (empty = none), $2 label
   return 0
 }
 gate() { stat -f%z "$1/Swift.swiftmodule/arm64-apple-ios.swiftmodule" 2>/dev/null || echo 0; }
+echo "=== CONTROL first: client at -O, patched interface in place, no binary module."
+echo "    This is the one that says whether our frontend reproduces the phone's trap at all."
+probe "" CONTROL
 for V in A D; do
   SZ=$(gate $ROOT/xc$V)
   if [ "$SZ" -ge 5000000 ]; then
