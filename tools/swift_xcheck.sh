@@ -24,7 +24,7 @@ PIF=$PD/arm64-apple-ios.swiftinterface
 echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
 PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
 AFLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
-OFLAGS=$(printf '%s' "$RAW" | grep -m1 '^// swift-module-flags:' | sed 's#^// swift-module-flags: ##')
+OFLAGS=$(grep -m1 '^// swift-module-flags:' "$RAW" | sed 's#^// swift-module-flags: ##')
 echo "PFLAGS=$PFLAGS"
 echo "AFLAGS=$AFLAGS"
 echo "OFLAGS=$OFLAGS"
@@ -54,18 +54,35 @@ echo "=== emit B: patched interface, no -O, with -sil-debug-serialization"
 emit $ROOT/xcB B "$PFLAGS"
 echo "=== emit C: patched interface, recorded flags untouched (keeps -O)"
 emit $ROOT/xcC C "$OFLAGS"
+echo "=== emit D: as A but -target arm64-apple-ios15.0, matching the probe client"
+mkdir -p $ROOT/xcD/Swift.swiftmodule
+DFLAGS=$(printf '%s' "$AFLAGS" | sed 's#-target arm64-apple-ios18.5#-target arm64-apple-ios15.0#')
+emit $ROOT/xcD D "$DFLAGS"
 
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
 MOD=$ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule
 MODSZ=$(stat -f%z "$MOD" 2>/dev/null || echo 0)
+probe() { # $1 dir, $2 label
+  "$XF" "${XCOMPILE[@]}" -module-cache-path "/tmp/mc$2" -module-name "P$2" -I "$1" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
+  local rc=$?
+  echo "$2_RC=$rc"
+  if [ $rc -ne 0 ]; then echo "--- $2 first 20 lines"; head -20 "/tmp/probe$2.log"; fi
+  return $rc
+}
 if [ "$MODSZ" -lt 5000000 ]; then
   echo "APROBE_RC=gated: no usable module (size $MODSZ, need >= 5 MB) - the probe would prove nothing"
   echo "ACONTROL_RC=gated"
 else
-  echo "=== APROBE: client at -O with A's binary module"
-  $XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp1 -module-name XOptProbe -I $ROOT/xcA -o /tmp/xprobe.o 2>&1 | tail -12
-  echo "APROBE_RC=${PIPESTATUS[0]}"
+  echo "=== APROBE: client at -O with A's binary module (module targets ios18.5)"
+  probe $ROOT/xcA APROBE || true
+  DSZ=$(stat -f%z $ROOT/xcD/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null || echo 0)
+  if [ "$DSZ" -ge 5000000 ]; then
+    echo "=== DPROBE: client at -O with D's binary module (module targets ios15.0, same as the client)"
+    probe $ROOT/xcD DPROBE || true
+  else
+    echo "DPROBE_RC=gated: no usable module from emit D (size $DSZ)"
+  fi
 fi
 echo "=== ACONTROL: identical compile, patched interface instead of a binary module"
 $XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp2 -module-name XOptProbe2 -I $ROOT/xciface -o /tmp/xprobe2.o >/tmp/ctrl.log 2>&1
