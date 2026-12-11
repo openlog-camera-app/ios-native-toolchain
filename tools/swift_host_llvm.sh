@@ -24,9 +24,11 @@ T0=$(date +%s)
 cmake -S $S/llvm-project/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 \
   -DLLVM_ENABLE_PROJECTS="clang" -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
   -DLLVM_INCLUDE_TESTS=OFF "${LAUNCH[@]}" 2>&1 | tail -6 || exit 1
-ninja -C $W/b-nat llvm-tblgen llvm-min-tblgen clang-tblgen llvm-libraries clang-libraries 2>&1 | tail -6
+# full default target set: an install of a partially built tree fails on the unbuilt executables
+ninja -C $W/b-nat 2>&1 | tail -6
 echo "NAT_RC=${PIPESTATUS[0]} NAT_SECS=$(( $(date +%s) - T0 ))"
 echo "=== install to swhost-llvm"
 cmake --install $W/b-nat --prefix $OUT > install.log 2>&1; echo "INSTALL_RC=$?"
-tail -3 install.log; du -sh $OUT; ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake
+tail -25 install.log; du -sh $OUT
+ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake || { echo "cmake configs missing, the front job cannot configure"; exit 1; }
 command -v ccache >/dev/null && ccache -s | head -5

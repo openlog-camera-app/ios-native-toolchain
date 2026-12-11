@@ -10,6 +10,23 @@ permissions:
   actions: read
   contents: read
 jobs:
+  xcheck:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: patch interface and probe with Xcode's frontend
+        shell: bash
+        run: bash tools/swift_xcheck.sh 2>&1 | tee xcheck.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xcheck
+          path: |
+            xcheck.log
+            patched
+            xc
+          retention-days: 3
   llvm:
     if: inputs.llvm_run_id == ''
     runs-on: macos-15-intel
@@ -50,6 +67,7 @@ jobs:
           path: |
             swhost-llvm
             llvm.log
+            install.log
           retention-days: 3
   front:
     needs: llvm
@@ -97,5 +115,7 @@ jobs:
           path: |
             swhost
             patched
+            xc
             front.log
+            xcheck.log
           retention-days: 3

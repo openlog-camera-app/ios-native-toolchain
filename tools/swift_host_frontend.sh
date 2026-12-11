@@ -27,6 +27,12 @@ echo "SDK=$SDK"; echo "RES=$RES"; echo "swift source: $(git -C $S/swift describe
 ls -la "$IF" || exit 1
 ls $LLVM/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVM install from the llvm job"; exit 1; }
 
+echo "=== patched interface + Xcode cross-check"
+bash tools/swift_xcheck.sh 2>&1 | tee xcheck.log
+PIF=$ROOT/patched/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
+[ -s "$PIF" ] || { echo "no patched interface, stopping"; exit 1; }
+
 echo "=== cmark (macOS host)"
 cmake -S $S/cmark -B $W/b-cmark-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF "${LAUNCH[@]}" 2>&1 | tail -3 || exit 1
 ninja -C $W/b-cmark-host 2>&1 | tail -3
@@ -57,16 +63,9 @@ for L in $(otool -L "$HF" | awk 'NR>1 && $1 ~ /\// {print $1}'); do
 done
 ls -la $OUT
 
-echo "=== patch the interface exactly as sdk.zip ships it (strip macros, drop -O)"
-PD=$ROOT/patched/usr/lib/swift/Swift.swiftmodule; mkdir -p $PD
-cp "$IF" $PD/
-python3 tools/strip_macros.py $ROOT/patched 2>&1 | tail -5
-PIF=$PD/arm64-apple-ios.swiftinterface
-echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
-grep -m1 '^// swift-module-flags:' "$PIF"
 
-echo "=== emit the stdlib module from the patched interface"
-FLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
+echo "=== emit the stdlib module from the patched interface, with our own host frontend"
+FLAGS=$PFLAGS
 echo "FLAGS=$FLAGS"
 T2=$(date +%s)
 # shellcheck disable=SC2086
@@ -78,12 +77,6 @@ ls -la $OUT/Swift.swiftmodule/ 2>/dev/null; du -h $OUT/Swift.swiftmodule/arm64-a
 
 echo "=== control search path: the same patched interface, no binary module"
 ID=$ROOT/iface/Swift.swiftmodule; mkdir -p $ID; cp "$PIF" $ID/
-mkdir -p t && cat > t/main.swift <<'SW'
-public func probe() -> String {
-  if #available(iOS 16.0, *) { return "new" }
-  return "old"
-}
-SW
 COMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
 
