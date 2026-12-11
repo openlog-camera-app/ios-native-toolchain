@@ -59,37 +59,39 @@ mkdir -p $ROOT/xcD/Swift.swiftmodule
 DFLAGS=$(printf '%s' "$AFLAGS" | sed 's#-target arm64-apple-ios18.5#-target arm64-apple-ios15.0#')
 emit $ROOT/xcD D "$DFLAGS"
 
-# swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does,
-# so _StringProcessing and friends are invisible without this.
+SDKMOD=$SDK/usr/lib/swift/Swift.swiftmodule
+echo "=== SDK Swift module dir before: $(ls $SDKMOD | tr '\n' ' ')"
+# Ship the patched interface into the SDK's own module directory: that is where sdk.zip puts it and
+# the only place the loader looks first.
+sudo cp -f "$PIF" "$SDKMOD/arm64-apple-ios.swiftinterface"
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
-          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
-MOD=$ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule
-MODSZ=$(stat -f%z "$MOD" 2>/dev/null || echo 0)
-probe() { # $1 dir, $2 label
-  "$XF" "${XCOMPILE[@]}" -module-cache-path "/tmp/mc$2" -module-name "P$2" -I "$1" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
+          -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
+probe() { # $1 module file (empty = none), $2 label
+  sudo rm -f "$SDKMOD/arm64-apple-ios.swiftmodule"
+  [ -n "$1" ] && sudo cp -f "$1" "$SDKMOD/arm64-apple-ios.swiftmodule"
+  echo "--- $2 module dir: $(ls $SDKMOD | tr '\n' ' ')"
+  "$XF" "${XCOMPILE[@]}" -module-cache-path "/tmp/mc$2" -module-name "P$2" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
   local rc=$?
   echo "$2_RC=$rc"
-  echo "--- $2 module load decisions:"; grep -iE "loading module 'Swift'|loaded module 'Swift'|building module 'Swift'|Swift.swiftmodule" "/tmp/probe$2.log" | head -6
+  echo "--- $2 load decision:"; grep -E "loaded module 'Swift'" "/tmp/probe$2.log" | head -3
   if [ $rc -ne 0 ]; then echo "--- $2 first 20 lines"; head -20 "/tmp/probe$2.log"; fi
-  return $rc
+  return 0
 }
-if [ "$MODSZ" -lt 5000000 ]; then
-  echo "APROBE_RC=gated: no usable module (size $MODSZ, need >= 5 MB) - the probe would prove nothing"
-  echo "ACONTROL_RC=gated"
+MODA=$ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+MODD=$ROOT/xcD/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+if [ "$(stat -f%z "$MODA" 2>/dev/null || echo 0)" -lt 5000000 ]; then
+  echo "APROBE_RC=gated: no usable module from emit A"
 else
-  echo "=== APROBE: client at -O with A's binary module (module targets ios18.5)"
-  probe $ROOT/xcA APROBE || true
-  DSZ=$(stat -f%z $ROOT/xcD/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null || echo 0)
-  if [ "$DSZ" -ge 5000000 ]; then
-    echo "=== DPROBE: client at -O with D's binary module (module targets ios15.0, same as the client)"
-    probe $ROOT/xcD DPROBE || true
-  else
-    echo "DPROBE_RC=gated: no usable module from emit D (size $DSZ)"
-  fi
+  echo "=== APROBE: client at -O, A's module installed in the SDK dir (target as recorded)"
+  probe "$MODA" APROBE
 fi
-echo "=== ACONTROL: identical compile, patched interface instead of a binary module"
-$XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp2 -module-name XOptProbe2 -I $ROOT/xciface -o /tmp/xprobe2.o >/tmp/ctrl.log 2>&1
-echo "ACONTROL_RC=$?"
-echo "--- control output, first 25 lines"; head -25 /tmp/ctrl.log
-echo "--- control diagnostic grep:"; grep -iE 'Int32|metadata|availability|error:' /tmp/ctrl.log | head -10
+if [ "$(stat -f%z "$MODD" 2>/dev/null || echo 0)" -lt 5000000 ]; then
+  echo "DPROBE_RC=gated: no usable module from emit D"
+else
+  echo "=== DPROBE: client at -O, D's module installed in the SDK dir (target ios15.0)"
+  probe "$MODD" DPROBE
+fi
+echo "=== CONTROL: identical compile, patched interface in place, no binary module"
+probe "" ACONTROL
+echo "--- control diagnostic grep:"; grep -iE 'Int32|metadata|availability|error:' /tmp/probeACONTROL.log | head -10

@@ -47,15 +47,20 @@ emit $ROOT/xcA A "$AFLAGS"
 echo "=== our frontend, emit D (same flags, -target arm64-apple-ios15.0)"
 emit $ROOT/xcD D "$DFLAGS"
 
-# swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does.
+SDKMOD=$SDK/usr/lib/swift/Swift.swiftmodule
+echo "=== SDK Swift module dir before: $(ls $SDKMOD | tr '\n' ' ')"
+sudo cp -f "$PIF" "$SDKMOD/arm64-apple-ios.swiftinterface"
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
-          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
-probe() { # $1 dir, $2 label
-  "$FRONT" "${XCOMPILE[@]}" -module-cache-path "/tmp/mcp$2" -module-name "P$2" -I "$1" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
+          -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
+probe() { # $1 module file (empty = none), $2 label
+  sudo rm -f "$SDKMOD/arm64-apple-ios.swiftmodule"
+  [ -n "$1" ] && sudo cp -f "$1" "$SDKMOD/arm64-apple-ios.swiftmodule"
+  echo "--- $2 module dir: $(ls $SDKMOD | tr '\n' ' ')"
+  "$FRONT" "${XCOMPILE[@]}" -module-cache-path "/tmp/mc$2" -module-name "P$2" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
   local rc=$?
   echo "$2_RC=$rc"
-  echo "--- $2 module load decisions:"; grep -iE "loading module 'Swift'|loaded module 'Swift'|building module 'Swift'|Swift.swiftmodule" "/tmp/probe$2.log" | head -6
+  echo "--- $2 load decision:"; grep -E "loaded module 'Swift'" "/tmp/probe$2.log" | head -3
   if [ $rc -ne 0 ]; then echo "--- $2 first 20 lines"; head -20 "/tmp/probe$2.log"; fi
   return 0
 }
@@ -63,11 +68,11 @@ gate() { stat -f%z "$1/Swift.swiftmodule/arm64-apple-ios.swiftmodule" 2>/dev/nul
 for V in A D; do
   SZ=$(gate $ROOT/xc$V)
   if [ "$SZ" -ge 5000000 ]; then
-    echo "=== ${V}PROBE: client at -O against ${V}'s module (${SZ} bytes)"
-    probe $ROOT/xc$V ${V}PROBE
+    echo "=== ${V}PROBE: client at -O, ${V}'s module installed in the SDK dir (${SZ} bytes)"
+    probe $ROOT/xc$V/Swift.swiftmodule/arm64-apple-ios.swiftmodule ${V}PROBE
   else
     echo "${V}PROBE_RC=gated: no usable module from emit $V (size $SZ)"
   fi
 done
-echo "=== CONTROL: client at -O against the patched interface, no module"
-probe $ROOT/xciface CONTROL
+echo "=== CONTROL: identical compile, patched interface in place, no binary module"
+probe "" CONTROL
