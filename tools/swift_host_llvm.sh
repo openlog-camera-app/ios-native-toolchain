@@ -1,0 +1,25 @@
+#!/bin/bash
+# Job A: native LLVM + clang libraries for the macOS host, installed to swhost-llvm so the next job
+# can configure swift against them. Split out so a long frontend build cannot eat the LLVM build's time.
+set -uo pipefail
+ROOT=$PWD
+X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+sudo xcode-select -s "$X"; xcodebuild -version
+export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
+mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
+which ninja cmake ccache >/dev/null || brew install ninja ccache cmake
+S=$HOME/sw; W=$HOME/work; OUT=$ROOT/swhost-llvm
+mkdir -p $W
+LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+git -C $S/swift describe --tags --always 2>/dev/null || true
+echo "=== configure + build native LLVM/clang libs"
+T0=$(date +%s)
+cmake -S $S/llvm-project/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 \
+  -DLLVM_ENABLE_PROJECTS="clang" -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+  -DLLVM_INCLUDE_TESTS=OFF "${LAUNCH[@]}" 2>&1 | tail -6 || exit 1
+ninja -C $W/b-nat llvm-tblgen llvm-min-tblgen clang-tblgen llvm-libraries clang-libraries 2>&1 | tail -6
+echo "NAT_RC=${PIPESTATUS[0]} NAT_SECS=$(( $(date +%s) - T0 ))"
+echo "=== install to swhost-llvm"
+cmake --install $W/b-nat --prefix $OUT > install.log 2>&1; echo "INSTALL_RC=$?"
+tail -3 install.log; du -sh $OUT; ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake
+ccache -s | head -5
