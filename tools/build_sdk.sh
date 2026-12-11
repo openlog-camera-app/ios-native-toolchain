@@ -4,6 +4,10 @@
 # PERSONAL-USE ONLY: contains Apple SDK files; never commit or redistribute.
 set -euo pipefail
 RES=$1; OUTZIP=$2; HOSTFRONT=${3:-}; PREMODS=${4:-}
+# A relative OUTZIP was resolved inside the mktemp dir while the ls ran in the original cwd, so a stale
+# file elsewhere made a failed build look green. Make it absolute up front and replace, never update.
+case "$OUTZIP" in /*) ;; *) OUTZIP="$PWD/$OUTZIP" ;; esac
+rm -f "$OUTZIP"
 SDK=$(realpath $(xcrun --sdk iphoneos --show-sdk-path))
 T=$(mktemp -d); D=$T/iPhoneOS.sdk; mkdir -p $D $T/clang
 cp -R $RES $T/clang/include
@@ -24,14 +28,23 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
 done
 python3 $(dirname $0)/strip_macros.py "$D" 2>&1 | tee $T/strip.log | tail -25
+# Apple's own prebuilt binary modules, if the SDK has any, would be counted as ours and would mask a
+# failed emit. Remove them so "modules installed: N" means what it says.
+NPRE=$(find "$D" -name '*-apple-ios.swiftmodule' -type f | wc -l | tr -d ' ')
+find "$D" -name '*-apple-ios.swiftmodule' -type f -delete
+echo "== removed $NPRE pre-existing binary module(s) from the SDK subset"
 # pipefail is on, so a nonzero strip_macros.py fails the build instead of shipping an unpatched SDK.
 # swift resource dir: shims + clang builtin headers (frontend -resource-dir)
 TC=$(dirname $(xcrun --find swift-frontend))/..
 mkdir -p $T/swiftres/clang
 echo "TC=$TC"; ls $TC/lib/swift | head -30
 SH=$(find $TC/lib/swift $TC/lib -maxdepth 2 -name shims -type d 2>/dev/null | head -1); echo "SH=$SH"
-cp -RL "$SH" $T/swiftres/shims || echo "shims copy failed"
-cp -RL "$RES" $T/swiftres/clang/include || echo "clang include copy failed"
+if [ -z "$SH" ] || [ ! -d "$SH" ]; then echo "FATAL no swift shims dir under $TC/lib/swift"; exit 1; fi
+cp -RL "$SH" $T/swiftres/shims
+cp -RL "$RES" $T/swiftres/clang/include
+# A missing shims dir or stdarg.h ships an SDK where every on-device Swift compile fails.
+if [ ! -d $T/swiftres/shims ] || [ ! -f $T/swiftres/shims/stdarg.h ]; then echo "FATAL swiftres/shims is incomplete"; exit 1; fi
+if [ ! -f $T/swiftres/clang/include/stdarg.h ]; then echo "FATAL clang builtin headers are incomplete"; exit 1; fi
 ls $T/swiftres $T/swiftres/clang | head
 # Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
 if [ "$HOSTFRONT" = "xcode" ]; then HOSTFRONT=$(xcrun -f swift-frontend); fi
@@ -52,6 +65,12 @@ else
   echo "== no host frontend given: sdk.zip ships interfaces only"
 fi
 if [ -n "$PREMODS" ] && [ -d "$PREMODS" ]; then
+  # The artifact is uploaded with its prefix preserved, so it arrives as <dir>/swmods/iPhoneOS.sdk/...
+  # Taking PREMODS as an SDK root nested every module under iPhoneOS.sdk/swmods/iPhoneOS.sdk, where
+  # nothing reads them, and N counted them as installed.
+  if [ -d "$PREMODS/swmods/iPhoneOS.sdk" ]; then PREMODS="$PREMODS/swmods/iPhoneOS.sdk"
+  elif [ -d "$PREMODS/iPhoneOS.sdk" ]; then PREMODS="$PREMODS/iPhoneOS.sdk"
+  else echo "FATAL prebuilt modules dir $PREMODS is neither an SDK root nor a swmods artifact"; exit 1; fi
   echo "== installing prebuilt modules from $PREMODS"
   N=0
   while IFS= read -r M; do
@@ -67,4 +86,5 @@ du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8
 du -sh $D $T/clang
 (cd $T && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang swiftres)
+unzip -tq "$OUTZIP" > /dev/null || { echo "FATAL sdk.zip failed its integrity check"; exit 1; }
 ls -la "$OUTZIP"

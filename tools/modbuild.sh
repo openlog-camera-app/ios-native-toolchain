@@ -10,6 +10,9 @@ mkdir -p /tmp/emptyres
 bash "$ROOT/tools/build_sdk.sh" /tmp/emptyres "$ROOT/swmods.zip" xcode
 rc=$?
 echo "BUILD_SDK_RC=$rc"
+# This used to echo the rc and carry on to exit 0, so a failed emission published an artifact of
+# interfaces (or of nothing) as if it were a modules build.
+if [ "$rc" -ne 0 ]; then echo "FATAL build_sdk failed with rc=$rc"; exit 1; fi
 rm -rf "$ROOT/swmods"; mkdir -p "$ROOT/swmods"
 if [ -f "$ROOT/swmods.zip" ]; then
   (cd "$ROOT/swmods" && unzip -qo ../swmods.zip)

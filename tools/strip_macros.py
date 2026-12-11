@@ -15,7 +15,8 @@ Everything else in the file is left byte-identical.
 """
 import re, sys, os
 
-decl_re = re.compile(r'(?<![\w.])macro\s+[A-Za-z_]\w*\s*(<[^>]*>)?\s*\(')
+# One level of nested generic arguments, so macro M<T : P<Q>>() is seen as a declaration at all.
+decl_re = re.compile(r'(?<![\w.])macro\s+[A-Za-z_]\w*\s*(<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*\(')
 pp_re = re.compile(r'^\s*#(if|elseif|else|endif)\b')
 
 def is_comment(s):
@@ -124,6 +125,7 @@ def fix_macro_uses(lines):
 FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
 QUERY_FIXED = 0
 QUERY_SITES = []
+ISO_FIXED = 0
 
 def drop_recorded_O(text):
     """Recorded flags are what the implicit module build uses, so the client's own flags never reach it.
@@ -158,7 +160,14 @@ def drop_recorded_O(text):
 # The lookbehind matters: without it the pattern also matches inside UInt32(...) and MyInt32(...),
 # because "Int32(" is a substring of both.
 TRUNCATING_INT32 = re.compile(
-    r'(?<![A-Za-z0-9_])Int32\(\s*truncatingIfNeeded:\s*Int\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\)')
+    r'(?<![A-Za-z0-9_])Int32\(\s*truncatingIfNeeded:\s*Int\(\s*(queryVersion\.\d+)\s*\)\s*\)')
+# Any remaining shape is one we must not rewrite: the bitcast is only exact when the operand is an Int
+# property (queryVersion.N : Int). Rewriting Int(someInt32) to someInt32._value is a type error, and a
+# call or subscript operand is not an Int at all. Detect the leftovers and fail instead of shipping them.
+TRUNCATING_ANY = re.compile(r'(?<![A-Za-z0-9_])Int32\(\s*truncatingIfNeeded:\s*Int\(\s*[A-Za-z_][A-Za-z0-9_.]*\s*\)\s*\)')
+# Deliberately narrow: a compound operand (Int(_bitCount) &+ growth &* w) is not Int-of-one-name, is
+# not a shape this rewrite was ever meant to cover, and must not fail the build.
+SWIFT_OWN_INTERFACE = re.compile(r'/Swift\.swiftmodule/[^/]*\.swiftinterface$')
 
 
 def patch_truncating_int32(text):
@@ -183,7 +192,12 @@ def patch_truncating_int32(text):
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     text, flagfix = drop_recorded_O(text)
-    text, qvedits = patch_truncating_int32(text)
+    # Only the stdlib's own interface carries the queryVersion shape. Rewriting it in every interface is
+    # an unscoped textual match; anything left over anywhere is reported by main() as a fatal problem.
+    if SWIFT_OWN_INTERFACE.search(path):
+        text, qvedits = patch_truncating_int32(text)
+    else:
+        qvedits = []
     if flagfix or qvedits:
         global FLAGS_FIXED, QUERY_FIXED, QUERY_SITES
         FLAGS_FIXED += flagfix
@@ -206,6 +220,15 @@ def strip_file(path):
             continue
         i += 1
     if not removed:
+        # #isolation is declared in the stdlib and used in other modules' interfaces, which carry no
+        # macro declaration of their own. Running the use-site fix only after a removal left exactly
+        # those modules unpatched, and they then fail to typecheck on device.
+        lines, uses = fix_macro_uses(lines)
+        if uses:
+            global ISO_FIXED
+            ISO_FIXED += uses
+            print('strip: %s replaced %d #isolation use(s) (no macro decl)' % (path, uses))
+            open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines))
         return 0
     keep = [True] * len(lines)
     for start, end in doomed:
@@ -270,6 +293,7 @@ def check(path):
 def main(root):
     total = files = 0
     problems = []
+    leftovers = []
     for dirpath, _, names in os.walk(root):
         for n in sorted(names):
             if not n.endswith('.swiftinterface'):
@@ -281,9 +305,13 @@ def main(root):
                 files += 1
                 print('strip: %s removed %d macro decl(s)' % (p, removed))
             problems.extend(check(p))
+            for n2, ln in enumerate(open(p, encoding='utf-8', errors='surrogateescape').read().split('\n'), 1):
+                if TRUNCATING_ANY.search(ln):
+                    leftovers.append('%s:%d %s' % (p, n2, ln.strip()))
     print('TOTAL removed %d macro decl(s) in %d file(s)' % (total, files))
     print('sdk patch: dropped -O from the recorded module flags in %d interface(s)' % FLAGS_FIXED)
-    print('sdk patch: rewrote %d Int32(truncatingIfNeeded:Int(...)) site(s)' % QUERY_FIXED)
+    print('sdk patch: rewrote %d Int32(truncatingIfNeeded:Int(queryVersion.N)) site(s)' % QUERY_FIXED)
+    print('sdk patch: fixed %d #isolation use(s) in interfaces with no macro decl' % ISO_FIXED)
     for path, lineno, before, after in QUERY_SITES:
         print('  %s:%d  %s  ->  %s' % (path, lineno, before, after))
     for pr in problems[:20]:
@@ -298,6 +326,11 @@ def main(root):
         fatal.append('no Int32(truncatingIfNeeded: Int(...)) site rewritten - the interface text changed')
     if problems:
         fatal.append('%d interface problem(s), first: %s' % (len(problems), problems[0]))
+    if leftovers:
+        for lo in leftovers[:10]:
+            print('WARN unhandled truncatingIfNeeded site: ' + lo)
+        fatal.append('%d Int32(truncatingIfNeeded: ...) site(s) were not rewritten; the operand is not a '
+                     'queryVersion.N Int, so the bitcast rewrite would not be type-correct' % len(leftovers))
     if fatal:
         for f in fatal:
             print('FATAL ' + f)

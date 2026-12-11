@@ -57,6 +57,10 @@ fi
 
 N=$(printf '%s\n' "$IFACES" | grep -c . || true)
 echo "interfaces: $N"
+# A module list whose lines do not match any interface (CRLF, a trailing space, a module with no
+# interface such as SwiftShims) selected nothing and still exited 0, so the build shipped no modules
+# and called it success.
+if [ "$N" -eq 0 ]; then echo "FATAL no interfaces selected (module list: ${MODULE_LIST:-all})"; exit 1; fi
 
 emit() { # $1 = interface path
   local IF=$1
