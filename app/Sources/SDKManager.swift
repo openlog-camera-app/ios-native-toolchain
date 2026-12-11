@@ -71,7 +71,8 @@ enum SDKManager {
         log("Unpacking SDK subset (id \(want))...")
         // Extract first, swap second: the previous unpacked SDK stays usable if this extraction throws.
         let r = try ZipReader(url: zip)
-        try r.extract(to: tmp)
+        let ex = try r.extract(to: tmp)
+        log("sdk unpack: \(ex.files) file(s), \(ex.bytes) bytes, \(ex.skippedLinks) symlink(s) skipped")
         if FileManager.default.fileExists(atPath: root.path) {
             try? FileManager.default.removeItem(at: root)
         }

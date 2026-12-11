@@ -126,6 +126,23 @@ struct ZipEntry {
     var isDirectory: Bool { name.hasSuffix("/") }
 }
 
+/// Caps for one archive. An archive that arrives over the network is untrusted input: a 2 KB zip can claim
+/// a 4 GB entry, and a million empty entries cost nothing to write.
+struct ZipLimits {
+    var maxEntryBytes: Int
+    var maxTotalBytes: Int
+    var maxEntries: Int
+    static let `default` = ZipLimits(maxEntryBytes: 512 << 20, maxTotalBytes: 4 << 30, maxEntries: 500_000)
+    /// For a dependency source archive, which is somebody else's repository, not our own SDK.
+    static let sourceArchive = ZipLimits(maxEntryBytes: 64 << 20, maxTotalBytes: 512 << 20, maxEntries: 20_000)
+}
+
+struct ZipExtractSummary {
+    var files = 0
+    var bytes = 0
+    var skippedLinks = 0
+}
+
 final class ZipReader {
     private let data: Data
     let entries: [ZipEntry]
@@ -142,7 +159,13 @@ final class ZipReader {
         var i = n - 22
         let lowest = max(0, n - 22 - 65536)
         while i >= lowest {
-            if ZipReader.le32(d, i) == 0x06054b50 { eocd = i; break }
+            // A signature can appear inside the archive comment. Only a candidate whose recorded comment
+            // length ends exactly at the end of the file is the real record; otherwise a truncated zip
+            // reported zero entries and "succeeded".
+            if ZipReader.le32(d, i) == 0x06054b50, i + 22 <= n {
+                let commentLen = ZipReader.le16(d, i + 20)
+                if i + 22 + commentLen == n { eocd = i; break }
+            }
             i -= 1
         }
         if eocd < 0 { throw ZipError("zip end record not found") }
@@ -160,6 +183,10 @@ final class ZipReader {
             let ext = ZipReader.le32(d, p + 38)
             let off = ZipReader.le32(d, p + 42)
             if cs == 0xFFFFFFFF || us == 0xFFFFFFFF || off == 0xFFFFFFFF { throw ZipError("zip64 not supported") }
+            // The name length comes from the archive. Without this bound a truncated central directory
+            // traps on a subdata range instead of failing as a bad zip.
+            if p + 46 + nl + el + cl > n { throw ZipError("central directory entry runs past the end of the file") }
+            if cs < 0 || us < 0 { throw ZipError("bad sizes in central directory") }
             let nameData = d.subdata(in: (d.startIndex + p + 46)..<(d.startIndex + p + 46 + nl))
             let name = String(decoding: nameData, as: UTF8.self)
             let mode: UInt32 = (madeBy >> 8) == 3 ? UInt32(ext >> 16) : 0
@@ -176,18 +203,29 @@ final class ZipReader {
         let start = data.startIndex + p + 30 + nl + el
         guard start + e.csize <= data.endIndex else { throw ZipError("truncated entry \(e.name)") }
         let raw = data.subdata(in: start..<(start + e.csize))
+        let out: Data
         switch e.method {
-        case 0: return raw
+        case 0: out = raw
         case 8:
-            guard let out = rawInflate(raw, expected: e.usize) else { throw ZipError("inflate failed for \(e.name)") }
-            return out
+            guard let inflated = rawInflate(raw, expected: e.usize) else { throw ZipError("inflate failed for \(e.name)") }
+            out = inflated
         default: throw ZipError("unsupported method \(e.method) for \(e.name)")
         }
+        // The CRC was parsed and then ignored, so a corrupt or tampered entry was accepted. sdk.zip's own
+        // hash is only an identity, not an expected value, so this check is the one that catches damage.
+        if out.count != e.usize { throw ZipError("entry \(e.name) inflated to \(out.count) bytes, expected \(e.usize)") }
+        if CRC32.checksum(out) != e.crc { throw ZipError("CRC mismatch in \(e.name)") }
+        return out
     }
 
-    func extract(to dir: URL) throws {
+    @discardableResult
+    func extract(to dir: URL, limits: ZipLimits = .default) throws -> ZipExtractSummary {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if entries.count > limits.maxEntries { throw ZipError("archive has \(entries.count) entries, limit \(limits.maxEntries)") }
+        var summary = ZipExtractSummary()
+        var written = Set<String>()
+        var linked = Set<String>()
         for e in entries {
             let comps = e.name.split(separator: "/", omittingEmptySubsequences: true)
             if e.name.hasPrefix("/") || comps.contains("..") || e.name.contains("\\") { throw ZipError("unsafe path \(e.name)") }
@@ -195,18 +233,29 @@ final class ZipReader {
             var dest = dir
             for c in comps { dest.appendPathComponent(String(c)) }
             if e.isDirectory { try fm.createDirectory(at: dest, withIntermediateDirectories: true); continue }
+            // Writing a second entry with the same name, or writing through a symlink an earlier entry
+            // created, is how an archive escapes its directory. Neither is ever legitimate here.
+            if written.contains(dest.path) { throw ZipError("duplicate entry \(e.name)") }
+            if linked.contains(dest.path) { throw ZipError("entry \(e.name) would write through a symlink") }
+            if e.usize > limits.maxEntryBytes { throw ZipError("entry \(e.name) is \(e.usize) bytes, limit \(limits.maxEntryBytes)") }
+            if summary.bytes + e.usize > limits.maxTotalBytes { throw ZipError("archive expands past \(limits.maxTotalBytes) bytes") }
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             let bytes = try contents(of: e)
             if (e.unixMode & 0o170000) == 0o120000 {
                 let target = String(decoding: bytes, as: UTF8.self)
-                if target.hasPrefix("/") || target.split(separator: "/").contains("..") { continue } // never create escaping symlinks
+                if target.hasPrefix("/") || target.split(separator: "/").contains("..") { summary.skippedLinks += 1; continue } // never create escaping symlinks
                 try? fm.removeItem(at: dest)
                 try fm.createSymbolicLink(atPath: dest.path, withDestinationPath: String(decoding: bytes, as: UTF8.self))
+                linked.insert(dest.path)
                 continue
             }
             try bytes.write(to: dest)
+            written.insert(dest.path)
+            summary.files += 1
+            summary.bytes += bytes.count
             let perm = e.unixMode & 0o777
             if perm != 0 { try fm.setAttributes([.posixPermissions: NSNumber(value: perm)], ofItemAtPath: dest.path) }
         }
+        return summary
     }
 }
