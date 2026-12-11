@@ -44,7 +44,8 @@ enum NativeBuilder {
         let exeName = IPAPackager.safeName(req.appName).replacingOccurrences(of: " ", with: "")
         let exe = work.appendingPathComponent(exeName).path
         var largs = ["-arch", "arm64", "-platform_version", "ios", req.minOS, SDKManager.sdkVersion,
-                     "-syslibroot", sdk, "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
+                     "-syslibroot", sdk, "-adhoc_codesign", "-headerpad_max_install_names",
+                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
         for fw in req.extraFrameworks { largs += ["-framework", fw] }
         let t1 = Date()
         log("lld link ...")

@@ -24,7 +24,14 @@ SWIFT_SERIALIZATION_TAG=${SWIFT_SERIALIZATION_TAG:-swift-6.1.2-RELEASE}
 export SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION="$SWIFT_SERIALIZATION_TAG"
 echo "serialization tag stamped into every module: $SWIFT_SERIALIZATION_TAG"
 echo "module target: ${MODULE_TARGET:-arm64-apple-ios15.0}"
-echo "host frontend: $("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')"
+FRONTVER=$("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')
+echo "host frontend: $FRONTVER"
+# Every module is stamped with $SWIFT_SERIALIZATION_TAG below. If the frontend is not the compiler that
+# tag names, the stamp is a claim about a compiler that did not build the module.
+case "$FRONTVER" in
+  *6.1.2*) ;;
+  *) echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1 ;;
+esac
 echo "sdk: $SDK"
 echo "resource-dir: $RES"
 
@@ -77,12 +84,35 @@ emit() { # $1 = interface path
        -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1; then
     return 0
   fi
-  # fallback for a frontend without that mode: feed the recorded flags by hand
+  # Fallback for a frontend without -compile-module-from-interface. Only that class of failure may reach
+  # it: re-running every failure with the interface's own flags turned a real error into a second, less
+  # informative one in a shared log.
+  if ! grep -qEi 'unknown option|unsupported option|unrecognized|not supported|invalid option' "$LOG"; then
+    return 1
+  fi
   FLAGS=$(grep -m1 '^// swift-module-flags:' "$IF" | sed 's#^// swift-module-flags: ##')
   if [ -z "$FLAGS" ]; then return 1; fi
-  # shellcheck disable=SC2086
-  "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" $FLAGS \
-    -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "$IF" >>"$LOG" 2>&1
+  # The recorded flags are a driver command line. Word-splitting them mangled quoted paths, expanded
+  # globs, and carried -Xfrontend through to a frontend invocation; and with no -target of our own the
+  # module came out at the host triple beside ios15.0 ones. Tokenise properly and drop the flags we set.
+  FARGS=()
+  while IFS= read -r A; do FARGS+=("$A"); done < <(printf '%s' "$FLAGS" | python3 -c 'import shlex, sys
+toks = shlex.split(sys.stdin.read())
+out, i = [], 0
+while i < len(toks):
+    t = toks[i]
+    if t == "-Xfrontend" and i + 1 < len(toks):
+        i += 2
+        continue
+    if t in ("-target", "-module-name", "-o", "-sdk", "-resource-dir", "-module-cache-path"):
+        i += 2
+        continue
+    out.append(t)
+    i += 1
+sys.stdout.write("\n".join(out))')
+  FBLOG="${LOG%.log}-fallback-$(basename "$(dirname "$IF")" .swiftmodule).log"
+  "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" "${FARGS[@]}" \
+    -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "$IF" >>"$FBLOG" 2>&1
 }
 
 ok=0

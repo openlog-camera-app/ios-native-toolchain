@@ -22,6 +22,14 @@ enum ProjectBuilder {
         for n in plan.notes { log("note: " + n) }
         var plan = plan
         if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
+        // The shipped Swift modules are emitted at a fixed target. A project that asks for an older
+        // deployment target cannot use them, and the failure then reads as "module rejected" rather than
+        // "target too old". Clamp, and say so in the log.
+        if SwiftStdlibModule.binaryPresent,
+           let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 15.0 {
+            log("min iOS \(plan.minOS) raised to 15.0: the bundled Swift modules are built for iOS 15.0")
+            plan.minOS = "15.0"
+        }
         SDKPatches.apply(sdk: t.sdk, log: log)
         let target = "arm64-apple-ios\(plan.minOS)"
         var objs: [String] = []
@@ -98,8 +106,11 @@ enum ProjectBuilder {
             let sobj = work.appendingPathComponent("swift-module.o").path
             let mod = IPAPackager.safeName(plan.name).filter { $0.isLetter || $0.isNumber || $0 == "_" }
             let modName = mod.isEmpty || mod.first!.isNumber ? "App" + mod : mod
-            let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
+            // Keyed by the bundled sdk.zip: modules built from one SDK's interfaces must never be reused
+            // against another's. This used to be a single shared odmodcache directory.
+            let cacheBase = SDKManager.moduleCache
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
+            var cacheCleared = false
             log("module cache: \(cacheBase.path)")
             // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
             // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
@@ -163,7 +174,7 @@ enum ProjectBuilder {
             // Serialization pipeline, which traps on the stdlib's SIL on device. With a prebuilt module the
             // stdlib is never built here; without one the interface build is expected to fail with the
             // performance diagnostic, which is a clean error rather than a trap.
-            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " (no prebuilt module: interface build)"))
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " (interface build; binary Swift module \(SwiftStdlibModule.binaryPresent ? "present but not certified" : "absent"))"))
             log("swift args: " + sargs.dropFirst().joined(separator: " "))
             log("swift module source: " + SwiftStdlibModule.moduleSourceDescription())
             var (src, sout) = sw(sargs)
@@ -179,6 +190,20 @@ enum ProjectBuilder {
                 (src, sout) = sw(alt)
                 if !sout.isEmpty { log(sout) }
             }
+            if src != 0 && !cacheCleared {
+                // A cache truncated by a jetsam or a full disk fails every Swift build identically until the
+                // SDK happens to change. Clear it once and retry before reporting a compile failure.
+                let cacheish = ["module cache", "ModuleCache", "module file", "could not build module",
+                                "unable to load module", "PCM", "malformed", "signature mismatch"]
+                if cacheish.contains(where: { sout.localizedCaseInsensitiveContains($0) }) {
+                    cacheCleared = true
+                    log("swift: compile failed with a module-cache diagnostic, clearing the cache and retrying once")
+                    try? fm.removeItem(at: cacheBase)
+                    try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
+                    (src, sout) = sw(sargs)
+                    if !sout.isEmpty { log(sout) }
+                }
+            }
             if src != 0 { throw ZipError("Swift compile failed (rc=\(src))") }
             objs.append(sobj)
             log(String(format: "swift compiled in %.2fs", Date().timeIntervalSince(t1)))
@@ -186,7 +211,11 @@ enum ProjectBuilder {
         log(String(format: "compiled %d file(s) in %.2fs", objs.count, Date().timeIntervalSince(t0)))
         let exeName = IPAPackager.safeName(plan.name).replacingOccurrences(of: " ", with: "")
         let exe = work.appendingPathComponent(exeName).path
+        // ld64.lld only ad-hoc signs arm64 macOS and simulator output, so a device link produces a binary
+        // with no LC_CODE_SIGNATURE at all. -adhoc_codesign puts one there and headerpad leaves room for a
+        // sideload tool to replace it; without the padding an in-place signer has nowhere to write.
         var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
+                     "-adhoc_codesign", "-headerpad_max_install_names",
                      "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + (plan.swiftSources.isEmpty ? [] : ["-L", t.sdk + "/usr/lib/swift", "-rpath", "/usr/lib/swift"]) + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
         for fw in plan.frameworks { largs += ["-framework", fw] }
         let (lrc, lout) = t.ld(largs)

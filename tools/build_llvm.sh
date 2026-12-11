@@ -3,7 +3,16 @@
 set -euo pipefail
 MODE=$1
 ROOT=$PWD
-X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"
+# The pin used to be "Xcode_16.4.app if present, otherwise the newest", silently. The newest Xcode is a
+# different Swift frontend, which changes what a module is emitted with and makes the serialization tag
+# a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
+X=${XCODE_APP:-/Applications/Xcode_16.4.app}
+if [ ! -d "$X" ]; then
+  X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to $X"
+fi
+if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
+sudo xcode-select -s "$X"; xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR/#\~/$HOME}
 mkdir -p "$CCACHE_DIR"; ccache -M 5G || true
 which ninja cmake ccache || brew install ninja ccache cmake
