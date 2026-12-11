@@ -1,28 +1,31 @@
 #!/bin/bash
 # Job B: macOS host swift-frontend from the same 6.1.2 checkout as odswift, then emit the iOS stdlib
-# module from the interface and prove it with a -O probe plus a control compile with no module.
+# module from the *patched* interface that sdk.zip ships (macros stripped, -O dropped) and prove it
+# with a -O client compile against the module plus a control that sees the interface instead.
 set -uo pipefail
 ROOT=$PWD
 X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
 sudo xcode-select -s "$X"; xcodebuild -version
-# Do NOT brew install anything here: on this image brew decides to build llvm and python from
-# source as ccache dependencies and eats the whole job. ninja/cmake ship with the runner; ccache
-# is optional and only used when the image already provides it.
+# Never brew install here: on this image brew builds llvm from source as a ccache dependency and eats
+# the whole job. ninja/cmake ship with the runner; ccache is optional.
 which ninja cmake >/dev/null || { echo "ninja/cmake missing from the runner image"; exit 1; }
 LAUNCH=(-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF)  # never empty: bash 3.2 + set -u chokes on "${LAUNCH[@]}"
 if command -v ccache >/dev/null; then
   export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}; mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
+  LAUNCH+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
   echo "ccache: $(ccache --version | head -1)"
 else
   echo "ccache: not on the image, building without a compiler cache"
 fi
 S=$HOME/sw; W=$HOME/work; LLVM=$ROOT/swhost-llvm; OUT=$ROOT/swhost
 mkdir -p $W $OUT/Swift.swiftmodule
+TC=$(dirname "$(xcrun --find swift-frontend)")/..
+RES=$TC/lib/swift
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
-echo "SDK=$SDK"; echo "swift source tag: $(git -C $S/swift describe --tags --always 2>/dev/null)"
+echo "SDK=$SDK"; echo "RES=$RES"; echo "swift source: $(git -C $S/swift describe --tags --always 2>/dev/null)"
 ls -la "$IF" || exit 1
-ls $LLVM/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVM install from job A"; exit 1; }
+ls $LLVM/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVM install from the llvm job"; exit 1; }
 
 echo "=== cmark (macOS host)"
 cmake -S $S/cmark -B $W/b-cmark-host -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF "${LAUNCH[@]}" 2>&1 | tail -3 || exit 1
@@ -46,33 +49,53 @@ ninja -C $W/b-host swift-frontend 2>&1 | tail -25
 echo "HOST_RC=${PIPESTATUS[0]} HOST_SECS=$(( $(date +%s) - T1 ))"
 HF=$W/b-host/bin/swift-frontend
 $HF -version || exit 1
+echo "=== frontend linkage (is the binary self-contained?)"
+otool -L "$HF" | head -20
+cp "$HF" $OUT/swift-frontend && ls -la $OUT/swift-frontend
+for L in $(otool -L "$HF" | awk 'NR>1 && $1 ~ /\// {print $1}'); do
+  case "$L" in /usr/lib/*|/System/*) ;; *) echo "BUNDLING dylib $L"; cp "$L" $OUT/ || true;; esac
+done
+ls -la $OUT
 
-echo "=== emit the stdlib module at -Onone with the interface's own recorded flags"
-FLAGS=$(grep -m1 '^// swift-module-flags:' "$IF" | sed 's#^// swift-module-flags: ##' | sed 's/ -O / /; s/ -O$//')
+echo "=== patch the interface exactly as sdk.zip ships it (strip macros, drop -O)"
+PD=$ROOT/patched/usr/lib/swift/Swift.swiftmodule; mkdir -p $PD
+cp "$IF" $PD/
+python3 tools/strip_macros.py $ROOT/patched 2>&1 | tail -5
+PIF=$PD/arm64-apple-ios.swiftinterface
+echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
+grep -m1 '^// swift-module-flags:' "$PIF"
+
+echo "=== emit the stdlib module from the patched interface"
+FLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
 echo "FLAGS=$FLAGS"
 T2=$(date +%s)
 # shellcheck disable=SC2086
 $HF -emit-module -parse-as-library -emit-module-path $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule \
-  -module-cache-path /tmp/mc -sdk "$SDK" -resource-dir $W/b-host/lib/swift $FLAGS "$IF" 2>&1 | tail -8
+  -module-cache-path /tmp/mc -sdk "$SDK" -resource-dir "$RES" $FLAGS "$PIF" 2>&1 | tail -10
 echo "MOD_RC=${PIPESTATUS[0]} MOD_SECS=$(( $(date +%s) - T2 ))"
 ls -la $OUT/Swift.swiftmodule/ 2>/dev/null; du -h $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null
+[ -s $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule ] || { echo "no module emitted, stopping before the probes"; exit 1; }
 
-echo "=== decisive test 1: our frontend at -O WITH our module"
+echo "=== control search path: the same patched interface, no binary module"
+ID=$ROOT/iface/Swift.swiftmodule; mkdir -p $ID; cp "$PIF" $ID/
 mkdir -p t && cat > t/main.swift <<'SW'
 public func probe() -> String {
   if #available(iOS 16.0, *) { return "new" }
   return "old"
 }
 SW
-$HF -c -module-cache-path /tmp/mc2 -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir $W/b-host/lib/swift \
-  -module-name OptProbe -O -enable-objc-interop -swift-version 5 -runtime-compatibility-version none \
-  -I $OUT -Xcc -isysroot -Xcc "$SDK" t/main.swift -o /tmp/probe.o 2>&1 | tail -10
+COMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
+         -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
+
+echo "=== test 1: client at -O, WITH the prebuilt binary module (-I swhost)"
+$HF "${COMPILE[@]}" -module-cache-path /tmp/mc2 -module-name OptProbe -I $OUT -o /tmp/probe.o 2>&1 | tail -20
 echo "PROBE_RC=${PIPESTATUS[0]}"
 ls -la /tmp/probe.o 2>/dev/null
 
-echo "=== decisive test 2 (control): same compile, no module, expect the Int32 diagnostic"
-$HF -c -module-cache-path /tmp/mc3 -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir $W/b-host/lib/swift \
-  -module-name OptProbe2 -O -enable-objc-interop -swift-version 5 -runtime-compatibility-version none \
-  -Xcc -isysroot -Xcc "$SDK" t/main.swift -o /tmp/probe2.o 2>&1 | tail -8
+echo "=== test 2 (control): identical compile, interface instead of binary module (-I iface)"
+$HF "${COMPILE[@]}" -module-cache-path /tmp/mc3 -module-name OptProbe2 -I $ID -o /tmp/probe2.o 2>&1 | tail -20
 echo "CONTROL_RC=${PIPESTATUS[0]}"
+ls -la /tmp/probe2.o 2>/dev/null
+echo "=== control failure must be the performance/availability diagnostic:"
+$HF "${COMPILE[@]}" -module-cache-path /tmp/mc4 -module-name OptProbe3 -I $ID -o /tmp/probe3.o 2>&1 | grep -iE 'Int32|metadata|availability|error:' | head -10
 command -v ccache >/dev/null && ccache -s | head -5

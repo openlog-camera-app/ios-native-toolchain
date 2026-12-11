@@ -1,8 +1,17 @@
 name: swiftllvm
 on:
   workflow_dispatch:
+    inputs:
+      llvm_run_id:
+        description: 'reuse the swhost-llvm artifact from this run id (empty = build llvm in this run)'
+        required: false
+        default: ''
+permissions:
+  actions: read
+  contents: read
 jobs:
   llvm:
+    if: inputs.llvm_run_id == ''
     runs-on: macos-15-intel
     timeout-minutes: 330
     steps:
@@ -16,7 +25,6 @@ jobs:
         if: steps.c.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          brew install cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
           git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
           cd swift
@@ -45,6 +53,7 @@ jobs:
           retention-days: 3
   front:
     needs: llvm
+    if: always() && (needs.llvm.result == 'success' || inputs.llvm_run_id != '')
     runs-on: macos-15-intel
     timeout-minutes: 330
     steps:
@@ -59,7 +68,16 @@ jobs:
           path: ~/ccache-sw
           key: ccache-swllvm-${{ github.run_id }}
           restore-keys: ccache-swllvm-
+      - name: reuse the llvm artifact from another run
+        if: inputs.llvm_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download ${{ inputs.llvm_run_id }} -n swhost-llvm -D .
+          ls -la; ls $PWD/swhost-llvm/lib/cmake/llvm/LLVMConfig.cmake
       - uses: actions/download-artifact@v4
+        if: inputs.llvm_run_id == ''
         with:
           name: swhost-llvm
           path: .
@@ -78,5 +96,6 @@ jobs:
           name: swhost
           path: |
             swhost
+            patched
             front.log
           retention-days: 3

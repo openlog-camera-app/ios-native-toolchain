@@ -124,15 +124,21 @@ def fix_macro_uses(lines):
 FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
 
 def drop_recorded_O(text):
+    """Recorded flags are what the implicit module build uses, so the client's -Onone and
+    -sil-debug-serialization never reach it. Drop the optimization level and add the one flag whose
+    diagnostic pipeline skips the performance pass, so the interface module itself builds cleanly."""
     n = 0
     def fix(m):
         nonlocal n
         line = m.group(1)
         toks = line.split(' ')
         out = [t for t in toks if t != '-O']
-        if len(out) != len(toks):
+        if '-sil-debug-serialization' not in out:
+            out.append('-sil-debug-serialization')
+        new_line = ' '.join(out)
+        if new_line != line:
             n += 1
-            return ' '.join(out)
+            return new_line
         return line
     return FLAGS_LINE.sub(fix, text), n
 
