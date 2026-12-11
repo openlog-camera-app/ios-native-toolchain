@@ -123,6 +123,7 @@ def fix_macro_uses(lines):
 # modules unoptimized instead, which is the level our CI compile already proves works.
 FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
 QUERY_FIXED = 0
+QUERY_SITES = []
 
 def drop_recorded_O(text):
     """Recorded flags are what the implicit module build uses, so the client's own flags never reach it.
@@ -143,34 +144,50 @@ def drop_recorded_O(text):
         return line
     return FLAGS_LINE.sub(fix, text), n
 
-# The one diagnostic the phone still hits with no binary module: Swift.swiftinterface builds
-# `Int32(truncatingIfNeeded: Int(queryVersion.0))` in its version accessor, and the generic Int32
-# initializer is a metadata-allocating call, which the SIL performance pass reports as an error
-# ("Using type 'Int32' can cause metadata allocation or locks"). Constructing the Int32 with the
-# truncating bitcast builtin does the same arithmetic without the generic initializer. The builtin name
-# is <operand>_<result>: truncOrBitCast_Int64_Int32 takes a Builtin.Int64 and yields Builtin.Int32.
-# Int._value is a Builtin.Int64 and Int32(Builtin.Int32) exists, which is exactly the shape the interface
-# itself uses in UInt32.init(_truncatingBits:) - self.init(Builtin.truncOrBitCast_Int64_Int32(bits._value)).
-QUERY_VERSION_SRC = 'Int32(truncatingIfNeeded:Int(queryVersion.0))'
-QUERY_VERSION_DST = 'Int32(Builtin.truncOrBitCast_Int64_Int32(queryVersion.0._value))'
+# The diagnostic the phone hits with no binary module: Swift.swiftinterface builds its version
+# accessors as Int32(truncatingIfNeeded: Int(<expr>)), and the generic Int32 initializer is a
+# metadata-allocating call, which the SIL performance pass reports as an error ("Using type 'Int32' can
+# cause metadata allocation or locks"). There is one of these per version component (major, minor, patch)
+# and possibly elsewhere, so the whole shape is rewritten, not a single literal line:
+#
+#   Int32(truncatingIfNeeded: Int(queryVersion.1))
+#   -> Int32(Builtin.truncOrBitCast_Int64_Int32(queryVersion.1._value))
+#
+# Int._value is a Builtin.Int64, the builtin yields Builtin.Int32, and Int32(Builtin.Int32) is the same
+# initializer the interface itself uses in UInt32.init(_truncatingBits:), so every type is exact.
+TRUNCATING_INT32 = re.compile(
+    r'Int32\(\s*truncatingIfNeeded:\s*Int\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\)')
 
 
-def patch_query_version(text):
-    """Rewrites that one expression if it is present, verbatim. Returns (text, count)."""
-    n = text.count(QUERY_VERSION_SRC)
-    if n == 0:
-        return text, 0
-    return text.replace(QUERY_VERSION_SRC, QUERY_VERSION_DST), n
+def patch_truncating_int32(text):
+    """Rewrites every Int32(truncatingIfNeeded: Int(x)) to the truncating bitcast builtin.
+    Returns (text, [(line_number, before, after), ...])."""
+    edits = []
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        if 'truncatingIfNeeded' not in line:
+            continue
+        def sub(m):
+            return 'Int32(Builtin.truncOrBitCast_Int64_Int32(' + m.group(1) + '._value))'
+        new_line, n = TRUNCATING_INT32.subn(sub, line)
+        if n:
+            edits.append((i + 1, line.strip(), new_line.strip()))
+            lines[i] = new_line
+    if not edits:
+        return text, []
+    return '\n'.join(lines), edits
 
 
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     text, flagfix = drop_recorded_O(text)
-    text, qvfix = patch_query_version(text)
-    if flagfix or qvfix:
-        global FLAGS_FIXED, QUERY_FIXED
+    text, qvedits = patch_truncating_int32(text)
+    if flagfix or qvedits:
+        global FLAGS_FIXED, QUERY_FIXED, QUERY_SITES
         FLAGS_FIXED += flagfix
-        QUERY_FIXED += qvfix
+        QUERY_FIXED += len(qvedits)
+        for lineno, before, after in qvedits:
+            QUERY_SITES.append((path, lineno, before, after))
         open(path, 'w', encoding='utf-8', errors='surrogateescape').write(text)
     lines = text.split('\n')
     # mark [start, end) ranges to delete, widest scaffolding included
@@ -264,7 +281,9 @@ def main(root):
             problems.extend(check(p))
     print('TOTAL removed %d macro decl(s) in %d file(s)' % (total, files))
     print('sdk patch: dropped -O from the recorded module flags in %d interface(s)' % FLAGS_FIXED)
-    print('sdk patch: rewrote the Int32(queryVersion) site in %d interface(s)' % QUERY_FIXED)
+    print('sdk patch: rewrote %d Int32(truncatingIfNeeded:Int(...)) site(s)' % QUERY_FIXED)
+    for path, lineno, before, after in QUERY_SITES:
+        print('  %s:%d  %s  ->  %s' % (path, lineno, before, after))
     for pr in problems[:20]:
         print('WARN ' + pr)
     if total == 0:
