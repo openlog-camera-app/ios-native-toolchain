@@ -27,8 +27,11 @@ cmake -S $S/llvm -B $W/b-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_A
   -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF \
   -DLLVM_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX=$OUT -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h" || exit 1
 sed -i '' 's/-Wl,-z,defs//g; s/ -lrt / /g; s/ -lrt$//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-ios/build.ninja
-time ninja -C $W/b-ios llvm-libraries clang-libraries clang-resource-headers 2>&1 | tail -40
-echo "NINJA_RC=${PIPESTATUS[0]}"
+time ninja -C $W/b-ios llvm-libraries clang-libraries clang-resource-headers > ninja.log 2>&1
+NINJA_RC=$?
+tail -40 ninja.log
+echo "NINJA_RC=$NINJA_RC"
+if [ "$NINJA_RC" -ne 0 ]; then echo "FATAL ninja failed"; exit 1; fi
 ninja -C $W/b-ios -t targets all | grep -E "^install-(llvm|clang)(-libraries|-headers|-cmake-exports)|^install-cmake-exports|^install-clang-resource" | head -20
 time ninja -C $W/b-ios install-llvm-libraries install-clang-libraries install-llvm-headers install-clang-headers install-cmake-exports install-clang-cmake-exports 2>&1 | tail -15
 find $OUT -maxdepth 3 | head -40; du -sh $OUT; ls $OUT/lib | wc -l

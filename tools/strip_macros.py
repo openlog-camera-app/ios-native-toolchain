@@ -155,8 +155,10 @@ def drop_recorded_O(text):
 #
 # Int._value is a Builtin.Int64, the builtin yields Builtin.Int32, and Int32(Builtin.Int32) is the same
 # initializer the interface itself uses in UInt32.init(_truncatingBits:), so every type is exact.
+# The lookbehind matters: without it the pattern also matches inside UInt32(...) and MyInt32(...),
+# because "Int32(" is a substring of both.
 TRUNCATING_INT32 = re.compile(
-    r'Int32\(\s*truncatingIfNeeded:\s*Int\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\)')
+    r'(?<![A-Za-z0-9_])Int32\(\s*truncatingIfNeeded:\s*Int\(\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\)')
 
 
 def patch_truncating_int32(text):

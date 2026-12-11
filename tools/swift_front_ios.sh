@@ -33,8 +33,13 @@ echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 sed -i '' 's/-Wl,-z,defs//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-sw/build.ninja
 for d in llvm clang; do mkdir -p $OUT/include/$d/Config; for h in $W/b-ios/include/$d/Config/*.h; do [ -e $OUT/include/$d/Config/$(basename $h) ] || cp $h $OUT/include/$d/Config/; done; done; ls $OUT/include/llvm/Config
 mkdir -p $OUT/share/clang; [ -e $OUT/share/clang/features.json ] || echo "{\"features\":[]}" > $OUT/share/clang/features.json
-time ninja -C $W/b-sw -k 0 swiftFrontendTool > $ROOT/ninja.log 2>&1; grep -A12 "FAILED:" $ROOT/ninja.log | grep -v warning | head -90; tail -3 $ROOT/ninja.log
-echo "NINJA_RC=${PIPESTATUS[0]}"
+time ninja -C $W/b-sw -k 0 swiftFrontendTool > $ROOT/ninja.log 2>&1
+NINJA_RC=$?
+grep -A12 "FAILED:" $ROOT/ninja.log | grep -v warning | head -90; tail -3 $ROOT/ninja.log
+echo "NINJA_RC=$NINJA_RC"
+# This used to read PIPESTATUS after a grep pipeline, so it reported the grep's status and the job stayed
+# green through a failed frontend build. Fail here instead.
+if [ "$NINJA_RC" -ne 0 ]; then echo "FATAL ninja failed"; exit 1; fi
 find $W/b-sw -name 'libswift*.a' | head -80; find $W/b-sw -name 'libswift*.a' | wc -l
 mkdir -p $FRONT/lib && find $W/b-sw -name 'libswift*.a' -exec cp {} $FRONT/lib/ \; ; cp $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a $FRONT/lib/ 2>/dev/null
 du -sh $FRONT; ccache -s | head -5
@@ -43,9 +48,16 @@ SDKP=$(xcrun --sdk iphoneos --show-sdk-path)
 mkdir -p $ROOT/lt && cd $ROOT/lt
 clang++ -std=c++17 -target arm64-apple-ios15.0 -isysroot $SDKP -DODSWIFT_TEST_MAIN -fno-rtti -include $ROOT/od_prelude.h \
   -I$SW/include -I$W/b-sw/include -I$OUT/include -I$HOME/sw/llvm-project/clang/include -I$HOME/sw/cmark/src -I$W/b-cmark/src \
-  -c $ROOT/tools/wrapper/odswift.cpp -o odswift.o 2>&1 | grep -E "error|Error" | head -20
+  -c $ROOT/tools/wrapper/odswift.cpp -o odswift.o > compile.log 2>&1
+COMPILE_RC=$?
+grep -E "error|Error" compile.log | head -20
+echo "COMPILE_RC=$COMPILE_RC"
+if [ "$COMPILE_RC" -ne 0 ]; then echo "FATAL wrapper compile failed"; exit 1; fi
 ls -la odswift.o
 clang++ -target arm64-apple-ios15.0 -isysroot $SDKP odswift.o $FRONT/lib/*.a $OUT/lib/libclang*.a $OUT/lib/libLLVM*.a -lz -lncurses -lc++ \
-  -framework Foundation -o odswift_test > link.log 2>&1; echo "LINK_RC=$?"
+  -framework Foundation -o odswift_test > link.log 2>&1
+LINK_RC=$?
+echo "LINK_RC=$LINK_RC"
+if [ "$LINK_RC" -ne 0 ]; then echo "FATAL wrapper link failed"; exit 1; fi
 grep -E "Undefined symbols|undefined" -A3 link.log | head -40; grep -c "Undefined" link.log
 ls -la odswift_test 2>/dev/null; mkdir -p $ROOT/swfront-ios/wrapper && cp odswift.o $ROOT/swfront-ios/wrapper/ 2>/dev/null; cp link.log $ROOT/swfront-ios/wrapper/
