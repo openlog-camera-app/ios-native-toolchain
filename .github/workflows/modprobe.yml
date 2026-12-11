@@ -1,0 +1,62 @@
+name: modprobe
+# Answers three questions before we consider shipping a module built by Xcode's frontend:
+# 1 does SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION at emission actually stamp our tag into the module,
+# 2 what module format version does that module record, against our own 0/903 from the same tag,
+# 3 what size is it and what flags was it built with.
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -x
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          FRONT=$(xcrun --find swift-frontend)
+          TC=$(dirname "$(dirname "$FRONT")")
+          "$FRONT" -version
+          W=$PWD/mp; rm -rf $W; mkdir -p $W/sdk/usr/lib/swift/Swift.swiftmodule
+          IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          PIF=$W/sdk/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          cp "$IF" "$PIF"
+          python3 tools/strip_macros.py $W/sdk | tail -4
+          python3 - "$PIF" <<'PY'
+          import sys
+          p=sys.argv[1]; lines=open(p).read().split('\n')
+          for i,l in enumerate(lines):
+              if l.startswith('// swift-module-flags:'):
+                  f=[x for x in l[len('// swift-module-flags:'):].split(' ') if x not in ('-O','-Ounchecked','-Osize')]
+                  lines[i]='// swift-module-flags: '+' '.join(f)
+                  break
+          open(p,'w').write('\n'.join(lines))
+          PY
+          echo "=== flags the module will be built with"; grep -m1 '^// swift-module-flags:' "$PIF"
+          echo "=== flags contain -O? "; grep -c -- ' -O ' "$PIF" || true
+          echo "=== our expected format version, from the same tag"
+          curl -sfL https://raw.githubusercontent.com/swiftlang/swift/swift-6.1.2-RELEASE/lib/Serialization/ModuleFormat.h | grep -n "SWIFTMODULE_VERSION_MAJOR\|SWIFTMODULE_VERSION_MINOR" | head -4
+
+          echo "=== A: emit WITH the stamp"
+          SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION=swift-6.1.2-RELEASE "$FRONT" -compile-module-from-interface "$PIF" \
+            -o $W/A.swiftmodule -module-name Swift -target arm64-apple-ios18.5 -sdk "$SDK" \
+            -resource-dir "$TC/lib/swift" -module-cache-path $W/mc 2>&1 | tail -5
+          echo "A_RC=${PIPESTATUS[0]}"
+          echo "=== B: emit WITHOUT the stamp (control)"
+          "$FRONT" -compile-module-from-interface "$PIF" \
+            -o $W/B.swiftmodule -module-name Swift -target arm64-apple-ios18.5 -sdk "$SDK" \
+            -resource-dir "$TC/lib/swift" -module-cache-path $W/mc 2>&1 | tail -5
+          echo "B_RC=${PIPESTATUS[0]}"
+
+          echo "=== check 1: is our tag inside each module"
+          for M in A B; do
+            echo "-- $M: $(ls -la $W/$M.swiftmodule 2>/dev/null | awk '{print $5" bytes"}')"
+            echo "   grep swift-6.1.2-RELEASE: $(grep -c 'swift-6.1.2-RELEASE' $W/$M.swiftmodule 2>/dev/null || echo 0)"
+            echo "   grep swiftlang-6.1.2: $(grep -c 'swiftlang-6.1.2' $W/$M.swiftmodule 2>/dev/null || echo 0)"
+            strings -a $W/$M.swiftmodule 2>/dev/null | grep -m3 -i "swift-6.1.2-RELEASE\|swiftlang-6.1.2" || true
+          done
+
+          echo "=== check 2: module format version recorded in A"
+          xcrun llvm-bcanalyzer -dump $W/A.swiftmodule 2>&1 | head -25 || echo "bcanalyzer cannot read it"
+          echo "=== first bytes of A"
+          xxd -l 192 $W/A.swiftmodule 2>/dev/null || od -A d -t x1 -N 192 $W/A.swiftmodule
