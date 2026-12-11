@@ -101,6 +101,32 @@ enum ProjectBuilder {
             let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             log("module cache: \(cacheBase.path)")
+            // Probe the shipped binary module once per unpacked SDK. If the loader refuses it (format
+            // version, compiler revision, target), every compile would fail, so drop the binaries and
+            // fall back to building from the interface. The failure line is deliberately loud: the
+            // interface path is the one that can trap, so his log must show which path ran.
+            if !FileManager.default.fileExists(atPath: SwiftStdlibModule.selfCheckDone.path),
+               !SwiftStdlibModule.binaryModules().isEmpty {
+                let pf = work.appendingPathComponent("swiftmodprobe.swift")
+                try? "import Swift\npublic func _odModuleProbe() {}\n".write(to: pf, atomically: true, encoding: .utf8)
+                let po = work.appendingPathComponent("swiftmodprobe.o").path
+                let pargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk,
+                             "-resource-dir", t.swiftResourceDir, "-module-name", "OdModuleProbe", "-Onone",
+                             "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
+                             pf.path, "-o", po]
+                let (prc, pout) = sw(pargs)
+                if prc == 0 {
+                    log("binary module self-check: loader accepted the shipped modules")
+                    try? Data().write(to: SwiftStdlibModule.selfCheckOK)
+                } else {
+                    let why = pout.split(separator: "\n").first.map(String.init) ?? "rc=\(prc)"
+                    log("binary module rejected by loader: \(why); falling back to interface build, which may trap")
+                    let n = SwiftStdlibModule.disableBinaryModules()
+                    log("removed \(n) binary module(s) from the unpacked SDK; compiling from the interface")
+                    try? Data(why.utf8).write(to: SwiftStdlibModule.selfCheckFailed)
+                }
+                try? Data().write(to: SwiftStdlibModule.selfCheckDone)
+            }
             let useOpt = SwiftStdlibModule.optimizationUsable
             let optFlag = useOpt ? "-O" : "-Onone"
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,

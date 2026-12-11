@@ -33,6 +33,7 @@ cp -RL "$SH" $T/swiftres/shims || echo "shims copy failed"
 cp -RL "$RES" $T/swiftres/clang/include || echo "clang include copy failed"
 ls $T/swiftres $T/swiftres/clang | head
 # Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
+if [ "$HOSTFRONT" = "xcode" ]; then HOSTFRONT=$(xcrun -f swift-frontend); fi
 if [ -n "$HOSTFRONT" ] && [ -x "$HOSTFRONT" ]; then
   echo "== emitting binary Swift modules (host frontend: $HOSTFRONT)"
   bash $(dirname $0)/build_modules.sh "$HOSTFRONT" "$D" "$T/swiftres" || echo "MODULE EMISSION FAILED: sdk.zip ships interfaces only"

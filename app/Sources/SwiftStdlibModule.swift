@@ -26,6 +26,38 @@ enum SwiftStdlibModule {
     static let perfDiagnostic = "metadata allocation or locks"
 
     static var binaryPresent: Bool { FileManager.default.fileExists(atPath: binary) }
+
+    // MARK: - Loader self-check
+    //
+    // A binary module is only usable if this compiler accepts it: the loader rejects a module whose
+    // format version, compiler revision or target it does not recognise. A module built in CI by a
+    // different compiler than the one on the phone can therefore be refused outright, and then every
+    // compile fails. So we probe once per unpacked SDK, and if the loader refuses, we delete the
+    // binaries and compile from the interface the way we did before they were shipped.
+    static var selfCheckDone: URL { SDKManager.root.appendingPathComponent("swiftmod.checked") }
+    static var selfCheckOK: URL { SDKManager.root.appendingPathComponent("swiftmod.loads") }
+    static var selfCheckFailed: URL { SDKManager.root.appendingPathComponent("swiftmod.rejected") }
+
+    /// Every binary SDK module that shipped in sdk.zip (Swift, Foundation, UIKit, ...), not just Swift.
+    static func binaryModules() -> [String] {
+        let fm = FileManager.default
+        var out: [String] = []
+        guard let en = fm.enumerator(atPath: SDKManager.sdkPath) else { return out }
+        for case let rel as String in en where rel.hasSuffix(".swiftmodule") && rel.contains("-apple-ios") {
+            out.append(SDKManager.sdkPath + "/" + rel)
+        }
+        return out
+    }
+
+    /// Drops the binary modules, keeping the interfaces, so the compiler builds them again the old way.
+    @discardableResult
+    static func disableBinaryModules() -> Int {
+        let fm = FileManager.default
+        var n = 0
+        for p in binaryModules() where (try? fm.removeItem(atPath: p)) != nil { n += 1 }
+        try? fm.removeItem(at: selfCheckOK)
+        return n
+    }
     /// True only when the module is installed and an -O probe compile passed on this device.
     static var optimizationUsable: Bool {
         binaryPresent && FileManager.default.fileExists(atPath: probeOK.path)
@@ -223,6 +255,9 @@ enum SwiftStdlibModule {
             if !mods.isEmpty {
                 return "module cache " + cache + ": " + mods.prefix(3).joined(separator: ", ") + (mods.count > 3 ? " (+\(mods.count - 3) more)" : "")
             }
+        }
+        if let why = try? String(contentsOf: selfCheckFailed, encoding: .utf8), !why.isEmpty {
+            return "interface build inside the compile (the shipped binary module was rejected by the loader: " + why + ")"
         }
         return "interface build inside the compile (no binary or cached Swift module found)"
     }

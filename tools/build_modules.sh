@@ -10,10 +10,19 @@
 # strip_macros.py, so that holds.
 # bash 3.2 safe: no mapfile, no associative arrays.
 set -uo pipefail
-FRONT=${1:?host swift-frontend path}
+FRONT=${1:?host swift-frontend path, or "xcode" for the runner's own}
 SDK=${2:?unpacked iPhoneOS.sdk path}
 RES=${3:?swift resource dir (shims + clang include)}
+if [ "$FRONT" = "xcode" ]; then FRONT=$(xcrun -f swift-frontend); fi
 [ -x "$FRONT" ] || { echo "no executable host frontend at $FRONT"; exit 1; }
+
+# The module records the emitting compiler's revision string and the phone's loader compares it with its
+# own. Xcode's frontend would record "swiftlang-...", which our compiler rejects as RevisionIncompatible,
+# so force our tag at emission. This is the compiler's own debug hook for exactly this case
+# (lib/Serialization/Serialization.cpp writes whatever SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION holds).
+SWIFT_SERIALIZATION_TAG=${SWIFT_SERIALIZATION_TAG:-swift-6.1.2-RELEASE}
+export SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION="$SWIFT_SERIALIZATION_TAG"
+echo "serialization tag stamped into every module: $SWIFT_SERIALIZATION_TAG"
 [ -d "$SDK/usr/lib/swift" ] || { echo "no usr/lib/swift in $SDK"; exit 1; }
 
 echo "host frontend: $("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')"
