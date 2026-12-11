@@ -5,12 +5,19 @@ set -uo pipefail
 ROOT=$PWD
 X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
 sudo xcode-select -s "$X"; xcodebuild -version
-export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
-mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
-which ninja cmake ccache >/dev/null || brew install ninja ccache cmake
+# Do NOT brew install anything here: on this image brew decides to build llvm and python from
+# source as ccache dependencies and eats the whole job. ninja/cmake ship with the runner; ccache
+# is optional and only used when the image already provides it.
+which ninja cmake >/dev/null || { echo "ninja/cmake missing from the runner image"; exit 1; }
+LAUNCH=(-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF)  # never empty: bash 3.2 + set -u chokes on "${LAUNCH[@]}"
+if command -v ccache >/dev/null; then
+  export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}; mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
+  echo "ccache: $(ccache --version | head -1)"
+else
+  echo "ccache: not on the image, building without a compiler cache"
+fi
 S=$HOME/sw; W=$HOME/work; OUT=$ROOT/swhost-llvm
 mkdir -p $W
-LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 git -C $S/swift describe --tags --always 2>/dev/null || true
 echo "=== configure + build native LLVM/clang libs"
 T0=$(date +%s)
@@ -22,4 +29,4 @@ echo "NAT_RC=${PIPESTATUS[0]} NAT_SECS=$(( $(date +%s) - T0 ))"
 echo "=== install to swhost-llvm"
 cmake --install $W/b-nat --prefix $OUT > install.log 2>&1; echo "INSTALL_RC=$?"
 tail -3 install.log; du -sh $OUT; ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake
-ccache -s | head -5
+command -v ccache >/dev/null && ccache -s | head -5

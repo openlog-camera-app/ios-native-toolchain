@@ -5,12 +5,19 @@ set -uo pipefail
 ROOT=$PWD
 X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
 sudo xcode-select -s "$X"; xcodebuild -version
-export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
-mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
-which ninja cmake ccache >/dev/null || brew install ninja ccache cmake
+# Do NOT brew install anything here: on this image brew decides to build llvm and python from
+# source as ccache dependencies and eats the whole job. ninja/cmake ship with the runner; ccache
+# is optional and only used when the image already provides it.
+which ninja cmake >/dev/null || { echo "ninja/cmake missing from the runner image"; exit 1; }
+LAUNCH=(-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF)  # never empty: bash 3.2 + set -u chokes on "${LAUNCH[@]}"
+if command -v ccache >/dev/null; then
+  export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}; mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
+  echo "ccache: $(ccache --version | head -1)"
+else
+  echo "ccache: not on the image, building without a compiler cache"
+fi
 S=$HOME/sw; W=$HOME/work; LLVM=$ROOT/swhost-llvm; OUT=$ROOT/swhost
 mkdir -p $W $OUT/Swift.swiftmodule
-LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
 echo "SDK=$SDK"; echo "swift source tag: $(git -C $S/swift describe --tags --always 2>/dev/null)"
@@ -68,4 +75,4 @@ $HF -c -module-cache-path /tmp/mc3 -target arm64-apple-ios15.0 -sdk "$SDK" -reso
   -module-name OptProbe2 -O -enable-objc-interop -swift-version 5 -runtime-compatibility-version none \
   -Xcc -isysroot -Xcc "$SDK" t/main.swift -o /tmp/probe2.o 2>&1 | tail -8
 echo "CONTROL_RC=${PIPESTATUS[0]}"
-ccache -s | head -5
+command -v ccache >/dev/null && ccache -s | head -5
