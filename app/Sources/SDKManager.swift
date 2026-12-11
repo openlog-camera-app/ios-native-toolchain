@@ -28,8 +28,19 @@ enum SDKManager {
     static var installedID: String {
         (try? String(contentsOf: idFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
+    /// Keyed by the bundled sdk.zip id. A module built from one SDK's interfaces must never be reused
+    /// against another SDK's: the cache is derived data, so the cheap fix is a directory per zip.
     static var moduleCache: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let key = bundledID.split(separator: "-").first.map(String.init) ?? "unkeyed"
+        return base.appendingPathComponent("odmodcache-" + key, isDirectory: true)
+    }
+
+    /// Every module-cache directory this app has ever created, so old ones can be swept.
+    static var allModuleCaches: [URL] {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+        return names.filter { $0.hasPrefix("odmodcache") }.map { base.appendingPathComponent($0, isDirectory: true) }
     }
     static var ready: Bool {
         FileManager.default.fileExists(atPath: root.appendingPathComponent(marker).path) && installedID == bundledID
@@ -57,11 +68,18 @@ enum SDKManager {
         let t0 = Date()
         let tmp = root.deletingLastPathComponent().appendingPathComponent("toolchain.tmp")
         try? FileManager.default.removeItem(at: tmp)
-        try? FileManager.default.removeItem(at: root)
         log("Unpacking SDK subset (id \(want))...")
+        // Extract first, swap second: the previous unpacked SDK stays usable if this extraction throws.
         let r = try ZipReader(url: zip)
         try r.extract(to: tmp)
+        if FileManager.default.fileExists(atPath: root.path) {
+            try? FileManager.default.removeItem(at: root)
+        }
         try FileManager.default.moveItem(at: tmp, to: root)
+        // The new SDK is in place; sweep the module caches that belong to older zips.
+        for c in allModuleCaches where c.path != moduleCache.path {
+            try? FileManager.default.removeItem(at: c)
+        }
         try Data("ok".utf8).write(to: root.appendingPathComponent(marker))
         try Data(want.utf8).write(to: idFile)
         log(String(format: "SDK unpacked: %d entries in %.1fs (id %@, version %@)", r.entries.count, Date().timeIntervalSince(t0), want, sdkVersion))
