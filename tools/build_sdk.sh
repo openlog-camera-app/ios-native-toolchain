@@ -38,9 +38,15 @@ echo "== removed $NPRE pre-existing binary module(s) from the SDK subset"
 TC=$(dirname $(xcrun --find swift-frontend))/..
 mkdir -p $T/swiftres/clang
 echo "TC=$TC"; ls $TC/lib/swift | head -30
-SH=$(find $TC/lib/swift $TC/lib -maxdepth 2 -name shims -type d 2>/dev/null | head -1); echo "SH=$SH"
-if [ -z "$SH" ] || [ ! -d "$SH" ]; then echo "FATAL no swift shims dir under $TC/lib/swift"; exit 1; fi
-cp -RL "$SH" $T/swiftres/shims
+SH=$(find $TC/lib/swift $TC/lib -maxdepth 3 -name shims -type d 2>/dev/null | head -1); echo "SH=${SH:-<none>}"
+if [ -n "$SH" ]; then
+  cp -RL "$SH" $T/swiftres/shims || { echo "FATAL shims copy failed from $SH"; exit 1; }
+else
+  # Xcode 16.4's toolchain has no lib/swift/shims at all (its lib/swift holds per-platform dirs). Every
+  # sdk.zip up to and including v0.7.11 shipped without one and Swift compiled on the device, so absence
+  # is not an error; a failed copy of a directory that does exist is.
+  echo "note: this toolchain has no shims directory; the SDK's own module maps are used"
+fi
 cp -RL "$RES" $T/swiftres/clang/include
 # A missing shims dir or stdarg.h ships an SDK where every on-device Swift compile fails.
 if [ ! -d $T/swiftres/shims ] || [ -z "$(ls -A $T/swiftres/shims 2>/dev/null)" ]; then echo "FATAL swiftres/shims is empty"; exit 1; fi
