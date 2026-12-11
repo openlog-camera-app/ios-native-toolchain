@@ -56,7 +56,8 @@ enum NativeBuilder {
         log(String(format: "linked %@ (%d bytes) in %.2fs", exeName, size, Date().timeIntervalSince(t1)))
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let ipa = docs.appendingPathComponent(IPAPackager.safeName(req.appName) + ".ipa")
-        let spec = AppBundleSpec(name: req.appName, bundleID: req.bundleID, executable: exeName, minOS: req.minOS)
+        let spec = AppBundleSpec(name: req.appName, bundleID: plan.resolvedBundleID, executable: exeName, minOS: req.minOS)
+        if plan.resolvedBundleID != req.bundleID { log("bundle id: \(req.bundleID.isEmpty ? "(none in the project)" : req.bundleID + " is not a valid identifier") -> \(plan.resolvedBundleID)") }
         try IPAPackager.packageNativeApp(executable: URL(fileURLWithPath: exe), spec: spec, output: ipa)
         let isz = (try? fm.attributesOfItem(atPath: ipa.path)[.size] as? Int) ?? 0
         log("IPA written: \(ipa.lastPathComponent) (\(isz) bytes)")

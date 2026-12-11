@@ -3,7 +3,25 @@ import Foundation
 /// Pure-Foundation project analysis: Xcode .xcodeproj (pbxproj), Package.swift (basic), or fallback scan.
 struct ProjectPlan {
     var name = "App"
-    var bundleID = "dev.nativeipa.app"
+    /// Empty means "derive one". The old default was the builder's own identifier, so a project with no
+    /// bundle ID produced an app that could replace NativeIPA itself.
+    var bundleID = ""
+
+    /// Xcode's rfc1034identifier: alphanumerics, hyphens and dots only. "My App" is not a bundle ID.
+    static func rfc1034(_ s: String) -> String {
+        let ok = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.")
+        let mapped = String(s.map { ok.contains($0) ? $0 : "-" })
+        return mapped.isEmpty ? "App" : mapped
+    }
+
+    /// A bundle identifier this build can own: the project's if it is one, otherwise one derived from the
+    /// name inside a namespace the builder itself never uses.
+    var resolvedBundleID: String {
+        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = !id.isEmpty && id.contains(".") && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+        if valid { return id }
+        return "dev.nativeipa.built." + ProjectPlan.rfc1034(name)
+    }
     var minOS = "15.0"
     var root: URL
     var sources: [URL] = []        // .c .m .mm .cpp .cc
@@ -168,7 +186,14 @@ enum ProjectScanner {
         var p = ProjectPlan(root: root)
         p.kind = "xcodeproj"
         p.name = (target["productName"] as? String) ?? (target["name"] as? String) ?? "App"
-        if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) { p.bundleID = b.replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: p.name).replacingOccurrences(of: "$(PRODUCT_NAME)", with: p.name).replacingOccurrences(of: "${PRODUCT_NAME:rfc1034identifier}", with: p.name) }
+        if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) {
+            // The raw product name was substituted for $(PRODUCT_NAME:rfc1034identifier), so "My App"
+            // became an identifier with a space in it. Sanitise the substituted value, not just the token.
+            p.bundleID = b.replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: ProjectPlan.rfc1034(p.name))
+                .replacingOccurrences(of: "${PRODUCT_NAME:rfc1034identifier}", with: ProjectPlan.rfc1034(p.name))
+                .replacingOccurrences(of: "$(PRODUCT_NAME)", with: ProjectPlan.rfc1034(p.name))
+                .replacingOccurrences(of: "${PRODUCT_NAME}", with: ProjectPlan.rfc1034(p.name))
+        }
         if let d = str(setting("IPHONEOS_DEPLOYMENT_TARGET")) { p.minOS = d }
         if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(ip.replacingOccurrences(of: "$(SRCROOT)/", with: "")) }
         if let pn = str(setting("PRODUCT_NAME")), !pn.contains("$") { p.name = pn }

@@ -224,19 +224,36 @@ enum ProjectBuilder {
 
         // Info.plist: start from the project's, force the keys the loader needs
         var info: [String: Any] = [:]
-        if let ip = plan.infoPlist, let d = try? Data(contentsOf: ip),
-           let p = try PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any] { info = p }
+        if let ip = plan.infoPlist {
+            if let d = try? Data(contentsOf: ip),
+               let p = try PropertyListSerialization.propertyList(from: d, options: [], format: nil) as? [String: Any] {
+                info = p
+            } else {
+                // A plist the project names but we cannot read used to be replaced by a generated one in
+                // silence, so the app shipped without its own keys and nothing said why.
+                log("WARN the project's Info.plist at \(ip.path) could not be read; generating one instead")
+            }
+        } else {
+            log("note: the project has no INFOPLIST_FILE; generating an Info.plist from the project's settings")
+        }
+        // A project with no usable identifier used to fall back to the builder's own, so the built app could
+        // replace NativeIPA. The fallback now lives in its own namespace, and the log says which was used.
+        let resolvedID = plan.resolvedBundleID
+        if resolvedID != plan.bundleID {
+            log("bundle id: \(plan.bundleID.isEmpty ? "(none in the project)" : plan.bundleID + " is not a valid identifier") -> \(resolvedID)")
+        }
         func sub(_ v: Any) -> Any {
             guard let s = v as? String else { return v }
             return s.replacingOccurrences(of: "$(EXECUTABLE_NAME)", with: exeName).replacingOccurrences(of: "$(PRODUCT_NAME)", with: plan.name)
-                .replacingOccurrences(of: "$(PRODUCT_BUNDLE_IDENTIFIER)", with: plan.bundleID).replacingOccurrences(of: "${PRODUCT_NAME}", with: plan.name)
-                .replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: plan.name).replacingOccurrences(of: "${EXECUTABLE_NAME}", with: exeName)
+                .replacingOccurrences(of: "$(PRODUCT_BUNDLE_IDENTIFIER)", with: resolvedID).replacingOccurrences(of: "${PRODUCT_NAME}", with: plan.name)
+                .replacingOccurrences(of: "${PRODUCT_BUNDLE_IDENTIFIER}", with: resolvedID)
+                .replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: ProjectPlan.rfc1034(plan.name)).replacingOccurrences(of: "${EXECUTABLE_NAME}", with: exeName)
                 .replacingOccurrences(of: "$(MARKETING_VERSION)", with: "1.0").replacingOccurrences(of: "$(CURRENT_PROJECT_VERSION)", with: "1")
                 .replacingOccurrences(of: "$(DEVELOPMENT_LANGUAGE)", with: "en")
         }
         info = info.mapValues(sub)
         info["CFBundleExecutable"] = exeName
-        info["CFBundleIdentifier"] = plan.bundleID
+        info["CFBundleIdentifier"] = resolvedID
         info["CFBundleName"] = info["CFBundleName"] ?? plan.name
         info["CFBundlePackageType"] = "APPL"
         info["CFBundleInfoDictionaryVersion"] = "6.0"
@@ -248,6 +265,32 @@ enum ProjectBuilder {
         info["LSRequiresIPhoneOS"] = true
         info["UIDeviceFamily"] = info["UIDeviceFamily"] ?? [1, 2]
         if info["UILaunchStoryboardName"] == nil && info["UILaunchScreen"] == nil { info["UILaunchScreen"] = [String: Any]() }
+        // Nothing here compiles a storyboard, so any reference to one is a launch crash waiting. The old
+        // code removed three top-level keys only, and only when it had found storyboards to begin with; a
+        // UISceneStoryboardFile nested inside UIApplicationSceneManifest survived.
+        var droppedRefs = 0
+        func dropStoryboardRefs(_ v: Any) -> Any {
+            if var d = v as? [String: Any] {
+                for (k, val) in d {
+                    if k == "UISceneStoryboardFile" || k.hasPrefix("NSMainNibFile") || k == "UIMainStoryboardFile" {
+                        d.removeValue(forKey: k); droppedRefs += 1
+                    } else {
+                        d[k] = dropStoryboardRefs(val)
+                    }
+                }
+                return d
+            }
+            if let a = v as? [Any] { return a.map(dropStoryboardRefs) }
+            return v
+        }
+        info = dropStoryboardRefs(info) as? [String: Any] ?? info
+        if droppedRefs > 0 { log("Info.plist: removed \(droppedRefs) storyboard/nib reference(s); this build does not compile them") }
+        // UIRequiredDeviceCapabilities is copied verbatim from the project. armv7 in an arm64-only binary is
+        // an install rejection on a device that has none.
+        if let caps = info["UIRequiredDeviceCapabilities"] as? [String] {
+            let kept = caps.filter { $0 != "armv7" && $0 != "armv7s" }
+            if kept.count != caps.count { log("Info.plist: dropped \(caps.count - kept.count) 32-bit device capability requirement(s)"); info["UIRequiredDeviceCapabilities"] = kept }
+        }
 
         let w = ZipWriter()
         let app = "Payload/\(IPAPackager.safeName(plan.name)).app"
