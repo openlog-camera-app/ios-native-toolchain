@@ -26,8 +26,18 @@ N=$(wc -l < "$LIST" | tr -d ' ')
 echo "interfaces: $N"
 
 emit() { # $1 = interface path
-  "$FRONT" -compile-module-from-interface "$1" -o "${1%.swiftinterface}.swiftmodule" \
-    -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1
+  local IF=$1 OUT="${1%.swiftinterface}.swiftmodule" FLAGS
+  # preferred form: the frontend reads the interface's own recorded swift-module-flags
+  if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" \
+       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1; then
+    return 0
+  fi
+  # fallback for a frontend without that mode: feed the recorded flags by hand
+  FLAGS=$(grep -m1 '^// swift-module-flags:' "$IF" | sed 's#^// swift-module-flags: ##')
+  [ -n "$FLAGS" ] || return 1
+  # shellcheck disable=SC2086
+  "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" $FLAGS \
+    -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "$IF" >>"$LOG" 2>&1
 }
 
 ok=0; FAILED=$(mktemp)
