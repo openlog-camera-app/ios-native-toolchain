@@ -94,8 +94,10 @@ jobs:
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: ~/ccache-sw
-          key: ccache-swllvm-${{ github.run_id }}
+          path: |
+            ~/ccache-sw
+            ~/work/b-host
+          key: bhost-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -122,6 +124,11 @@ jobs:
           path: ~/ccache-sw
           key: ccache-swllvm-${{ github.run_id }}
           restore-keys: ccache-swllvm-
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/work/b-host
+          key: bhost-${{ github.run_id }}
+          restore-keys: bhost-
       - name: reuse the llvm artifact from another run
         if: inputs.llvm_run_id != ''
         shell: bash
@@ -142,8 +149,10 @@ jobs:
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: ~/ccache-sw
-          key: ccache-swllvm-${{ github.run_id }}
+          path: |
+            ~/ccache-sw
+            ~/work/b-host
+          key: bhost-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -153,5 +162,6 @@ jobs:
             patched
             xc
             front.log
+            build.log
             xcheck.log
           retention-days: 3

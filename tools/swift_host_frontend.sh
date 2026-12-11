@@ -59,8 +59,16 @@ cmake -S $S/swift -B $W/b-host -G Ninja -DCMAKE_BUILD_TYPE=Release "${LAUNCH[@]}
   -DSWIFT_ENABLE_BACKTRACING=OFF -DSWIFT_ENABLE_REFLECTION=OFF 2>&1 | tail -25
 echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 [ -f $W/b-host/build.ninja ] || { echo "no build.ninja for the host frontend"; exit 1; }
-ninja -C $W/b-host swift-frontend 2>&1 | tail -25
-echo "HOST_RC=${PIPESTATUS[0]} HOST_SECS=$(( $(date +%s) - T1 ))"
+ninja -C $W/b-host swift-frontend > $ROOT/build.log 2>&1
+HOSTRC=$?
+echo "HOST_RC=$HOSTRC HOST_SECS=$(( $(date +%s) - T1 ))"
+if [ $HOSTRC -ne 0 ]; then
+  echo "--- FAILED targets and first errors:"
+  grep -nE '^FAILED:|error:|Error |undefined|No such file' $ROOT/build.log | head -30
+  echo "--- last 40 lines of the build log:"
+  tail -40 $ROOT/build.log
+  exit 1
+fi
 HF=$W/b-host/bin/swift-frontend
 $HF -version || exit 1
 echo "=== frontend linkage (is the binary self-contained?)"
