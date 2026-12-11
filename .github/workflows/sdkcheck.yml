@@ -1,0 +1,26 @@
+name: sdkcheck
+# Read-only probe: does the Xcode iOS SDK ship a binary arm64-apple-ios.swiftmodule
+# next to the .swiftinterface, and what Swift version is the runner's frontend?
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - run: |
+          set -x
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path); echo "SDK=$SDK"
+          xcrun --find swift-frontend
+          swift-frontend -version
+          echo "== SDK Swift.swiftmodule dir =="
+          ls -la "$SDK/usr/lib/swift/Swift.swiftmodule/" || true
+          echo "== SDK: count of binary modules vs interfaces =="
+          find "$SDK/usr/lib/swift" -name '*.swiftmodule' -type f | wc -l
+          find "$SDK/usr/lib/swift" -name '*.swiftinterface' | wc -l
+          echo "== toolchain stdlib module dir =="
+          TC=$(dirname $(dirname $(xcrun --find swift-frontend)))
+          ls -la "$TC/lib/swift/iphoneos/Swift.swiftmodule/" 2>/dev/null || echo "no toolchain iphoneos module dir"
+          echo "== interface head =="
+          head -4 "$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface"
