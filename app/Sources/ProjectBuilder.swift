@@ -135,16 +135,15 @@ enum ProjectBuilder {
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
-            if !useOpt {
-                // -Onone alone still builds the stdlib interface module and dies in the diagnostic pipeline;
-                // -sil-debug-serialization is the one mode whose diagnostic pipeline skips that pass.
-                sargs += ["-sil-debug-serialization"]
-            }
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += plan.swiftSources.map { $0.path }
             sargs += ["-o", sobj]
-            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " + -sil-debug-serialization (fallback mode)"))
+            // No -sil-debug-serialization anywhere: it puts the module build into the Mandatory Debug
+            // Serialization pipeline, which traps on the stdlib's SIL on device. With a prebuilt module the
+            // stdlib is never built here; without one the interface build is expected to fail with the
+            // performance diagnostic, which is a clean error rather than a trap.
+            log("swift-frontend: \(plan.swiftSources.count) file(s), module \(modName) at \(optFlag)" + (useOpt ? " (prebuilt stdlib module)" : " (no prebuilt module: interface build)"))
             log("swift args: " + sargs.dropFirst().joined(separator: " "))
             log("swift module source: " + SwiftStdlibModule.moduleSourceDescription())
             var (src, sout) = sw(sargs)
@@ -155,9 +154,8 @@ enum ProjectBuilder {
                 if sout.contains(SwiftStdlibModule.perfDiagnostic) {
                     SwiftStdlibModule.markOptimizationOff(reason: "-O build hit the stdlib performance diagnostic")
                 }
-                log("swift: -O build failed, retrying at -Onone with -sil-debug-serialization (diagnostic passes off)")
-                var alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
-                if !alt.contains("-sil-debug-serialization") { alt.insert("-sil-debug-serialization", at: 1) }
+                log("swift: -O build failed, retrying at -Onone")
+                let alt = sargs.map { $0 == "-O" ? "-Onone" : $0 }
                 (src, sout) = sw(alt)
                 if !sout.isEmpty { log(sout) }
             }

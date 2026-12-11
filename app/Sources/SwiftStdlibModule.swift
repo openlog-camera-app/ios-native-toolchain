@@ -157,7 +157,6 @@ enum SwiftStdlibModule {
         args += flags
         // The diagnostic pass pipeline runs for every module; -sil-debug-serialization is the one mode that
         // skips it, so the module build cannot die on a stdlib body the way a normal compile does.
-        args += ["-sil-debug-serialization"]
         args.append(interfacePath)
         log("Swift module: building binary module at -Onone from the interface (\(raw.count) flags)...")
         try? Data("building".utf8).write(to: moduleBusy)
@@ -238,7 +237,7 @@ enum SwiftStdlibModule {
 
     /// The on-device module build is off by default: the frontend runs in-process, and building the stdlib
     /// interface that way exceeded the app's memory budget on a phone. Compiles run at -Onone with
-    /// -sil-debug-serialization instead. The optimized path belongs in CI, where memory is not the limit.
+    /// a prebuilt module from CI instead. The optimized path belongs there, where memory is not the limit.
     static let enabledOnDevice = false
 
     /// What the compiler will actually load for `import Swift`, so the log proves it instead of us guessing.
@@ -265,7 +264,7 @@ enum SwiftStdlibModule {
     /// Module build plus probe, once per unpacked toolchain. Returns whether -O may be used.
     static func prepare(log: (String) -> Void) -> Bool {
         if !enabledOnDevice {
-            log("module step disabled: on-device build exceeds memory budget; compiling with -sil-debug-serialization")
+            log("module step disabled: on-device build exceeds memory budget; compiling unoptimized")
             return false
         }
         let fm = FileManager.default
