@@ -32,9 +32,19 @@ CACHE=$(mktemp -d)
 LOG=$(mktemp)
 
 IFACES=$(find "$SDK/usr/lib/swift" "$SDK/System/Library/Frameworks" -name '*-apple-ios.swiftinterface' 2>/dev/null | sort)
-# Optional restriction: emitting every interface in the SDK takes close to an hour on a runner, so the app
-# build can ship a core set instead. MODULE_LIST is a file of module names, one per line.
-if [ -n "${MODULE_LIST:-}" ] && [ -f "${MODULE_LIST:-}" ]; then
+# Optional restriction: emitting every interface in the SDK takes over an hour on a runner, so the app
+# build ships a core set instead. MODULE_LIST is a file of module names, one per line. build_app.sh runs
+# from the app/ directory, so a repo-relative path has to be resolved against the repository root, and a
+# list that was asked for but cannot be found is a hard error: silently emitting everything is how three
+# builds spent ninety minutes each on the full set.
+if [ -n "${MODULE_LIST:-}" ] && [ ! -f "$MODULE_LIST" ]; then
+  ALT="$(cd "$(dirname "$0")/.." && pwd)/$MODULE_LIST"
+  if [ -f "$ALT" ]; then MODULE_LIST="$ALT"; fi
+fi
+if [ -n "${MODULE_LIST:-}" ] && [ ! -f "$MODULE_LIST" ]; then
+  echo "MODULE_LIST was set to '$MODULE_LIST' but no such file exists"; exit 1
+fi
+if [ -n "${MODULE_LIST:-}" ]; then
   FILTERED=""
   while IFS= read -r IF; do
     if [ -z "$IF" ]; then continue; fi
