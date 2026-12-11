@@ -174,6 +174,32 @@ enum ProjectScanner {
 
     static func strOf(_ v: Any?) -> String? { if let s = v as? String { return s }; if let a = v as? [String] { return a.joined(separator: " ") }; return nil }
     static func listOf(_ v: Any?) -> [String] { if let a = v as? [String] { return a }; return strOf(v)?.split(separator: " ").map(String.init) ?? [] }
+
+    /// Flags whose value is the next token. Dropping only the token that mentions a build setting left the
+    /// flag in front of it orphaned ("-I" with nothing after it), which then consumed the following flag.
+    static let valueTakingFlags: Set<String> = ["-I", "-L", "-F", "-framework", "-weak_framework", "-isystem",
+                                                "-iframework", "-include", "-iquote", "-Xcc", "-Xlinker", "-D", "-U",
+                                                "-x", "-arch", "-target", "-u", "-force_load", "-load_hidden"]
+    static func isUnresolved(_ t: String) -> Bool { t.contains("$(") || t.contains("${") }
+    /// Drops unresolved build settings together with the flag that owns them, and reports each one.
+    static func withoutUnresolved(_ toks: [String], label: String, notes: inout [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < toks.count {
+            let t = toks[i]
+            if valueTakingFlags.contains(t), i + 1 < toks.count {
+                let v = toks[i + 1]
+                if isUnresolved(t) || isUnresolved(v) {
+                    notes.append("\(label): dropped \(t) \(v) (build setting not resolved here)")
+                    i += 2; continue
+                }
+                out.append(t); out.append(v); i += 2; continue
+            }
+            if isUnresolved(t) { notes.append("\(label): dropped \(t) (build setting not resolved here)"); i += 1; continue }
+            out.append(t); i += 1
+        }
+        return out
+    }
     static func isStaticLib(_ o: [String: Any]) -> Bool { (o["productType"] as? String) == "com.apple.product-type.library.static" }
 
     static func fromXcodeproj(_ xp: URL, root: URL) throws -> ProjectPlan? {
@@ -234,17 +260,25 @@ enum ProjectScanner {
             if let pre = str(get("GCC_PREFIX_HEADER")) { u.prefixHeader = ctx.projDir.appendingPathComponent(pre.replacingOccurrences(of: "$(SRCROOT)/", with: "").replacingOccurrences(of: "$(PROJECT_DIR)/", with: "")) }
             if let defs = get("GCC_PREPROCESSOR_DEFINITIONS") { u.defines = listOf(defs).filter { !$0.contains("$(") } }
             if let v = str(get("CLANG_ENABLE_OBJC_ARC")) { u.arc = (v.uppercased() == "YES") }
-            if let o = get("OTHER_CFLAGS") { u.otherFlags = listOf(o).filter { !$0.contains("$(") && !$0.contains("${") }.map { $0.replacingOccurrences(of: "\"", with: "") } }
+            if let o = get("OTHER_CFLAGS") {
+                let raw = listOf(o).map { $0.replacingOccurrences(of: "\"", with: "") }
+                u.otherFlags = ProjectPlan.withoutUnresolved(raw, label: "OTHER_CFLAGS", notes: &notes)
+            }
             headerDirs(ctx, get)
             // linker flags (-lfoo, -framework X, -ObjC)
             if let lf = get("OTHER_LDFLAGS") {
-                let a = listOf(lf).map { $0.replacingOccurrences(of: "\"", with: "") }
+                let raw = listOf(lf).map { $0.replacingOccurrences(of: "\"", with: "") }
+                let a = ProjectPlan.withoutUnresolved(raw, label: "OTHER_LDFLAGS", notes: &notes)
                 var i = 0
                 while i < a.count {
                     let t = a[i]
                     if t == "-weak_framework", i + 1 < a.count { weakFws.insert(a[i + 1]); i += 2; continue }
                     if t == "-framework", i + 1 < a.count { fws.insert(a[i + 1]); i += 2; continue }
-                    if t.hasPrefix("-l") && t.count > 2 && !t.contains("$") { ldflags.append(t) }
+                    // Search paths and the link-control flags were dropped entirely; they are what a project
+                    // uses to link a vendored library.
+                    if t.hasPrefix("-l") && t.count > 2 { ldflags.append(t) }
+                    else if t.hasPrefix("-L") || t.hasPrefix("-F") { ldflags.append(t) }
+                    else if t == "-force_load" || t == "-u" || t == "-Xlinker", i + 1 < a.count { ldflags.append(t); ldflags.append(a[i + 1]); i += 2; continue }
                     else if t == "-ObjC" || t == "-all_load" { ldflags.append(t) }
                     i += 1
                 }
