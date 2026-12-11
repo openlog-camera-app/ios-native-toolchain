@@ -71,4 +71,6 @@ APP=build/Build/Products/Release-iphoneos/NativeIPA.app
 ls -la $APP; ls -la $APP/Frameworks 2>/dev/null || true
 mkdir -p ipa/Payload && cp -R $APP ipa/Payload/ && (cd ipa && zip -qry -X $ROOT/outapp/NativeIPA.ipa Payload)
 unzip -tq $ROOT/outapp/NativeIPA.ipa; ls -la $ROOT/outapp
+# Ship the link map with the build: it resolves any device crash offset to a symbol.
+if [ -f $ROOT/out-swift/lt_out/odswift.map ]; then cp $ROOT/out-swift/lt_out/odswift.map $ROOT/outapp/odswift.map; echo "map: $(wc -l < $ROOT/outapp/odswift.map) lines"; else echo "no odswift.map in the lt artifact"; fi
 file $APP/NativeIPA; vtool -show-build $APP/NativeIPA | head -8

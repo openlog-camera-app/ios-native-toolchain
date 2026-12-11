@@ -2,6 +2,9 @@
 # Link test only: stage B (ccache warm) + prebuilt swfront-ios libs (downloaded) + wrapper.
 set -uo pipefail
 ROOT=$PWD; W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; FRONT=$ROOT/swfront-ios
+# Symbols stay in the shipped framework: without them a device .ips only resolves to _odswift_run + N.
+# Set KEEP_SYMBOLS=0 for a stripped build.
+KEEP_SYMBOLS=${KEEP_SYMBOLS:-1}
 if [ "${SKIP_STAGE_B:-0}" = 1 ]; then
   echo "stageB skipped (SKIP_STAGE_B=1): using the downloaded llvm-ios libs in $OUT"
   ls $OUT/lib | wc -l
