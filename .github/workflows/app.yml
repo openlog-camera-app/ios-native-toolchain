@@ -8,6 +8,9 @@ on:
       swift_run_id:
         description: run id of a successful swiftlink workflow (artifact lt with odswift.framework.zip). Empty = no Swift compiler
         default: ''
+      module_list:
+        description: optional path to a module-name list (e.g. tools/module-list.txt) to ship a core set instead of every SDK module
+        default: ''
       hostfront_run_id:
         description: run id of a successful swift-hostmod swiftllvm run (artifact swhost with a macOS swift-frontend). Empty = sdk.zip ships interfaces only
         default: ''
@@ -43,6 +46,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: build
         shell: bash
+        env:
+          MODULE_LIST: ${{ inputs.module_list }}
         run: bash tools/build_app.sh 2>&1 | tee build-app.log
       - uses: actions/upload-artifact@v4
         if: always()
