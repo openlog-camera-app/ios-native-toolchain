@@ -26,9 +26,15 @@ N=$(wc -l < "$LIST" | tr -d ' ')
 echo "interfaces: $N"
 
 emit() { # $1 = interface path
-  local IF=$1 OUT="${1%.swiftinterface}.swiftmodule" FLAGS
+  local IF=$1 OUT="${1%.swiftinterface}.swiftmodule" FLAGS MODNAME TGT
+  # the interface does not carry its target or module name on the command line, so derive both:
+  # without -target the frontend falls back to the host triple and cannot load the stdlib,
+  # without -module-name it takes the file name ("arm64-apple-ios"), which is not an identifier.
+  MODNAME=$(basename "$(dirname "$IF")" .swiftmodule)
+  TGT=$(grep -m1 '^// swift-module-flags:' "$IF" | sed -n 's/.*-target \([^ ]*\) .*/\1/p')
+  [ -n "$TGT" ] || TGT=arm64-apple-ios16.0
   # preferred form: the frontend reads the interface's own recorded swift-module-flags
-  if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" \
+  if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
        -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1; then
     return 0
   fi
