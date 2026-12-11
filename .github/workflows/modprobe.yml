@@ -3,6 +3,7 @@ name: modprobe
 # 1 does SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION at emission actually stamp our tag into the module,
 # 2 what module format version does that module record, against our own 0/903 from the same tag,
 # 3 what size is it and what flags was it built with.
+# Emit form is the one proven to work in xcheck: -emit-module with the interface's own recorded flags.
 on:
   workflow_dispatch:
 jobs:
@@ -14,49 +15,62 @@ jobs:
       - run: |
           set -x
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          FRONT=$(xcrun --find swift-frontend)
-          TC=$(dirname "$(dirname "$FRONT")")
-          "$FRONT" -version
-          W=$PWD/mp; rm -rf $W; mkdir -p $W/sdk/usr/lib/swift/Swift.swiftmodule
-          IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
-          PIF=$W/sdk/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
-          cp "$IF" "$PIF"
-          python3 tools/strip_macros.py $W/sdk | tail -4
-          python3 - "$PIF" <<'PY'
-          import sys
-          p=sys.argv[1]; lines=open(p).read().split('\n')
-          for i,l in enumerate(lines):
-              if l.startswith('// swift-module-flags:'):
-                  f=[x for x in l[len('// swift-module-flags:'):].split(' ') if x not in ('-O','-Ounchecked','-Osize')]
-                  lines[i]='// swift-module-flags: '+' '.join(f)
-                  break
-          open(p,'w').write('\n'.join(lines))
-          PY
-          echo "=== flags the module will be built with"; grep -m1 '^// swift-module-flags:' "$PIF"
-          echo "=== flags contain -O? "; grep -c -- ' -O ' "$PIF" || true
-          echo "=== our expected format version, from the same tag"
+          XF=$(xcrun -f swift-frontend)
+          RES=$(dirname "$XF")/../lib/swift
+          "$XF" -version 2>&1 | head -2
+          W=$PWD/mp; rm -rf $W; mkdir -p $W/patched/usr/lib/swift/Swift.swiftmodule
+          RAW=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          cp "$RAW" $W/patched/usr/lib/swift/Swift.swiftmodule/
+          python3 tools/strip_macros.py $W/patched 2>&1 | tail -3
+          PIF=$W/patched/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
+          PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
+          AFLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//; s/ -O / /; s/ -O$//')
+          echo "AFLAGS=$AFLAGS"
+          echo "our expected format version, from the same tag:"
           curl -sfL https://raw.githubusercontent.com/swiftlang/swift/swift-6.1.2-RELEASE/lib/Serialization/ModuleFormat.h | grep -n "SWIFTMODULE_VERSION_MAJOR\|SWIFTMODULE_VERSION_MINOR" | head -4
 
-          echo "=== A: emit WITH the stamp"
-          SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION=swift-6.1.2-RELEASE "$FRONT" -compile-module-from-interface "$PIF" \
-            -o $W/A.swiftmodule -module-name Swift -target arm64-apple-ios18.5 -sdk "$SDK" \
-            -resource-dir "$TC/lib/swift" -module-cache-path $W/mc 2>&1 | tail -5
-          echo "A_RC=${PIPESTATUS[0]}"
-          echo "=== B: emit WITHOUT the stamp (control)"
-          "$FRONT" -compile-module-from-interface "$PIF" \
-            -o $W/B.swiftmodule -module-name Swift -target arm64-apple-ios18.5 -sdk "$SDK" \
-            -resource-dir "$TC/lib/swift" -module-cache-path $W/mc 2>&1 | tail -5
-          echo "B_RC=${PIPESTATUS[0]}"
+          emit() { # $1 label, $2 stamp(1/0)
+            local D=$W/$1; mkdir -p $D/Swift.swiftmodule
+            local OUT=$D/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+            local T0=$(date +%s)
+            if [ "$2" = 1 ]; then
+              SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION=swift-6.1.2-RELEASE \
+                "$XF" -emit-module -parse-as-library -emit-module-path "$OUT" -module-cache-path /tmp/mc$1 \
+                -sdk "$SDK" -resource-dir "$RES" $AFLAGS "$PIF" >/tmp/emit$1.log 2>&1
+            else
+              "$XF" -emit-module -parse-as-library -emit-module-path "$OUT" -module-cache-path /tmp/mc$1 \
+                -sdk "$SDK" -resource-dir "$RES" $AFLAGS "$PIF" >/tmp/emit$1.log 2>&1
+            fi
+            local rc=$?
+            echo "${1}_RC=$rc ${1}_SECS=$(( $(date +%s) - T0 )) bytes=$(stat -f%z "$OUT" 2>/dev/null || echo none)"
+            if [ $rc -ne 0 ]; then echo "--- $1 last 15 log lines"; tail -15 /tmp/emit$1.log; fi
+          }
+          echo "=== A: patched interface, no -O, WITH the revision stamp"
+          emit A 1
+          echo "=== B: identical emit WITHOUT the stamp (control)"
+          emit B 0
 
-          echo "=== check 1: is our tag inside each module"
+          echo "=== check 1: which revision string each module carries"
           for M in A B; do
-            echo "-- $M: $(ls -la $W/$M.swiftmodule 2>/dev/null | awk '{print $5" bytes"}')"
-            echo "   grep swift-6.1.2-RELEASE: $(grep -c 'swift-6.1.2-RELEASE' $W/$M.swiftmodule 2>/dev/null || echo 0)"
-            echo "   grep swiftlang-6.1.2: $(grep -c 'swiftlang-6.1.2' $W/$M.swiftmodule 2>/dev/null || echo 0)"
-            strings -a $W/$M.swiftmodule 2>/dev/null | grep -m3 -i "swift-6.1.2-RELEASE\|swiftlang-6.1.2" || true
+            F=$W/$M/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+            echo "-- $M size=$(stat -f%z "$F" 2>/dev/null || echo none)"
+            echo "   count 'swift-6.1.2-RELEASE': $(grep -a -c 'swift-6.1.2-RELEASE' "$F" 2>/dev/null || echo 0)"
+            echo "   count 'swiftlang-6.1.2': $(grep -a -c 'swiftlang-6.1.2' "$F" 2>/dev/null || echo 0)"
+            strings -a "$F" 2>/dev/null | grep -m3 -i 'swift-6.1.2-RELEASE\|swiftlang-6.1.2' || true
           done
 
-          echo "=== check 2: module format version recorded in A"
-          xcrun llvm-bcanalyzer -dump $W/A.swiftmodule 2>&1 | head -25 || echo "bcanalyzer cannot read it"
-          echo "=== first bytes of A"
-          xxd -l 192 $W/A.swiftmodule 2>/dev/null || od -A d -t x1 -N 192 $W/A.swiftmodule
+          echo "=== check 2: module format version Apple's frontend records"
+          xcrun llvm-bcanalyzer -dump $W/A/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>&1 | head -20 || echo "bcanalyzer cannot read it"
+          echo "=== first 96 bytes of A (hex)"
+          xxd -l 96 $W/A/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null || od -A d -t x1 -N 96 $W/A/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modprobe
+          path: |
+            mp/A/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+            mp/B/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+            mp/patched/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          retention-days: 2
+          if-no-files-found: warn
