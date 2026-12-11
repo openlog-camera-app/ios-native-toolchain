@@ -31,6 +31,9 @@ struct ProjectPlan {
     var xcassets: [URL] = []
     var infoPlist: URL?
     var frameworks: [String] = []
+    /// Frameworks the project marked -weak_framework. Linking them strong turns an optional dependency
+    /// into a hard one, which fails at launch on a device that does not have it.
+    var weakFrameworks: [String] = []
     var headerDirs: [URL] = []
     var defines: [String] = []
     var prefixHeader: URL?
@@ -201,6 +204,7 @@ enum ProjectScanner {
 
         var hdr = Set<String>()
         var fws = Set<String>(["Foundation", "UIKit", "CoreGraphics"])
+        var weakFws = Set<String>()
         var ldflags: [String] = []
         var loaded: [String: PBX] = [main.xp.standardized.path: main]
         var seenUnits = Set<String>()
@@ -238,7 +242,8 @@ enum ProjectScanner {
                 var i = 0
                 while i < a.count {
                     let t = a[i]
-                    if (t == "-framework" || t == "-weak_framework") && i + 1 < a.count { fws.insert(a[i + 1]); i += 2; continue }
+                    if t == "-weak_framework", i + 1 < a.count { weakFws.insert(a[i + 1]); i += 2; continue }
+                    if t == "-framework", i + 1 < a.count { fws.insert(a[i + 1]); i += 2; continue }
                     if t.hasPrefix("-l") && t.count > 2 && !t.contains("$") { ldflags.append(t) }
                     else if t == "-ObjC" || t == "-all_load" { ldflags.append(t) }
                     i += 1
@@ -332,6 +337,7 @@ enum ProjectScanner {
         for u in walk(root) where ["h", "hpp"].contains(u.pathExtension.lowercased()) { hdr.insert(u.deletingLastPathComponent().path) }
         for c in loaded.values { hdr.insert(c.projDir.path) }
         p.headerDirs = hdr.sorted().map { URL(fileURLWithPath: $0) }
+        p.weakFrameworks = weakFws.subtracting(fws).sorted()
         p.frameworks = fws.sorted()
         p.libs = libs
         p.ldFlags = Array(NSOrderedSet(array: ldflags)) as? [String] ?? ldflags

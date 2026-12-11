@@ -7,21 +7,57 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
 extern "C" int odswift_main(int argc, const char **argv) {
   llvm::SmallVector<const char *, 64> args(argv + 1, argv + argc);
   return swift::performFrontend(args, argv[0], (void *)&odswift_main, nullptr);
 }
+// The frontend recurses deeply on real code and the caller is a GCD worker with a small stack, so it runs
+// on a thread with a stack of its own. One build at a time: the frontend is not reentrant, and the log
+// capture below redirects process-global fds.
+static std::mutex g_odswift_mutex;
+namespace {
+struct RunArgs {
+  int argc;
+  const char **argv;
+  int rc;
+};
+void *run_body(void *p) {
+  RunArgs *a = static_cast<RunArgs *>(p);
+  a->rc = odswift_main(a->argc, a->argv);
+  return nullptr;
+}
+} // namespace
+
 // Same shape as odcc_cc: runs the frontend in-process, captures stderr/stdout into *log (malloc'd).
 extern "C" int odswift_run(int argc, const char **argv, char **log) {
+  std::lock_guard<std::mutex> guard(g_odswift_mutex);
   std::string tdir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
   std::string tp = tdir + "/odswiftXXXXXX";
   std::vector<char> tmpl(tp.begin(), tp.end()); tmpl.push_back(0);
   int fd = mkstemp(tmpl.data());
+  if (fd < 0) {
+    if (log) *log = strdup("odswift: could not create a log file in TMPDIR");
+    return 1;
+  }
   int se = dup(2), so = dup(1);
-  if (fd >= 0) { fflush(stderr); fflush(stdout); dup2(fd, 2); dup2(fd, 1); }
-  int rc = odswift_main(argc, argv);
+  fflush(stderr); fflush(stdout); dup2(fd, 2); dup2(fd, 1);
+  RunArgs ra{argc, argv, 1};
+  pthread_attr_t attr;
+  pthread_t th;
+  int rc;
+  if (pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 256u * 1024u * 1024u) == 0 &&
+      pthread_create(&th, &attr, run_body, &ra) == 0) {
+    pthread_join(th, nullptr);
+    rc = ra.rc;
+    pthread_attr_destroy(&attr);
+  } else {
+    // No thread means no stack of our own; run inline rather than fail the build.
+    rc = odswift_main(argc, argv);
+  }
   if (fd >= 0) { fflush(stderr); fflush(stdout); dup2(se, 2); dup2(so, 1); }
   close(se); close(so);
   std::string out;

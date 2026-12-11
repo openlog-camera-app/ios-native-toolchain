@@ -218,9 +218,13 @@ enum ProjectBuilder {
                      "-adhoc_codesign", "-headerpad_max_install_names",
                      "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + (plan.swiftSources.isEmpty ? [] : ["-L", t.sdk + "/usr/lib/swift", "-rpath", "/usr/lib/swift"]) + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
         for fw in plan.frameworks { largs += ["-framework", fw] }
+        for fw in plan.weakFrameworks { largs += ["-weak_framework", fw] }
         let (lrc, lout) = t.ld(largs)
         if !lout.isEmpty { log(lout) }
         if lrc != 0 { throw ZipError("link failed (rc=\(lrc))") }
+        // A link that reports success and writes nothing (or an empty file) used to be packaged as an app.
+        let exeSize = ((try? fm.attributesOfItem(atPath: exe))?[.size] as? NSNumber)?.intValue ?? 0
+        if exeSize <= 0 { throw ZipError("link reported success but produced no executable at \(exeName)") }
 
         // Info.plist: start from the project's, force the keys the loader needs
         var info: [String: Any] = [:]
