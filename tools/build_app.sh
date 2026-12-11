@@ -31,9 +31,11 @@ EOP
   for C in $ROOT/out-host/swift-frontend $ROOT/out-host/bin/swift-frontend; do
     if [ -x "$C" ]; then HF=$C; break; fi
   done
-  if [ -z "$HF" ] && [ "${NO_MODULES:-0}" != "1" ]; then HF=xcode; fi
+  PM=""
+  if [ -d "$ROOT/out-mods" ]; then PM=$ROOT/out-mods; HF=""; fi
+  if [ -z "$PM" ] && [ -z "$HF" ] && [ "${NO_MODULES:-0}" != "1" ]; then HF=xcode; fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
-  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip $HF
+  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip $HF $PM
   cat >> project.yml <<'EOP'
     dependencies:
       - framework: Frameworks/odcc.framework

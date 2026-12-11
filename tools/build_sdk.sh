@@ -3,7 +3,7 @@
 # Builds sdk.zip = iPhoneOS.sdk subset (usr/include, all .tbd stubs, curated framework Headers) + clang/include.
 # PERSONAL-USE ONLY: contains Apple SDK files; never commit or redistribute.
 set -euo pipefail
-RES=$1; OUTZIP=$2; HOSTFRONT=${3:-}
+RES=$1; OUTZIP=$2; HOSTFRONT=${3:-}; PREMODS=${4:-}
 SDK=$(realpath $(xcrun --sdk iphoneos --show-sdk-path))
 T=$(mktemp -d); D=$T/iPhoneOS.sdk; mkdir -p $D $T/clang
 cp -R $RES $T/clang/include
@@ -39,6 +39,17 @@ if [ -n "$HOSTFRONT" ] && [ -x "$HOSTFRONT" ]; then
   bash $(dirname $0)/build_modules.sh "$HOSTFRONT" "$D" "$T/swiftres" || echo "MODULE EMISSION FAILED: sdk.zip ships interfaces only"
 else
   echo "== no host frontend given: sdk.zip ships interfaces only"
+fi
+if [ -n "$PREMODS" ] && [ -d "$PREMODS" ]; then
+  echo "== installing prebuilt modules from $PREMODS"
+  N=0
+  while IFS= read -r M; do
+    if [ -z "$M" ]; then continue; fi
+    REL=${M#$PREMODS/}
+    mkdir -p "$D/$(dirname "$REL")"
+    if cp "$M" "$D/$REL"; then N=$((N+1)); fi
+  done <<< "$(find "$PREMODS" -name '*-apple-ios.swiftmodule')"
+  echo "prebuilt modules installed: $N"
 fi
 du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8

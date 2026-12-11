@@ -8,6 +8,9 @@ on:
       swift_run_id:
         description: run id of a successful swiftlink workflow (artifact lt with odswift.framework.zip). Empty = no Swift compiler
         default: ''
+      mods_run_id:
+        description: run id of a modbuild workflow (artifact swmods). Empty = emit modules in this build (slow) or skip
+        default: ''
       module_list:
         description: optional path to a module-name list (e.g. tools/module-list.txt) to ship a core set instead of every SDK module
         default: ''
@@ -43,6 +46,14 @@ jobs:
           name: swhost
           path: out-host
           run-id: ${{ inputs.hostfront_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download prebuilt modules
+        if: ${{ inputs.mods_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: swmods
+          path: out-mods
+          run-id: ${{ inputs.mods_run_id }}
           github-token: ${{ github.token }}
       - name: build
         shell: bash

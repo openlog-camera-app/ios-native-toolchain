@@ -1,0 +1,28 @@
+name: modbuild
+# Emits the SDK binary Swift modules on their own, once, and uploads them as an artifact.
+# The app build then drops that artifact into sdk.zip in seconds instead of spending an hour emitting.
+on:
+  workflow_dispatch:
+    inputs:
+      module_list:
+        description: path to a module-name list (empty = every interface in the SDK)
+        default: tools/module-list.txt
+jobs:
+  m:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: emit modules
+        shell: bash
+        env:
+          MODULE_LIST: ${{ inputs.module_list }}
+        run: bash tools/modbuild.sh 2>&1 | tee modbuild.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swmods
+          path: |
+            swmods
+            modbuild.log
+          retention-days: 3
