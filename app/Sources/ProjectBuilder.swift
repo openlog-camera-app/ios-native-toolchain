@@ -101,31 +101,51 @@ enum ProjectBuilder {
             let cacheBase = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("odmodcache", isDirectory: true)
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             log("module cache: \(cacheBase.path)")
-            // Probe the shipped binary module once per unpacked SDK. If the loader refuses it (format
-            // version, compiler revision, target), every compile would fail, so drop the binaries and
-            // fall back to building from the interface. The failure line is deliberately loud: the
-            // interface path is the one that can trap, so his log must show which path ran.
-            if !FileManager.default.fileExists(atPath: SwiftStdlibModule.selfCheckDone.path),
-               !SwiftStdlibModule.binaryModules().isEmpty {
-                let pf = work.appendingPathComponent("swiftmodprobe.swift")
-                try? "import Swift\npublic func _odModuleProbe() {}\n".write(to: pf, atomically: true, encoding: .utf8)
-                let po = work.appendingPathComponent("swiftmodprobe.o").path
-                let pargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk,
-                             "-resource-dir", t.swiftResourceDir, "-module-name", "OdModuleProbe", "-Onone",
-                             "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
-                             pf.path, "-o", po]
-                let (prc, pout) = sw(pargs)
-                if prc == 0 {
-                    log("binary module self-check: loader accepted the shipped modules")
-                    try? Data().write(to: SwiftStdlibModule.selfCheckOK)
-                } else {
-                    let why = pout.split(separator: "\n").first.map(String.init) ?? "rc=\(prc)"
-                    log("binary module rejected by loader: \(why); falling back to interface build, which may trap")
-                    let n = SwiftStdlibModule.disableBinaryModules()
-                    log("removed \(n) binary module(s) from the unpacked SDK; compiling from the interface")
-                    try? Data(why.utf8).write(to: SwiftStdlibModule.selfCheckFailed)
+            // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
+            // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
+            // never the whole set, and a probe that fails without a loader diagnostic is treated as
+            // inconclusive, so the module is kept and the check retries on the next build instead of
+            // permanently discarding a module that may be fine. A rejected Foundation or UIKit must not
+            // pass silently either, which is why this loops over every module and not just Swift.
+            if !FileManager.default.fileExists(atPath: SwiftStdlibModule.selfCheckDone.path) {
+                let modules = SwiftStdlibModule.binaryModules()
+                if !modules.isEmpty, SwiftStdlibModule.bumpSelfCheckAttempts() <= 3 {
+                    var inconclusive = 0
+                    for path in modules {
+                        let name = SwiftStdlibModule.moduleName(of: path)
+                        let pf = work.appendingPathComponent("swiftmodprobe-\(name).swift")
+                        try? "import \(name)\npublic func _odModuleProbe() {}\n".write(to: pf, atomically: true, encoding: .utf8)
+                        let po = work.appendingPathComponent("swiftmodprobe-\(name).o").path
+                        let pargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk,
+                                     "-resource-dir", t.swiftResourceDir, "-module-name", "OdModuleProbe\(name)", "-Onone",
+                                     "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
+                                     pf.path, "-o", po]
+                        let (prc, pout) = sw(pargs)
+                        if prc == 0 {
+                            SwiftStdlibModule.recordVerdict("\(name): ok")
+                            continue
+                        }
+                        let first = pout.split(separator: "\n").first.map(String.init) ?? "rc=\(prc)"
+                        let loaderRefusal = pout.contains("cannot load module") || pout.contains("created by a different version")
+                            || pout.contains("malformed compiled module") || pout.contains("is not supported by the compiler")
+                        if loaderRefusal {
+                            SwiftStdlibModule.recordVerdict("\(name): REJECTED \(first)")
+                            _ = SwiftStdlibModule.disableBinaryModule(at: path)
+                            log("module self-check: \(name) rejected by the loader (\(first)); removed that module only, it will build from its interface")
+                        } else {
+                            SwiftStdlibModule.recordVerdict("\(name): inconclusive \(first)")
+                            log("module self-check: \(name) probe failed without a loader diagnostic (\(first)); keeping it, will retry")
+                            inconclusive += 1
+                        }
+                    }
+                    if inconclusive == 0 {
+                        try? Data().write(to: SwiftStdlibModule.selfCheckOK)
+                        try? Data().write(to: SwiftStdlibModule.selfCheckDone)
+                        log("module self-check: every shipped module was accepted")
+                    } else {
+                        log("module self-check: \(inconclusive) module(s) inconclusive, will retry on the next build")
+                    }
                 }
-                try? Data().write(to: SwiftStdlibModule.selfCheckDone)
             }
             let useOpt = SwiftStdlibModule.optimizationUsable
             let optFlag = useOpt ? "-O" : "-Onone"

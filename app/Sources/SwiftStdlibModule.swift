@@ -49,7 +49,23 @@ enum SwiftStdlibModule {
         return out
     }
 
-    /// Drops the binary modules, keeping the interfaces, so the compiler builds them again the old way.
+    /// Module name for a shipped binary module path: ".../UIKit.swiftmodule/arm64-apple-ios.swiftmodule" -> UIKit.
+    static func moduleName(of path: String) -> String {
+        let dir = (path as NSString).deletingLastPathComponent
+        let base = (dir as NSString).lastPathComponent
+        return base.hasSuffix(".swiftmodule") ? String(base.dropLast(".swiftmodule".count)) : base
+    }
+
+    /// Drops one binary module, keeping its interface, so that module alone is built from source again.
+    @discardableResult
+    static func disableBinaryModule(at path: String) -> Bool {
+        let fm = FileManager.default
+        let ok = (try? fm.removeItem(atPath: path)) != nil
+        try? fm.removeItem(at: selfCheckOK)
+        return ok
+    }
+
+    /// Drops every binary module. Only used when the caller has decided the whole set is unusable.
     @discardableResult
     static func disableBinaryModules() -> Int {
         let fm = FileManager.default
@@ -57,6 +73,26 @@ enum SwiftStdlibModule {
         for p in binaryModules() where (try? fm.removeItem(atPath: p)) != nil { n += 1 }
         try? fm.removeItem(at: selfCheckOK)
         return n
+    }
+
+    /// How many self-check rounds this unpacked SDK has already had. Bounded so a probe that keeps
+    /// failing for an unclear reason cannot loop forever, and so a single inconclusive probe never
+    /// writes the permanent "done" marker on its own.
+    static var selfCheckAttempts: URL { SDKManager.root.appendingPathComponent("swiftmod.attempts") }
+
+    static func bumpSelfCheckAttempts() -> Int {
+        let fm = FileManager.default
+        let cur = (try? String(contentsOf: selfCheckAttempts, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        let next = cur + 1
+        try? Data(String(next).utf8).write(to: selfCheckAttempts)
+        return next
+    }
+
+    /// Per-module verdict log, so the user's log shows which modules were checked and which were dropped.
+    static func recordVerdict(_ line: String) {
+        let f = SDKManager.root.appendingPathComponent("swiftmod.verdicts")
+        let prev = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
+        try? Data((prev + line + "\n").utf8).write(to: f)
     }
     /// True only when the module is installed and an -O probe compile passed on this device.
     static var optimizationUsable: Bool {
