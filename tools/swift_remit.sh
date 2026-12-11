@@ -46,6 +46,9 @@ emit() { # $1 dir, $2 label, $3 flags
   echo "${2}_RC=$rc ${2}_SECS=$(( $(date +%s) - T0 )) ${2}_BYTES=$sz"
   if [ $rc -ne 0 ]; then echo "--- ${2} last 12 lines"; tail -12 "/tmp/emit$2.log"; fi
 }
+echo "=== CONTROL: identical compile, patched interface in place, no binary module"
+probe "" CONTROL
+
 echo "=== our frontend, emit A (no -O, no -sil-debug-serialization, target as recorded)"
 emit $ROOT/xcA A "$AFLAGS"
 echo "=== our frontend, emit D (same flags, -target arm64-apple-ios15.0)"
@@ -78,5 +81,3 @@ for V in A D; do
     echo "${V}PROBE_RC=gated: no usable module from emit $V (size $SZ)"
   fi
 done
-echo "=== CONTROL: identical compile, patched interface in place, no binary module"
-probe "" CONTROL
