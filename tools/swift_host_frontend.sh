@@ -75,7 +75,9 @@ $HF -emit-module -parse-as-library -emit-module-path $OUT/Swift.swiftmodule/arm6
   -module-cache-path /tmp/mc -sdk "$SDK" -resource-dir "$RES" $FLAGS "$PIF" 2>&1 | tail -10
 echo "MOD_RC=${PIPESTATUS[0]} MOD_SECS=$(( $(date +%s) - T2 ))"
 ls -la $OUT/Swift.swiftmodule/ 2>/dev/null; du -h $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null
-[ -s $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule ] || { echo "no module emitted, stopping before the probes"; exit 1; }
+MODSZ=$(stat -f%z $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null || echo 0)
+echo "MODULE_BYTES=$MODSZ"
+[ "$MODSZ" -ge 5000000 ] || { echo "module missing or too small ($MODSZ bytes, need >= 5 MB): not running the probes, a compile without a real module would prove nothing"; exit 1; }
 
 echo "=== control search path: the same patched interface, no binary module"
 ID=$ROOT/iface/Swift.swiftmodule; mkdir -p $ID; cp "$PIF" $ID/

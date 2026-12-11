@@ -57,12 +57,15 @@ emit $ROOT/xcC C "$OFLAGS"
 
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
           -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
-if [ -s $ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule ]; then
+MOD=$ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule
+MODSZ=$(stat -f%z "$MOD" 2>/dev/null || echo 0)
+if [ "$MODSZ" -lt 5000000 ]; then
+  echo "APROBE_RC=gated: no usable module (size $MODSZ, need >= 5 MB) - the probe would prove nothing"
+  echo "ACONTROL_RC=gated"
+else
   echo "=== APROBE: client at -O with A's binary module"
   $XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp1 -module-name XOptProbe -I $ROOT/xcA -o /tmp/xprobe.o 2>&1 | tail -12
   echo "APROBE_RC=${PIPESTATUS[0]}"
-else
-  echo "APROBE_RC=skipped (no module from emit A)"
 fi
 echo "=== ACONTROL: identical compile, patched interface instead of a binary module"
 $XF "${XCOMPILE[@]}" -module-cache-path /tmp/mcp2 -module-name XOptProbe2 -I $ROOT/xciface -o /tmp/xprobe2.o >/tmp/ctrl.log 2>&1
