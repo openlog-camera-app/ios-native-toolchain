@@ -12,8 +12,8 @@ jobs:
           set -x
           xcodebuild -version
           SDK=$(xcrun --sdk iphoneos --show-sdk-path); echo "SDK=$SDK"
-          xcrun --find swift-frontend
-          swift-frontend -version
+          FRONT=$(xcrun --find swift-frontend); echo "FRONT=$FRONT"
+          "$FRONT" -version || true
           echo "== SDK Swift.swiftmodule dir =="
           ls -la "$SDK/usr/lib/swift/Swift.swiftmodule/" || true
           echo "== SDK: count of binary modules vs interfaces =="
