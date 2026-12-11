@@ -32,6 +32,19 @@ CACHE=$(mktemp -d)
 LOG=$(mktemp)
 
 IFACES=$(find "$SDK/usr/lib/swift" "$SDK/System/Library/Frameworks" -name '*-apple-ios.swiftinterface' 2>/dev/null | sort)
+# Optional restriction: emitting every interface in the SDK takes close to an hour on a runner, so the app
+# build can ship a core set instead. MODULE_LIST is a file of module names, one per line.
+if [ -n "${MODULE_LIST:-}" ] && [ -f "${MODULE_LIST:-}" ]; then
+  FILTERED=""
+  while IFS= read -r IF; do
+    if [ -z "$IF" ]; then continue; fi
+    M=$(basename "$(dirname "$IF")" .swiftmodule)
+    if grep -qxF "$M" "$MODULE_LIST"; then FILTERED="$FILTERED$IF"$'\n'; fi
+  done <<< "$IFACES"
+  IFACES="$FILTERED"
+  echo "restricted to the module list in $MODULE_LIST"
+fi
+
 N=$(printf '%s\n' "$IFACES" | grep -c . || true)
 echo "interfaces: $N"
 
