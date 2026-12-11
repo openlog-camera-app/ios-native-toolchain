@@ -122,6 +122,7 @@ def fix_macro_uses(lines):
 # locks") and refuses to build the module. Dropping -O from the recorded flags builds those
 # modules unoptimized instead, which is the level our CI compile already proves works.
 FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
+QUERY_FIXED = 0
 
 def drop_recorded_O(text):
     """Recorded flags are what the implicit module build uses, so the client's own flags never reach it.
@@ -142,12 +143,32 @@ def drop_recorded_O(text):
         return line
     return FLAGS_LINE.sub(fix, text), n
 
+# The one diagnostic the phone still hits with no binary module: Swift.swiftinterface builds
+# `Int32(truncatingIfNeeded: Int(queryVersion.0))` in its version accessor, and the generic Int32
+# initializer is a metadata-allocating call, which the SIL performance pass reports as an error
+# ("Using type 'Int32' can cause metadata allocation or locks"). Constructing the Int32 with the
+# truncating bitcast builtin does the same arithmetic without the generic initializer. The builtin name
+# is <operand>_<result>: truncOrBitCast_Int64_Int32 takes the Int (64-bit on arm64) and yields Int32.
+QUERY_VERSION_SRC = 'Int32(truncatingIfNeeded:Int(queryVersion.0))'
+QUERY_VERSION_DST = 'Builtin.truncOrBitCast_Int64_Int32(queryVersion.0)'
+
+
+def patch_query_version(text):
+    """Rewrites that one expression if it is present, verbatim. Returns (text, count)."""
+    n = text.count(QUERY_VERSION_SRC)
+    if n == 0:
+        return text, 0
+    return text.replace(QUERY_VERSION_SRC, QUERY_VERSION_DST), n
+
+
 def strip_file(path):
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     text, flagfix = drop_recorded_O(text)
-    if flagfix:
-        global FLAGS_FIXED
+    text, qvfix = patch_query_version(text)
+    if flagfix or qvfix:
+        global FLAGS_FIXED, QUERY_FIXED
         FLAGS_FIXED += flagfix
+        QUERY_FIXED += qvfix
         open(path, 'w', encoding='utf-8', errors='surrogateescape').write(text)
     lines = text.split('\n')
     # mark [start, end) ranges to delete, widest scaffolding included
@@ -241,6 +262,7 @@ def main(root):
             problems.extend(check(p))
     print('TOTAL removed %d macro decl(s) in %d file(s)' % (total, files))
     print('sdk patch: dropped -O from the recorded module flags in %d interface(s)' % FLAGS_FIXED)
+    print('sdk patch: rewrote the Int32(queryVersion) site in %d interface(s)' % QUERY_FIXED)
     for pr in problems[:20]:
         print('WARN ' + pr)
     if total == 0:

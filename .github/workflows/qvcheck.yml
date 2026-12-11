@@ -1,0 +1,44 @@
+name: qvcheck
+# Which rewrite of Swift.swiftinterface's Int32(truncatingIfNeeded:Int(queryVersion.0)) actually
+# typechecks? Builds the Swift module from the patched interface three ways and prints each rc.
+on:
+  workflow_dispatch:
+jobs:
+  q:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -x
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          XF=$(xcrun -f swift-frontend); RES=$(dirname "$XF")/../lib/swift
+          "$XF" -version 2>&1 | head -1
+          RAW=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+          W=$PWD/qv; rm -rf $W; mkdir -p $W
+          echo "=== the shipped line, verbatim"
+          grep -n "queryVersion" "$RAW" | head -6
+          SRC='Int32(truncatingIfNeeded:Int(queryVersion.0))'
+          declare -a FORMS
+          FORMS[0]='Builtin.truncOrBitCast_Int64_Int32(queryVersion.0)'
+          FORMS[1]='Builtin.truncOrBitCast_Word_Int32(queryVersion.0)'
+          FORMS[2]='Builtin.truncOrBitCast_Int64_Int32(queryVersion.0._value)'
+          for i in 0 1 2; do
+            D=$W/f$i; mkdir -p $D/usr/lib/swift/Swift.swiftmodule
+            cp "$RAW" $D/usr/lib/swift/Swift.swiftmodule/
+            python3 tools/strip_macros.py $D >/dev/null 2>&1
+            P=$D/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+            python3 - "$P" "${FORMS[$i]}" "$SRC" <<'PY'
+          import sys
+          p, dst, src = sys.argv[1], sys.argv[2], sys.argv[3]
+          t = open(p).read()
+          n = t.count(src)
+          open(p, 'w').write(t.replace(src, dst))
+          print("form %s replaced %d" % (dst, n))
+          PY
+            AFLAGS=$(grep -m1 '^// swift-module-flags:' "$P" | sed 's#^// swift-module-flags: ##')
+            "$XF" -emit-module -parse-as-library -emit-module-path $W/f$i.swiftmodule -module-cache-path $W/mc$i \
+              -sdk "$SDK" -resource-dir "$RES" $AFLAGS "$P" > $W/f$i.log 2>&1
+            echo "FORM${i}_RC=$? $(head -c 400 $W/f$i.log | tr '\n' ' ')"
+          done
+          echo "=== done"
