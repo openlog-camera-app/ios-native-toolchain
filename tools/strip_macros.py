@@ -100,6 +100,11 @@ def attr_start(lines, i):
             j -= 1
             continue
         break
+    # If the walk stopped while it still owed an #endif, the scaffolding it collected includes that
+    # #endif but not its #if (a decl printed straight after "#endif" with no blank line). Deleting it
+    # left the file with an unclosed #if, so abandon the scaffolding and remove only the declaration.
+    if depth > 0:
+        return i
     return j + 1
 
 iso_use = re.compile(r'=\s*#isolation\b')
@@ -134,11 +139,25 @@ def drop_recorded_O(text):
     ("Found unhandled forwarding inst: mark_unresolved_non_copyable_value"). The shipped interface must
     carry neither flag, so it matches the prebuilt binary module we ship next to it."""
     n = 0
+    # Dropping a bare -O token that was written as "-Xfrontend -O" left a dangling -Xfrontend that then
+    # ate the next flag (-module-name Swift became a positional). Remove the pair together, and cover the
+    # whole optimization family the way the on-device patcher already did.
+    drop = {'-O', '-Ounchecked', '-Osize', '-sil-debug-serialization'}
     def fix(m):
         nonlocal n
         line = m.group(1)
         toks = line.split(' ')
-        out = [t for t in toks if t != '-O' and t != '-sil-debug-serialization']
+        out = []
+        i = 0
+        while i < len(toks):
+            if toks[i] == '-Xfrontend' and i + 1 < len(toks) and toks[i + 1] in drop:
+                i += 2
+                continue
+            if toks[i] in drop:
+                i += 1
+                continue
+            out.append(toks[i])
+            i += 1
         new_line = ' '.join(out)
         if new_line != line:
             n += 1
