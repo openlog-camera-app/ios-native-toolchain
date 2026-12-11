@@ -148,9 +148,11 @@ def drop_recorded_O(text):
 # initializer is a metadata-allocating call, which the SIL performance pass reports as an error
 # ("Using type 'Int32' can cause metadata allocation or locks"). Constructing the Int32 with the
 # truncating bitcast builtin does the same arithmetic without the generic initializer. The builtin name
-# is <operand>_<result>: truncOrBitCast_Int64_Int32 takes the Int (64-bit on arm64) and yields Int32.
+# is <operand>_<result>: truncOrBitCast_Int64_Int32 takes a Builtin.Int64 and yields Builtin.Int32.
+# Int._value is a Builtin.Int64 and Int32(Builtin.Int32) exists, which is exactly the shape the interface
+# itself uses in UInt32.init(_truncatingBits:) - self.init(Builtin.truncOrBitCast_Int64_Int32(bits._value)).
 QUERY_VERSION_SRC = 'Int32(truncatingIfNeeded:Int(queryVersion.0))'
-QUERY_VERSION_DST = 'Builtin.truncOrBitCast_Int64_Int32(queryVersion.0)'
+QUERY_VERSION_DST = 'Int32(Builtin.truncOrBitCast_Int64_Int32(queryVersion.0._value))'
 
 
 def patch_query_version(text):
