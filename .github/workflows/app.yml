@@ -11,6 +11,9 @@ on:
       mods_run_id:
         description: run id of a modbuild workflow (artifact swmods). Empty = emit modules in this build (slow) or skip
         default: ''
+      no_modules:
+        description: "1 = ship no binary Swift modules at all (interfaces only)"
+        default: ''
       module_list:
         description: optional path to a module-name list (e.g. tools/module-list.txt) to ship a core set instead of every SDK module
         default: ''
@@ -59,6 +62,7 @@ jobs:
         shell: bash
         env:
           MODULE_LIST: ${{ inputs.module_list }}
+          NO_MODULES: ${{ inputs.no_modules }}
         run: bash tools/build_app.sh 2>&1 | tee build-app.log
       - uses: actions/upload-artifact@v4
         if: always()
