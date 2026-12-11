@@ -2,7 +2,12 @@
 # Link test only: stage B (ccache warm) + prebuilt swfront-ios libs (downloaded) + wrapper.
 set -uo pipefail
 ROOT=$PWD; W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; FRONT=$ROOT/swfront-ios
-bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -2 $ROOT/stageB.log
+if [ "${SKIP_STAGE_B:-0}" = 1 ]; then
+  echo "stageB skipped (SKIP_STAGE_B=1): using the downloaded llvm-ios libs in $OUT"
+  ls $OUT/lib | wc -l
+else
+  bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -2 $ROOT/stageB.log
+fi
 for d in llvm clang; do mkdir -p $OUT/include/$d/Config; for h in $W/b-ios/include/$d/Config/*.h; do [ -e $OUT/include/$d/Config/$(basename $h) ] || cp $h $OUT/include/$d/Config/; done; done
 ls $FRONT/lib | wc -l
 SDKP=$(xcrun --sdk iphoneos --show-sdk-path)

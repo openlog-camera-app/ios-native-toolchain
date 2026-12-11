@@ -6,6 +6,9 @@ on:
       libs_run:
         description: swiftfront run id holding swfront-ios
         default: "48449354418"
+      llvm_run:
+        description: llvm run id holding llvm-ios (libclang/libLLVM for the link)
+        default: "48100523088"
 jobs:
   b:
     runs-on: macos-15-intel
@@ -27,15 +30,25 @@ jobs:
           run-id: ${{ inputs.libs_run }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dl
+      - uses: actions/download-artifact@v4
+        with:
+          name: llvm-ios
+          run-id: ${{ inputs.llvm_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: swllvm-ios
       - name: link with symbols
         shell: bash
         env:
           KEEP_SYMBOLS: "1"
+          SKIP_STAGE_B: "1"
         run: |
           mkdir -p swfront-ios && cp -R dl/swfront-ios/* swfront-ios/ 2>/dev/null || cp -R dl/* swfront-ios/
           bash tools/link_test.sh 2>&1 | tee lt.log
           echo "=== symbol count"
           nm -a lt/odswift.framework/odswift 2>/dev/null | wc -l || true
+          echo "=== map size"
+          wc -l lt_out/odswift.map 2>/dev/null || echo "no map"
+          ls -la lt_out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,4 +56,5 @@ jobs:
           path: |
             lt.log
             lt_out
+            lt/odswift.framework
           retention-days: 1
