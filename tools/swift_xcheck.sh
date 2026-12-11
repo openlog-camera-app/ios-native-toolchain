@@ -22,6 +22,10 @@ cp "$RAW" $PD/
 python3 tools/strip_macros.py $ROOT/patched 2>&1 | tail -5
 PIF=$PD/arm64-apple-ios.swiftinterface
 echo "macro decls left: $(grep -c '#externalMacro' "$PIF" || true)"
+# strip_macros.py appends -sil-debug-serialization for the device fallback, but that flag makes the
+# interface build trap in Mandatory Debug Serialization (and the -O client with it), so drop it here
+# as well: the shipped interface must not carry it.
+sed -i '' 's/ -sil-debug-serialization//' "$PIF"
 PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
 AFLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
 OFLAGS=$(grep -m1 '^// swift-module-flags:' "$RAW" | sed 's#^// swift-module-flags: ##')

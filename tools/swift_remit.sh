@@ -18,6 +18,10 @@ PD=$ROOT/patched/usr/lib/swift/Swift.swiftmodule; mkdir -p $PD
 cp "$RAW" $PD/
 python3 tools/strip_macros.py $ROOT/patched 2>&1 | tail -3
 PIF=$PD/arm64-apple-ios.swiftinterface
+# strip_macros.py appends -sil-debug-serialization for the device fallback, but that flag makes the
+# interface build trap in Mandatory Debug Serialization (and the -O client with it), so drop it here
+# as well: the shipped interface must not carry it.
+sed -i '' 's/ -sil-debug-serialization//' "$PIF"
 PFLAGS=$(grep -m1 '^// swift-module-flags:' "$PIF" | sed 's#^// swift-module-flags: ##')
 AFLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
 DFLAGS=$(printf '%s' "$AFLAGS" | sed 's#-target arm64-apple-ios18.5#-target arm64-apple-ios15.0#')
