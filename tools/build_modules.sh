@@ -23,6 +23,7 @@ if [ "$FRONT" = "xcode" ]; then FRONT=$(xcrun -f swift-frontend); fi
 SWIFT_SERIALIZATION_TAG=${SWIFT_SERIALIZATION_TAG:-swift-6.1.2-RELEASE}
 export SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION="$SWIFT_SERIALIZATION_TAG"
 echo "serialization tag stamped into every module: $SWIFT_SERIALIZATION_TAG"
+echo "module target: ${MODULE_TARGET:-arm64-apple-ios15.0}"
 echo "host frontend: $("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')"
 echo "sdk: $SDK"
 echo "resource-dir: $RES"
@@ -42,8 +43,9 @@ emit() { # $1 = interface path
   # without -target the frontend falls back to the host triple and cannot load the stdlib,
   # without -module-name it takes the file name ("arm64-apple-ios"), which is not an identifier.
   MODNAME=$(basename "$(dirname "$IF")" .swiftmodule)
-  TGT=$(grep -m1 '^// swift-module-flags:' "$IF" | sed -n 's/.*-target \([^ ]*\) .*/\1/p')
-  if [ -z "$TGT" ]; then TGT=arm64-apple-ios16.0; fi
+  # Emit at the deployment target the phone compiles for, not the SDK's own (ios18.5). Both load, so this
+  # is not a correctness fix, it just removes a variable from the comparison.
+  TGT=${MODULE_TARGET:-arm64-apple-ios15.0}
   if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
        -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1; then
     return 0
