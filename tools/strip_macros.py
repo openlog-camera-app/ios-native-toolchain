@@ -131,6 +131,7 @@ FLAGS_LINE = re.compile(r'^(//\s*swift-module-flags:.*)$', re.M)
 QUERY_FIXED = 0
 QUERY_SITES = []
 ISO_FIXED = 0
+ISO_SITES = []
 
 def drop_recorded_O(text):
     """Recorded flags are what the implicit module build uses, so the client's own flags never reach it.
@@ -246,6 +247,7 @@ def strip_file(path):
         lines, uses = fix_macro_uses(lines)
         if uses:
             ISO_FIXED += uses
+            ISO_SITES.append((path, uses))
             print('strip: %s replaced %d #isolation use(s) (no macro decl)' % (path, uses))
             open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines))
         return 0
@@ -257,6 +259,7 @@ def strip_file(path):
     lines, uses = fix_macro_uses(lines)
     if uses:
         ISO_FIXED += uses
+        ISO_SITES.append((path, uses))
         print('strip: %s replaced %d #isolation use(s)' % (path, uses))
     # drop conditional blocks left with nothing but blanks and comments
     changed = True
@@ -339,6 +342,9 @@ def main(root):
     print('sdk patch: fixed %d #isolation use(s) in total (every interface that had one)' % ISO_FIXED)
     for path, lineno, before, after in QUERY_SITES:
         print('  %s:%d  %s  ->  %s' % (path, lineno, before, after))
+    for path, count in ISO_SITES:
+        print('isolation: %s: %d use(s) rewritten' % (path, count))
+    print('isolation: %d interface(s) had #isolation uses' % len(ISO_SITES))
     for pr in problems[:20]:
         print('WARN ' + pr)
     # Loud failures. A silent zero here is how a build ships an unpatched SDK: every one of these has
