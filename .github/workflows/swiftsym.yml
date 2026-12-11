@@ -1,0 +1,46 @@
+name: swiftsym
+# Diagnostic relink that KEEPS local symbols, so crash offsets from a device .ips can be symbolicated.
+on:
+  workflow_dispatch:
+    inputs:
+      libs_run:
+        description: swiftfront run id holding swfront-ios
+        default: "48449354418"
+jobs:
+  b:
+    runs-on: macos-15-intel
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+          restore-keys: ccache-swllvm-
+      - uses: actions/download-artifact@v4
+        with:
+          name: swfront-ios
+          run-id: ${{ inputs.libs_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dl
+      - name: link with symbols
+        shell: bash
+        env:
+          KEEP_SYMBOLS: "1"
+        run: |
+          mkdir -p swfront-ios && cp -R dl/swfront-ios/* swfront-ios/ 2>/dev/null || cp -R dl/* swfront-ios/
+          bash tools/link_test.sh 2>&1 | tee lt.log
+          echo "=== symbol count"
+          nm -a lt/odswift.framework/odswift 2>/dev/null | wc -l || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lt-sym
+          path: |
+            lt.log
+            lt_out
+          retention-days: 1
