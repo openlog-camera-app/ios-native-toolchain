@@ -87,21 +87,46 @@ enum ProjectBuilder {
         }
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
+            // #Preview only registers a preview, so the whole declaration can go before compiling. Strip it
+            // first, then look for the macros that genuinely cannot be handled here.
+            var compileSources: [URL] = []
+            var scanTexts: [(String, String)] = []
+            var previewCount = 0
+            var previewUnhandled: [String] = []
+            for (idx, f) in plan.swiftSources.enumerated() {
+                guard let text = try? String(contentsOf: f, encoding: .utf8) else {
+                    compileSources.append(f); continue
+                }
+                let r = PreviewStripper.strip(text)
+                scanTexts.append((f.lastPathComponent, r.text))
+                if r.removedLines.isEmpty && r.unhandledLines.isEmpty { compileSources.append(f); continue }
+                for ln in r.removedLines { log("preview: \(f.lastPathComponent):\(ln): removed #Preview declaration") }
+                for ln in r.unhandledLines { previewUnhandled.append("\(f.lastPathComponent):\(ln)") }
+                previewCount += r.removedLines.count
+                let dst = work.appendingPathComponent(String(format: "strip-%02d-%@", idx, f.lastPathComponent))
+                if (try? r.text.write(to: dst, atomically: true, encoding: .utf8)) != nil {
+                    compileSources.append(dst)
+                } else {
+                    log("WARN could not write a stripped copy of \(f.lastPathComponent); compiling it as it is")
+                    compileSources.append(f)
+                }
+            }
+            if previewCount > 0 { log("preview: removed \(previewCount) #Preview declaration(s); they have no effect on the built app") }
+            if !previewUnhandled.isEmpty { log("preview: left in place, could not be matched cleanly: " + previewUnhandled.joined(separator: ", ")) }
             // Macros need swift-syntax, which this toolchain build does not include. Fail early with one clear message.
-            let macroRE = try! NSRegularExpression(pattern: #"(@(Observable|Model|Query|Entry|Previewable|Test|Suite|ObservationTracked|ObservationIgnored|DebugDescription|Generable|Guide|TaskLocal|CasePathable)\b|#(Preview|Predicate|Expression|expect|require|externalMacro|Playground)\b)"#)
+            let macroRE = try! NSRegularExpression(pattern: #"(@(Observable|Model|Query|Entry|Previewable|Test|Suite|ObservationTracked|ObservationIgnored|DebugDescription|Generable|Guide|TaskLocal|CasePathable)\b|#(Predicate|Expression|expect|require|externalMacro|Playground)\b)"#)
             var hits: [String] = []
-            for f in plan.swiftSources {
-                guard let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            for (name, text) in scanTexts {
                 for (i, line) in text.components(separatedBy: "\n").enumerated() {
                     let code = line.components(separatedBy: "//")[0]
                     if let m = macroRE.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)), let r = Range(m.range, in: code) {
-                        hits.append("\(f.lastPathComponent):\(i + 1): \(code[r])")
+                        hits.append("\(name):\(i + 1): \(code[r])")
                     }
                 }
             }
             if !hits.isEmpty {
                 for h in hits.prefix(12) { log("macro use: " + h) }
-                throw ZipError("Swift macros are not supported in this build of the toolchain (found \(hits.count) use(s), e.g. \(hits[0])). Remove them, or use the non-macro equivalent (e.g. ObservableObject/@Published instead of @Observable, no #Preview).")
+                throw ZipError("Swift macros are not supported in this build of the toolchain (found \(hits.count) use(s), e.g. \(hits[0])). Remove them, or use the non-macro equivalent (e.g. ObservableObject/@Published instead of @Observable).")
             }
             let sobj = work.appendingPathComponent("swift-module.o").path
             let mod = IPAPackager.safeName(plan.name).filter { $0.isLetter || $0.isNumber || $0 == "_" }
@@ -168,7 +193,7 @@ enum ProjectBuilder {
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
-            sargs += plan.swiftSources.map { $0.path }
+            sargs += compileSources.map { $0.path }
             sargs += ["-o", sobj]
             // No -sil-debug-serialization anywhere: it puts the module build into the Mandatory Debug
             // Serialization pipeline, which traps on the stdlib's SIL on device. With a prebuilt module the
