@@ -26,6 +26,21 @@ IF=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
 echo "SDK=$SDK"; echo "RES=$RES"; echo "swift source: $(git -C $S/swift describe --tags --always 2>/dev/null)"
 ls -la "$IF" || exit 1
 ls $LLVM/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVM install from the llvm job"; exit 1; }
+echo "=== LLVM build-tree Config headers (an installed prefix does not carry llvm/Config/config.h)"
+if [ ! -f $LLVM/include/llvm/Config/config.h ]; then
+  cmake -S $S/llvm-project/llvm -B $W/b-cfg -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 \
+    -DLLVM_ENABLE_PROJECTS=clang -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+    -DLLVM_INCLUDE_TESTS=OFF > /tmp/cfg.log 2>&1
+  echo "CFG_RC=$?"; tail -3 /tmp/cfg.log
+  for d in llvm clang; do
+    mkdir -p $LLVM/include/$d/Config
+    for src in $W/b-cfg/include/$d/Config/*.h $W/b-cfg/tools/$d/include/$d/Config/*.h; do
+      [ -f "$src" ] && cp "$src" $LLVM/include/$d/Config/
+    done
+  done
+  ls $LLVM/include/llvm/Config | head -10
+fi
+ls $LLVM/include/llvm/Config/config.h || { echo "still no llvm/Config/config.h"; exit 1; }
 
 echo "=== patched interface + Xcode cross-check"
 bash tools/swift_xcheck.sh 2>&1 | tee xcheck.log

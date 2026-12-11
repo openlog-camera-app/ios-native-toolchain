@@ -28,6 +28,12 @@ cmake -S $S/llvm-project/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -D
 ninja -C $W/b-nat 2>&1 | tail -6
 echo "NAT_RC=${PIPESTATUS[0]} NAT_SECS=$(( $(date +%s) - T0 ))"
 echo "=== install to swhost-llvm"
+# the build-tree Config headers are not installed, and swift's sources include llvm/Config/config.h
+for d in llvm clang; do
+  mkdir -p $OUT/include/$d/Config
+  cp $W/b-nat/include/$d/Config/*.h $OUT/include/$d/Config/ 2>/dev/null
+  cp $W/b-nat/tools/$d/include/$d/Config/*.h $OUT/include/$d/Config/ 2>/dev/null
+done
 cmake --install $W/b-nat --prefix $OUT > install.log 2>&1; echo "INSTALL_RC=$?"
 tail -25 install.log; du -sh $OUT
 ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake || { echo "cmake configs missing, the front job cannot configure"; exit 1; }
