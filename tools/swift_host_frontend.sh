@@ -64,37 +64,6 @@ done
 ls -la $OUT
 
 
-echo "=== emit the stdlib module from the patched interface, with our own host frontend"
-# The cross-check found the interface build traps (SIGILL in runSILDiagnosticPasses) when
-# -sil-debug-serialization is in the recorded flags, so emit without it and try it only as evidence.
-FLAGS=$(printf '%s' "$PFLAGS" | sed 's/ -sil-debug-serialization//')
-echo "FLAGS=$FLAGS"
-T2=$(date +%s)
-# shellcheck disable=SC2086
-$HF -emit-module -parse-as-library -emit-module-path $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule \
-  -module-cache-path /tmp/mc -sdk "$SDK" -resource-dir "$RES" $FLAGS "$PIF" 2>&1 | tail -10
-echo "MOD_RC=${PIPESTATUS[0]} MOD_SECS=$(( $(date +%s) - T2 ))"
-ls -la $OUT/Swift.swiftmodule/ 2>/dev/null; du -h $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null
-MODSZ=$(stat -f%z $OUT/Swift.swiftmodule/arm64-apple-ios.swiftmodule 2>/dev/null || echo 0)
-echo "MODULE_BYTES=$MODSZ"
-[ "$MODSZ" -ge 5000000 ] || { echo "module missing or too small ($MODSZ bytes, need >= 5 MB): not running the probes, a compile without a real module would prove nothing"; exit 1; }
-
-echo "=== control search path: the same patched interface, no binary module"
-ID=$ROOT/iface/Swift.swiftmodule; mkdir -p $ID; cp "$PIF" $ID/
-# swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does.
-COMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
-         -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
-         -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" -Rmodule-loading t/main.swift)
-
-echo "=== test 1: client at -O, WITH the prebuilt binary module (-I swhost)"
-$HF "${COMPILE[@]}" -module-cache-path /tmp/mc2 -module-name OptProbe -I $OUT -o /tmp/probe.o 2>&1 | tail -20
-echo "PROBE_RC=${PIPESTATUS[0]}"
-ls -la /tmp/probe.o 2>/dev/null
-
-echo "=== test 2 (control): identical compile, interface instead of binary module (-I iface)"
-$HF "${COMPILE[@]}" -module-cache-path /tmp/mc3 -module-name OptProbe2 -I $ID -o /tmp/probe2.o 2>&1 | tail -20
-echo "CONTROL_RC=${PIPESTATUS[0]}"
-ls -la /tmp/probe2.o 2>/dev/null
-echo "=== control failure must be the performance/availability diagnostic:"
-$HF "${COMPILE[@]}" -module-cache-path /tmp/mc4 -module-name OptProbe3 -I $ID -o /tmp/probe3.o 2>&1 | grep -iE 'Int32|metadata|availability|error:' | head -10
-command -v ccache >/dev/null && ccache -s | head -5
+echo "=== emit and probe with our own frontend, in the shipping layout"
+bash tools/swift_remit.sh "$OUT/swift-frontend" 2>&1 | tee remit.log
+echo "REMIT_DONE rc=$?"

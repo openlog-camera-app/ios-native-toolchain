@@ -31,4 +31,6 @@ echo "=== install to swhost-llvm"
 cmake --install $W/b-nat --prefix $OUT > install.log 2>&1; echo "INSTALL_RC=$?"
 tail -25 install.log; du -sh $OUT
 ls $OUT/lib/cmake/llvm/LLVMConfig.cmake $OUT/lib/cmake/clang/ClangConfig.cmake || { echo "cmake configs missing, the front job cannot configure"; exit 1; }
-command -v ccache >/dev/null && ccache -s | head -5
+if command -v ccache >/dev/null; then ccache -s | head -5; fi
+# the script must end 0: with no ccache on the image the line above would otherwise leave status 1
+exit 0
