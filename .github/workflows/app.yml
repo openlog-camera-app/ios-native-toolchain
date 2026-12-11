@@ -11,6 +11,9 @@ on:
       mods_run_id:
         description: run id of a modbuild workflow (artifact swmods). Empty = emit modules in this build (slow) or skip
         default: ''
+      runner:
+        description: runner label (macos-15-intel or macos-15)
+        default: macos-15-intel
       no_modules:
         description: "1 = ship no binary Swift modules at all (interfaces only)"
         default: ''
@@ -22,7 +25,7 @@ on:
         default: ''
 jobs:
   app:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
