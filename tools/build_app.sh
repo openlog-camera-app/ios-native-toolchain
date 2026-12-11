@@ -27,7 +27,12 @@ EOP
     echo "== bundling odswift.framework"; (cd $PWD/Frameworks && unzip -qo $ROOT/out-swift/lt_out/odswift.framework.zip); ls -la Frameworks/odswift.framework
     HAVE_SWIFT=1
   fi
-  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip
+  HF=""
+  for C in $ROOT/out-host/swift-frontend $ROOT/out-host/bin/swift-frontend; do
+    if [ -x "$C" ]; then HF=$C; break; fi
+  done
+  if [ -n "$HF" ]; then echo "== host frontend for module emission: $HF"; else echo "== no host frontend artifact: sdk.zip ships interfaces only"; fi
+  bash $ROOT/tools/build_sdk.sh $ROOT/out-ios/clang-resource/include $PWD/sdk.zip $HF
   cat >> project.yml <<'EOP'
     dependencies:
       - framework: Frameworks/odcc.framework

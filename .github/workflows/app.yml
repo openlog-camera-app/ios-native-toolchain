@@ -8,6 +8,9 @@ on:
       swift_run_id:
         description: run id of a successful swiftlink workflow (artifact lt with odswift.framework.zip). Empty = no Swift compiler
         default: ''
+      hostfront_run_id:
+        description: run id of a successful swift-hostmod swiftllvm run (artifact swhost with a macOS swift-frontend). Empty = sdk.zip ships interfaces only
+        default: ''
 jobs:
   app:
     runs-on: macos-15-intel
@@ -29,6 +32,14 @@ jobs:
           name: lt
           path: out-swift
           run-id: ${{ inputs.swift_run_id }}
+          github-token: ${{ github.token }}
+      - name: Download host swift-frontend (module emitter)
+        if: ${{ inputs.hostfront_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: swhost
+          path: out-host
+          run-id: ${{ inputs.hostfront_run_id }}
           github-token: ${{ github.token }}
       - name: build
         shell: bash

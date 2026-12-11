@@ -3,7 +3,7 @@
 # Builds sdk.zip = iPhoneOS.sdk subset (usr/include, all .tbd stubs, curated framework Headers) + clang/include.
 # PERSONAL-USE ONLY: contains Apple SDK files; never commit or redistribute.
 set -euo pipefail
-RES=$1; OUTZIP=$2
+RES=$1; OUTZIP=$2; HOSTFRONT=${3:-}
 SDK=$(realpath $(xcrun --sdk iphoneos --show-sdk-path))
 T=$(mktemp -d); D=$T/iPhoneOS.sdk; mkdir -p $D $T/clang
 cp -R $RES $T/clang/include
@@ -32,6 +32,13 @@ SH=$(find $TC/lib/swift $TC/lib -maxdepth 2 -name shims -type d 2>/dev/null | he
 cp -RL "$SH" $T/swiftres/shims || echo "shims copy failed"
 cp -RL "$RES" $T/swiftres/clang/include || echo "clang include copy failed"
 ls $T/swiftres $T/swiftres/clang | head
+# Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
+if [ -n "$HOSTFRONT" ] && [ -x "$HOSTFRONT" ]; then
+  echo "== emitting binary Swift modules (host frontend: $HOSTFRONT)"
+  bash $(dirname $0)/build_modules.sh "$HOSTFRONT" "$D" "$T/swiftres" || echo "MODULE EMISSION FAILED: sdk.zip ships interfaces only"
+else
+  echo "== no host frontend given: sdk.zip ships interfaces only"
+fi
 du -sh $T/swiftres
 du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modules 2>/dev/null | sort -h | tail -8
 du -sh $D $T/clang

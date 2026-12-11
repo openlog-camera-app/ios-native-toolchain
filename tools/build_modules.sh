@@ -1,0 +1,56 @@
+#!/bin/bash
+# usage: build_modules.sh <host-swift-frontend> <unpacked-sdk-dir> <swift-resource-dir>
+# Emits a binary <triple>.swiftmodule next to every .swiftinterface inside the SDK subset, using the
+# macOS host swift-frontend built from the same swift-6.1.2-RELEASE checkout as odswift, so the phone
+# deserializes the stdlib instead of building it (a deserialized module never runs the diagnostic pass
+# that traps on device).
+#
+# Input must be the *patched* interfaces that ship inside sdk.zip: macros stripped (the frontend has no
+# SWIFT_BUILD_SWIFT_SYNTAX) and -O dropped from the recorded flags. build_sdk.sh runs this after
+# strip_macros.py, so that holds.
+# bash 3.2 safe: no mapfile, no associative arrays.
+set -uo pipefail
+FRONT=${1:?host swift-frontend path}
+SDK=${2:?unpacked iPhoneOS.sdk path}
+RES=${3:?swift resource dir (shims + clang include)}
+[ -x "$FRONT" ] || { echo "no executable host frontend at $FRONT"; exit 1; }
+[ -d "$SDK/usr/lib/swift" ] || { echo "no usr/lib/swift in $SDK"; exit 1; }
+
+echo "host frontend: $("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')"
+echo "sdk: $SDK"
+echo "resource-dir: $RES"
+
+CACHE=$(mktemp -d); LOG=$(mktemp); LIST=$(mktemp)
+find "$SDK/usr/lib/swift" "$SDK/System/Library/Frameworks" -name '*-apple-ios.swiftinterface' 2>/dev/null | sort > "$LIST"
+N=$(wc -l < "$LIST" | tr -d ' ')
+echo "interfaces: $N"
+
+emit() { # $1 = interface path
+  "$FRONT" -compile-module-from-interface "$1" -o "${1%.swiftinterface}.swiftmodule" \
+    -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1
+}
+
+ok=0; FAILED=$(mktemp)
+while IFS= read -r IF; do
+  if emit "$IF"; then ok=$((ok+1)); else echo "$IF" >> "$FAILED"; fi
+done < "$LIST"
+
+# second pass: a module can fail only because a dependency had not been emitted yet
+nfail=$(wc -l < "$FAILED" | tr -d ' ')
+if [ "$nfail" -gt 0 ]; then
+  RETRY=$(mktemp)
+  while IFS= read -r IF; do
+    if emit "$IF"; then ok=$((ok+1)); else echo "$IF" >> "$RETRY"; fi
+  done < "$FAILED"
+  nfail=$(wc -l < "$RETRY" | tr -d ' ')
+  if [ "$nfail" -gt 0 ]; then
+    echo "MODULES_FAILED=$nfail"
+    while IFS= read -r IF; do echo "  fail $(basename "$(dirname "$IF")")"; done < "$RETRY"
+    echo "--- last 40 log lines"; tail -40 "$LOG"
+  fi
+fi
+
+echo "MODULES_OK=$ok MODULES_FAIL=$nfail"
+echo "binary modules in sdk: $(find "$SDK" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ') of $N"
+echo "sdk size now: $(du -sh "$SDK" 2>/dev/null | cut -f1)"
+[ "$nfail" -eq 0 ]
