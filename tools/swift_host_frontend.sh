@@ -74,6 +74,27 @@ cmake -S $S/swift -B $W/b-host -G Ninja -DCMAKE_BUILD_TYPE=Release "${LAUNCH[@]}
   -DSWIFT_ENABLE_BACKTRACING=OFF -DSWIFT_ENABLE_REFLECTION=OFF 2>&1 | tail -25
 echo "CONFIGURE_RC=${PIPESTATUS[0]}"
 [ -f $W/b-host/build.ninja ] || { echo "no build.ninja for the host frontend"; exit 1; }
+# SwiftCompilerSources are compiled by the bootstrap swiftc with C++ interop, and it instantiates
+# llvm::iterator_range<clang::DeclContext::all_lookups_iterator> while that nested iterator is only
+# forward-declared in DeclBase.h (it is defined in a later header), which the importer rejects as an
+# incomplete type. Shadow that one header for the Swift step only: drop the two range typedefs, leave
+# the already-built C++ objects and the real header untouched.
+SHADOW=$ROOT/shadow
+mkdir -p $SHADOW/clang/AST
+cp $LLVM/include/clang/AST/DeclBase.h $SHADOW/clang/AST/DeclBase.h
+python3 - "$SHADOW/clang/AST/DeclBase.h" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+before = s.count('llvm::iterator_range<')
+for line in ('  using lookups_range = llvm::iterator_range<all_lookups_iterator>;',
+             '  using ddiag_range = llvm::iterator_range<DeclContext::ddiag_iterator>;'):
+    s = s.replace(line, '  // patched out for the swift bootstrap importer: ' + line.strip())
+open(p, 'w').write(s)
+print('shadow DeclBase.h: iterator_range mentions before/after:', before, s.count('llvm::iterator_range<'))
+PYEOF
+sed -i '' "s#-Xcc -I -Xcc $LLVM/include#-Xcc -I -Xcc $SHADOW -Xcc -I -Xcc $LLVM/include#g" $W/b-host/build.ninja
+echo "shadow include occurrences in build.ninja: $(grep -c "Xcc -I -Xcc $SHADOW" $W/b-host/build.ninja || true)"
 ninja -C $W/b-host swift-frontend > $ROOT/build.log 2>&1
 HOSTRC=$?
 echo "HOST_RC=$HOSTRC HOST_SECS=$(( $(date +%s) - T1 ))"
