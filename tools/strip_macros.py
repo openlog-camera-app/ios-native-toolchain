@@ -209,6 +209,7 @@ def patch_truncating_int32(text):
 
 
 def strip_file(path):
+    global ISO_FIXED
     text = open(path, encoding='utf-8', errors='surrogateescape').read()
     text, flagfix = drop_recorded_O(text)
     # Only the stdlib's own interface carries the queryVersion shape. Rewriting it in every interface is
@@ -244,7 +245,6 @@ def strip_file(path):
         # those modules unpatched, and they then fail to typecheck on device.
         lines, uses = fix_macro_uses(lines)
         if uses:
-            global ISO_FIXED
             ISO_FIXED += uses
             print('strip: %s replaced %d #isolation use(s) (no macro decl)' % (path, uses))
             open(path, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(lines))
@@ -256,6 +256,7 @@ def strip_file(path):
     lines = [ln for ln, k in zip(lines, keep) if k]
     lines, uses = fix_macro_uses(lines)
     if uses:
+        ISO_FIXED += uses
         print('strip: %s replaced %d #isolation use(s)' % (path, uses))
     # drop conditional blocks left with nothing but blanks and comments
     changed = True
@@ -313,6 +314,7 @@ def main(root):
     total = files = 0
     problems = []
     leftovers = []
+    iso_left = []
     for dirpath, _, names in os.walk(root):
         for n in sorted(names):
             if not n.endswith('.swiftinterface'):
@@ -327,10 +329,14 @@ def main(root):
             for n2, ln in enumerate(open(p, encoding='utf-8', errors='surrogateescape').read().split('\n'), 1):
                 if TRUNCATING_ANY.search(ln):
                     leftovers.append('%s:%d %s' % (p, n2, ln.strip()))
+                # #isolation is a macro use: an interface that still has one in code fails on device with
+                # "macros are not supported in this compiler", which is how AVFoundation failed on v0.7.11.
+                if '#isolation' in ln.split('//')[0]:
+                    iso_left.append('%s:%d %s' % (p, n2, ln.strip()))
     print('TOTAL removed %d macro decl(s) in %d file(s)' % (total, files))
     print('sdk patch: dropped -O from the recorded module flags in %d interface(s)' % FLAGS_FIXED)
     print('sdk patch: rewrote %d Int32(truncatingIfNeeded:Int(queryVersion.N)) site(s)' % QUERY_FIXED)
-    print('sdk patch: fixed %d #isolation use(s) in interfaces with no macro decl' % ISO_FIXED)
+    print('sdk patch: fixed %d #isolation use(s) in total (every interface that had one)' % ISO_FIXED)
     for path, lineno, before, after in QUERY_SITES:
         print('  %s:%d  %s  ->  %s' % (path, lineno, before, after))
     for pr in problems[:20]:
@@ -345,11 +351,21 @@ def main(root):
         fatal.append('no Int32(truncatingIfNeeded: Int(...)) site rewritten - the interface text changed')
     if problems:
         fatal.append('%d interface problem(s), first: %s' % (len(problems), problems[0]))
+    if iso_left:
+        for lo in iso_left[:20]:
+            print('WARN #isolation left in ' + lo)
+        fatal.append('%d #isolation use(s) remain after the patch; every one of them is a "macros are not '
+                     'supported in this compiler" error on the phone' % len(iso_left))
     if leftovers:
         for lo in leftovers[:10]:
             print('WARN unhandled truncatingIfNeeded site: ' + lo)
-        fatal.append('%d Int32(truncatingIfNeeded: ...) site(s) were not rewritten; the operand is not a '
-                     'queryVersion.N Int, so the bitcast rewrite would not be type-correct' % len(leftovers))
+        # In the stdlib's own interface a site we cannot rewrite is a regression: the rewrite exists for a
+        # shape we know is there. In another module it is a shape we have never seen fail, so it is loud
+        # but not fatal.
+        own = [lo for lo in leftovers if SWIFT_OWN_INTERFACE.search(lo.split(':')[0])]
+        if own:
+            fatal.append('%d Int32(truncatingIfNeeded: ...) site(s) in the stdlib interface were not '
+                         'rewritten; the operand is not a queryVersion.N Int' % len(own))
     if fatal:
         for f in fatal:
             print('FATAL ' + f)

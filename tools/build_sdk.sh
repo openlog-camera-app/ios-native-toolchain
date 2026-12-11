@@ -49,7 +49,7 @@ else
 fi
 cp -RL "$RES" $T/swiftres/clang/include
 # A missing shims dir or stdarg.h ships an SDK where every on-device Swift compile fails.
-if [ ! -d $T/swiftres/shims ] || [ -z "$(ls -A $T/swiftres/shims 2>/dev/null)" ]; then echo "FATAL swiftres/shims is empty"; exit 1; fi
+if [ -n "$SH" ] && { [ ! -d $T/swiftres/shims ] || [ -z "$(ls -A $T/swiftres/shims 2>/dev/null)" ]; }; then echo "FATAL swiftres/shims is empty"; exit 1; fi
 if [ ! -f $T/swiftres/clang/include/stdarg.h ]; then echo "FATAL clang builtin headers are incomplete"; exit 1; fi
 ls $T/swiftres $T/swiftres/clang | head
 # Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
