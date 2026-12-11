@@ -50,8 +50,8 @@ emit() { # $1 = out dir, $2 = label, $3 = flags
 }
 echo "=== emit A: patched interface, no -O, no -sil-debug-serialization"
 emit $ROOT/xcA A "$AFLAGS"
-echo "=== emit B: patched interface, no -O, with -sil-debug-serialization"
-emit $ROOT/xcB B "$PFLAGS"
+# emit B (flag kept) is skipped: it traps in Mandatory Debug Serialization, recorded in runs
+# 48735574281 and 48737611725 (B_RC=132).
 echo "=== emit C: patched interface, recorded flags untouched (keeps -O)"
 emit $ROOT/xcC C "$OFLAGS"
 echo "=== emit D: as A but -target arm64-apple-ios15.0, matching the probe client"
@@ -59,8 +59,11 @@ mkdir -p $ROOT/xcD/Swift.swiftmodule
 DFLAGS=$(printf '%s' "$AFLAGS" | sed 's#-target arm64-apple-ios18.5#-target arm64-apple-ios15.0#')
 emit $ROOT/xcD D "$DFLAGS"
 
+# swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does,
+# so _StringProcessing and friends are invisible without this.
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
-          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
+          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
+          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" t/main.swift)
 MOD=$ROOT/xcA/Swift.swiftmodule/arm64-apple-ios.swiftmodule
 MODSZ=$(stat -f%z "$MOD" 2>/dev/null || echo 0)
 probe() { # $1 dir, $2 label

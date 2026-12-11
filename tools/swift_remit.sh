@@ -47,8 +47,10 @@ emit $ROOT/xcA A "$AFLAGS"
 echo "=== our frontend, emit D (same flags, -target arm64-apple-ios15.0)"
 emit $ROOT/xcD D "$DFLAGS"
 
+# swift-frontend invoked directly does not add the SDK's Swift module path the way the driver does.
 XCOMPILE=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" -O -enable-objc-interop
-          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK" t/main.swift)
+          -swift-version 5 -runtime-compatibility-version none -Xcc -isysroot -Xcc "$SDK"
+          -I "$SDK/usr/lib/swift" -F "$SDK/System/Library/Frameworks" t/main.swift)
 probe() { # $1 dir, $2 label
   "$FRONT" "${XCOMPILE[@]}" -module-cache-path "/tmp/mcp$2" -module-name "P$2" -I "$1" -o "/tmp/p$2.o" >"/tmp/probe$2.log" 2>&1
   local rc=$?
