@@ -94,10 +94,8 @@ jobs:
       - uses: actions/cache/save@v4
         if: always()
         with:
-          path: |
-            ~/ccache-sw
-            ~/work/b-host
-          key: bhost-${{ github.run_id }}
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
