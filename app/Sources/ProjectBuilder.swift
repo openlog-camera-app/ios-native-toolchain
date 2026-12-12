@@ -241,7 +241,25 @@ enum ProjectBuilder {
         // sideload tool to replace it; without the padding an in-place signer has nowhere to write.
         var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
                      "-adhoc_codesign", "-headerpad_max_install_names",
-                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + (plan.swiftSources.isEmpty ? [] : ["-L", t.sdk + "/usr/lib/swift", "-rpath", "/usr/lib/swift"]) + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
+                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
+        // Framework search path. Without it every -framework, including the ones Swift autolinks, is
+        // "auto-linked framework not found".
+        largs += ["-F", t.sdk + "/System/Library/Frameworks"]
+        if !plan.swiftSources.isEmpty {
+            // We invoke the frontend and the linker ourselves, so the libraries a driver would have added
+            // have to be named here: libswiftCore is what ___isPlatformVersionAtLeast comes from, and
+            // each framework with a Swift overlay has its own libswift<Framework>.tbd.
+            let swiftLibDir = t.sdk + "/usr/lib/swift"
+            largs += ["-L", swiftLibDir, "-rpath", "/usr/lib/swift"]
+            var want = ["swiftCore", "swift_Concurrency", "swiftos", "swiftObjectiveC", "swiftDispatch", "swiftDarwin"]
+            for fw in plan.frameworks { want.append("swift" + fw) }
+            for fw in plan.weakFrameworks { want.append("swift" + fw) }
+            var added = Set<String>()
+            for lib in want where added.insert(lib).inserted {
+                if fm.fileExists(atPath: swiftLibDir + "/lib" + lib + ".tbd") { largs.append("-l" + lib) }
+            }
+            log("swift runtime libs linked: " + added.filter { fm.fileExists(atPath: swiftLibDir + "/lib" + $0 + ".tbd") }.sorted().joined(separator: ", "))
+        }
         for fw in plan.frameworks { largs += ["-framework", fw] }
         for fw in plan.weakFrameworks { largs += ["-weak_framework", fw] }
         let (lrc, lout) = t.ld(largs)

@@ -46,6 +46,7 @@ enum NativeBuilder {
         var largs = ["-arch", "arm64", "-platform_version", "ios", req.minOS, SDKManager.sdkVersion,
                      "-syslibroot", sdk, "-adhoc_codesign", "-headerpad_max_install_names",
                      "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
+        largs += ["-F", sdk + "/System/Library/Frameworks"]
         for fw in req.extraFrameworks { largs += ["-framework", fw] }
         let t1 = Date()
         log("lld link ...")

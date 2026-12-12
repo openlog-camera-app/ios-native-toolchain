@@ -21,6 +21,31 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   mkdir -p $D/System/Library/Frameworks/$f
   cp -R $S/Headers $D/System/Library/Frameworks/$f/
 done
+# A framework the SDK ships without a .tbd (CoreAudioTypes is one: header-only, no library) still gets
+# autolinked by Swift, and ld64.lld fails the link with "auto-linked framework not found". Give every
+# such framework an empty stub: the link resolves, and if a real symbol were needed the error names it.
+NSTUB=0
+for F in $D/System/Library/Frameworks/*.framework; do
+  [ -d "$F" ] || continue
+  b=$(basename "$F" .framework)
+  if ! ls "$F"/*.tbd >/dev/null 2>&1; then
+    cat > "$F/$b.tbd" <<TBD
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios, arm64e-ios ]
+install-name:    '/System/Library/Frameworks/$b.framework/$b'
+current-version: 1
+compatibility-version: 1
+exports:
+  - targets:     [ arm64-ios, arm64e-ios ]
+    symbols:     []
+...
+TBD
+    NSTUB=$((NSTUB+1))
+    echo "stub tbd: $b (the SDK has no .tbd for it)"
+  fi
+done
+echo "== $NSTUB empty framework stub(s) written"
 # Swift: stdlib + overlay modules and per-framework Modules dirs (swiftmodule/swiftinterface/modulemap)
 if [ -d $SDK/usr/lib/swift ]; then mkdir -p $D/usr/lib/swift && cp -R $SDK/usr/lib/swift/. $D/usr/lib/swift/; fi
 for S in $SDK/System/Library/Frameworks/*.framework; do
