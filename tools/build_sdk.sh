@@ -33,6 +33,11 @@ SYMDECL=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK/usr/l
 echo "== __isPlatformVersionAtLeast declared under SDK usr/lib: ${SYMDECL:-<none>}"
 SYMPLAT=$( { find "$SDK" -name 'libsystem_platform*' 2>/dev/null || true; } | head -5)
 echo "== libsystem_platform in the SDK: ${SYMPLAT:-<none>}"
+# Search the whole SDK, not just usr/lib: the declaring stub may live in a framework or a Swift overlay.
+SYMALL=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK" 2>/dev/null || true; } | head -5)
+echo "== __isPlatformVersionAtLeast anywhere in the SDK: ${SYMALL:-<none>}"
+echo "== usr/lib/system-ish entries: $( { ls -d "$SDK"/usr/lib/*system* "$SDK"/usr/lib/*System* 2>/dev/null || true; } | head -8 | tr '\n' ' ')"
+echo "== libswiftCore declares stdlib_isOSVersionAtLeast: $( { grep -c 'stdlib_isOSVersionAtLeast' "$D/usr/lib/swift/libswiftCore.tbd" 2>/dev/null || true; } )"
 SYMSUB=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$D" 2>/dev/null || true; } | head -5)
 echo "== in the shipped subset: ${SYMSUB:-<absent>}"
 for S in $SDK/System/Library/Frameworks/*.framework; do
