@@ -20,6 +20,8 @@ enum ProjectBuilder {
             if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not bundled in this build.") }
         }
         for n in plan.notes { log("note: " + n) }
+        // Stage 0 of dependency support: report what the project declares. Read-only, no network, no build.
+        PackageManifest.report(projectRoot: plan.root, log: log)
         var plan = plan
         if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
         // The shipped Swift modules are emitted at a fixed target. A project that asks for an older

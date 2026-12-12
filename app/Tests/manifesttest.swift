@@ -1,0 +1,28 @@
+import Foundation
+
+// Runs the dependency detector over the fixture manifest and asserts the counts it must produce. Compiled and
+// executed by the macOS self-test step, so the detector's behaviour is checked on every build, not just its
+// compilation.
+var lines: [String] = []
+PackageManifest.report(projectRoot: URL(fileURLWithPath: CommandLine.arguments[1])) { lines.append($0) }
+for l in lines { print(l) }
+
+func count(_ needle: String) -> Int { lines.filter { $0.contains(needle) }.count }
+let remote = count("dep: ")
+let unreadable = count("CANNOT READ")
+let unsupported = count("unsupported:")
+let resolved = count("resolved=")
+var failures: [String] = []
+// 6 literal remote declarations: from, exact, range, upToNextMajor, upToNextMinor, revision.
+if remote != 7 { failures.append("expected 7 readable dependencies (6 remote + 1 local), got \(remote)") }
+if unreadable != 1 { failures.append("expected exactly 1 unreadable declaration (the url in a variable), got \(unreadable)") }
+if unsupported != 1 { failures.append("expected 1 unsupported construct (binaryTarget), got \(unsupported)") }
+if resolved != remote { failures.append("every dependency line should report a resolved state") }
+if !lines.contains(where: { $0.contains("requirement=from 1.2.3") }) { failures.append("missing from: requirement") }
+if !lines.contains(where: { $0.contains("requirement=range 2.60.0..<3.0.0") }) { failures.append("missing range requirement") }
+if !lines.contains(where: { $0.contains("requirement=upToNextMajor 1.1.0") }) { failures.append("missing .upToNextMajor form") }
+if !lines.contains(where: { $0.contains("requirement=revision 0123456789ab") }) { failures.append("missing revision requirement") }
+if !lines.contains(where: { $0.contains("local path") }) { failures.append("missing the local path dependency") }
+if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
+for f in failures { print("manifesttest: FAIL " + f) }
+exit(1)
