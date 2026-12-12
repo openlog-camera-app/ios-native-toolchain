@@ -30,6 +30,10 @@ if !tscan.targets.contains(where: { $0.name == "FixtureExtra" && $0.deps.contain
     failures.append("FixtureExtra should depend on FixtureCore and product:Logging")
 }
 if !tscan.targets.contains(where: { $0.name == "FixtureTests" && $0.kind == "testTarget" }) { failures.append("testTarget not detected") }
+// A library product is what makes a package importable; a package whose only products are plugins must not
+// look importable, or its dependency chain gets resolved for nothing.
+if tscan.linkableProducts != ["FixtureLib"] { failures.append("linkable products should be [FixtureLib], got \(tscan.linkableProducts)") }
+if !tscan.pluginProducts.isEmpty { failures.append("the fixture has no plugin product; got \(tscan.pluginProducts)") }
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
 for f in failures { print("manifesttest: FAIL " + f) }
 exit(1)

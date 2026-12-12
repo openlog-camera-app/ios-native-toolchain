@@ -111,6 +111,11 @@ enum PackageManifest {
     struct TargetScan {
         var targets: [TargetInfo] = []
         var products: [String: [String]] = [:]
+        /// Products that can be imported by another package. A package whose products are all plugins
+        /// contributes nothing to a build, however many helper targets it declares internally: that is the
+        /// shape of a doc plugin, and it is why this is recorded separately from the targets.
+        var linkableProducts: [String] = []
+        var pluginProducts: [String] = []
     }
 
     /// Reads the `products:` and `targets:` declarations. Same rule as the dependency scan: text only, and
@@ -150,6 +155,9 @@ enum PackageManifest {
             if kind == "library" || kind == "executable" {
                 let targets = label("targets").map { arrayStrings($0) } ?? []
                 out.products[name] = targets
+                out.linkableProducts.append(name)
+            } else if kind == "plugin" {
+                out.pluginProducts.append(name)
             } else {
                 var t = TargetInfo(name: name, kind: kind, line: toks[i].line)
                 t.path = label("path").flatMap { singleString($0) }

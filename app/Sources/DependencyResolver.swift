@@ -78,7 +78,7 @@ enum DependencyResolver {
         log("deps: resolving \(remote.count) remote package(s)")
         var graph = Graph()
         var seen = Set<String>()
-        var queue: [(DependencyRef, Int)] = remote.map { (DependencyRef(url: $0.url ?? "", requirement: $0.requirement, identity: $0.identity ?? "?"), 1) }
+        var queue: [(DependencyRef, Int)] = remote.map { (DependencyRef(url: $0.url ?? "", requirement: $0.requirement, identity: $0.identity ?? "?", parent: nil), 1) }
         var index = 0
         while index < queue.count {
             let (ref, depth) = queue[index]
@@ -101,9 +101,20 @@ enum DependencyResolver {
                 let depText = PackageManifest.manifestText(projectRoot: dir)
                 let targetScan = PackageManifest.scanTargets(text: depText ?? "")
                 let buildable = targetScan.targets.filter { $0.kind == "target" || $0.kind == "executableTarget" }
-                if buildable.isEmpty {
+                // A package contributes something only if it has a product another package can import AND a
+                // target that can be compiled. A plugin package has neither: its products are all plugins and
+                // its helper targets exist only to serve them. Testing the targets alone was too strict, and
+                // a doc plugin's helper target was enough to keep it in the graph and drag its dependency
+                // chain in behind it.
+                var pruneReason: String? = nil
+                if targetScan.linkableProducts.isEmpty {
+                    pruneReason = "no library or executable product (products: \(targetScan.pluginProducts.isEmpty ? "none" : targetScan.pluginProducts.joined(separator: ", ")))"
+                } else if buildable.isEmpty {
+                    pruneReason = "no buildable target"
+                }
+                if let reason = pruneReason {
                     let declared = (depText.map { PackageManifest.scan(text: $0).dependencies.filter { $0.url != nil }.count }) ?? 0
-                    log("dep: \(pin.identity) tag=\(pin.tag) contributes no buildable target, pruned with its \(declared) dependency(ies)")
+                    log("dep: \(pin.identity) tag=\(pin.tag) contributes nothing buildable: \(reason), pruned with its \(declared) dependency(ies)")
                     continue
                 }
                 graph.pins.append(pin)
@@ -116,7 +127,7 @@ enum DependencyResolver {
                         graph.failed.append("\(pin.identity): \(p.reason)")
                     }
                     for d in sub.dependencies where d.url != nil {
-                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement, identity: d.identity ?? "?"), depth + 1))
+                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement, identity: d.identity ?? "?", parent: pin.identity), depth + 1))
                     }
                     if !sub.unsupported.isEmpty {
                         for u in sub.unsupported {
@@ -125,8 +136,15 @@ enum DependencyResolver {
                     }
                 }
             } catch {
-                graph.failed.append("\(ref.identity): \(error.localizedDescription)")
-                log("deps: FAILED \(ref.identity): \(error.localizedDescription)")
+                // A package that only exists because something prunable asked for it must not be able to fail
+                // the build. Direct dependencies of the app, and anything reachable through a package that was
+                // kept, still fail loudly.
+                if let parent = ref.parent, !graph.pins.contains(where: { $0.identity.lowercased() == parent.lowercased() }) {
+                    log("deps: dropped \(ref.identity): \(error.localizedDescription) (only reachable through \(parent), which contributes nothing buildable)")
+                } else {
+                    graph.failed.append("\(ref.identity): \(error.localizedDescription)")
+                    log("deps: FAILED \(ref.identity): \(error.localizedDescription)")
+                }
             }
         }
         log("deps: graph: \(graph.pins.count) package(s) resolved, \(graph.failed.count) failure(s)")
@@ -138,6 +156,8 @@ enum DependencyResolver {
         var url: String
         var requirement: String
         var identity: String
+        /// The package that declared this dependency, nil for a dependency of the project itself.
+        var parent: String?
     }
 
     // MARK: - one dependency
