@@ -18,7 +18,7 @@ echo "== macOS self-test of zip/IPA writer"
 # Dependency detector: compile it and run it against the fixture manifest, so the counts it produces are
 # checked on every build rather than only that it compiles.
 mkdir -p /tmp/zt
-swiftc -O Sources/PackageManifest.swift Tests/manifesttest.swift -o /tmp/zt/manifesttest
+swiftc -O Sources/PackageManifest.swift Tests/manifest/main.swift -o /tmp/zt/manifesttest
 /tmp/zt/manifesttest Tests/fixtures/deps
 swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/main.swift -o /tmp/zt/ziptest
 /tmp/zt/ziptest /tmp/zt/work | tail -12
