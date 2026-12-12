@@ -26,10 +26,14 @@ else
   echo "== no usr/lib/system in this SDK"
 fi
 # Which stub declares __isPlatformVersionAtLeast? Print it, so the next device failure of this class is one
-# log line away from its cause.
-SYMDECL=$(grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK/usr/lib" 2>/dev/null | head -5)
-echo "== __isPlatformVersionAtLeast declared in: ${SYMDECL:-<no tbd under usr/lib>}"
-SYMSUB=$(grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$D" 2>/dev/null | head -5)
+# log line away from its cause. `|| true` on every search: under pipefail a grep that finds nothing fails the
+# pipeline, and a diagnostic must never fail the build.
+echo "== SDK usr/lib entries: $(ls "$SDK/usr/lib" 2>/dev/null | head -12 | tr '\n' ' ')"
+SYMDECL=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK/usr/lib" 2>/dev/null || true; } | head -5)
+echo "== __isPlatformVersionAtLeast declared under SDK usr/lib: ${SYMDECL:-<none>}"
+SYMPLAT=$( { find "$SDK" -name 'libsystem_platform*' 2>/dev/null || true; } | head -5)
+echo "== libsystem_platform in the SDK: ${SYMPLAT:-<none>}"
+SYMSUB=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$D" 2>/dev/null || true; } | head -5)
 echo "== in the shipped subset: ${SYMSUB:-<absent>}"
 for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S)
