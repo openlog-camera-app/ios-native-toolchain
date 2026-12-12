@@ -15,6 +15,22 @@ cp $SDK/SDKSettings.json $D/
 cp -R $SDK/usr/include $D/usr_include_tmp && mkdir -p $D/usr && mv $D/usr_include_tmp $D/usr/include
 # every .tbd stub (small text files) keeps linking resolvable incl. re-exports
 (cd $SDK && find . -name '*.tbd' | tar -cf - -T -) | tar -xf - -C $D
+# libSystem.B.tbd is only a re-export list: the component stubs it points at (/usr/lib/system/...) are where
+# the symbols actually live, including __isPlatformVersionAtLeast, which Swift's availability helpers call.
+# A find for '*.tbd' misses them if that directory is a symlink, so copy it explicitly, following links.
+if [ -d "$SDK/usr/lib/system" ]; then
+  mkdir -p "$D/usr/lib"
+  cp -RL "$SDK/usr/lib/system" "$D/usr/lib/" 2>/dev/null || cp -R "$SDK/usr/lib/system" "$D/usr/lib/"
+  echo "== usr/lib/system copied: $(find "$D/usr/lib/system" -name '*.tbd' | wc -l | tr -d ' ') stub(s)"
+else
+  echo "== no usr/lib/system in this SDK"
+fi
+# Which stub declares __isPlatformVersionAtLeast? Print it, so the next device failure of this class is one
+# log line away from its cause.
+SYMDECL=$(grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK/usr/lib" 2>/dev/null | head -5)
+echo "== __isPlatformVersionAtLeast declared in: ${SYMDECL:-<no tbd under usr/lib>}"
+SYMSUB=$(grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$D" 2>/dev/null | head -5)
+echo "== in the shipped subset: ${SYMSUB:-<absent>}"
 for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S)
   [ -d $S/Headers ] || continue
