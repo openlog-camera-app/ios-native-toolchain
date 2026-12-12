@@ -93,11 +93,22 @@ enum DependencyResolver {
             }
             do {
                 let pin = try resolveOne(ref, depth: depth, log: log)
+                // Fetch first, because whether this package is worth keeping depends on what its manifest
+                // declares. A package whose every target is a plugin, a binary target or a test target adds
+                // nothing to the build, and its own dependencies must not be resolved: that is how a doc
+                // plugin's dependency chain once failed a build that had no use for any of it.
+                let dir = try fetchedDirectory(for: pin, log: log)
+                let depText = PackageManifest.manifestText(projectRoot: dir)
+                let targetScan = PackageManifest.scanTargets(text: depText ?? "")
+                let buildable = targetScan.targets.filter { $0.kind == "target" || $0.kind == "executableTarget" }
+                if buildable.isEmpty {
+                    let declared = (depText.map { PackageManifest.scan(text: $0).dependencies.filter { $0.url != nil }.count }) ?? 0
+                    log("dep: \(pin.identity) tag=\(pin.tag) contributes no buildable target, pruned with its \(declared) dependency(ies)")
+                    continue
+                }
                 graph.pins.append(pin)
                 log("dep: \(pin.identity) tag=\(pin.tag) sha=\(String(pin.sha.prefix(12))) depth=\(depth)")
-                // read the fetched manifest and queue its own dependencies
-                let dir = try fetchedDirectory(for: pin, log: log)
-                if let depText = PackageManifest.manifestText(projectRoot: dir) {
+                if let depText {
                     let sub = PackageManifest.scan(text: depText)
                     if !sub.problems.isEmpty {
                         let p = sub.problems[0]
