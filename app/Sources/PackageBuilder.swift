@@ -13,11 +13,22 @@ enum PackageBuilder {
         var modules: [String] = []
     }
 
+    private enum Language { case swift, c, unknown }
+
     private struct Unit {
         var package: String
         var packageDir: URL
         var target: PackageManifest.TargetInfo
         var sources: [URL]
+        var language: Language
+        var includeDir: URL?
+    }
+
+    /// A C target that has been built: Swift targets that depend on it import it through this module map.
+    private struct BuiltC {
+        var mapPath: URL
+        var includeDir: URL
+        var objects: [URL]
     }
 
     /// Compiles every buildable target of every fetched package. Throws on the first target that fails, naming
@@ -70,10 +81,21 @@ enum PackageBuilder {
                     }
                 }
                 if files.isEmpty {
-                    log("dep-build: \(entry.pin.identity)/\(target.name): no Swift sources under \(base.lastPathComponent); skipped")
+                    log("dep-build: \(entry.pin.identity)/\(target.name): no sources under \(base.lastPathComponent); skipped")
                     continue
                 }
-                units.append(Unit(package: entry.pin.identity, packageDir: entry.dir, target: target, sources: files.sorted { $0.path < $1.path }))
+                let swiftCount = files.filter { $0.pathExtension == "swift" }.count
+                let cCount = files.filter { ["c", "m", "mm", "cpp", "cc", "cxx"].contains($0.pathExtension) }.count
+                let language: Language = swiftCount > 0 && cCount > 0 ? .unknown : (swiftCount > 0 ? .swift : (cCount > 0 ? .c : .unknown))
+                if language == .unknown {
+                    // A target mixing Swift and C is not something SwiftPM allows either; say so rather than guess.
+                    log("dep-build: \(entry.pin.identity)/\(target.name): \(swiftCount) Swift and \(cCount) C source(s) in one target; not supported")
+                    continue
+                }
+                let inc = target.path.map { entry.dir.appendingPathComponent($0, isDirectory: true).appendingPathComponent("include", isDirectory: true) }
+                    ?? entry.dir.appendingPathComponent("Sources/\(target.name)/include", isDirectory: true)
+                units.append(Unit(package: entry.pin.identity, packageDir: entry.dir, target: target, sources: files.sorted { $0.path < $1.path },
+                                  language: language, includeDir: FileManager.default.fileExists(atPath: inc.path) ? inc : nil))
             }
         }
         if units.isEmpty {
@@ -82,6 +104,7 @@ enum PackageBuilder {
         }
 
         var built = Built(modulesDir: modulesDir)
+        var cModules: [String: BuiltC] = [:]
         for u in units {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
             var common = ["-target", "arm64-apple-ios15.0", "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
@@ -97,8 +120,22 @@ enum PackageBuilder {
                     }
                 }
             }
-            log("dep-build: \(u.package)/\(u.target.name): \(u.sources.count) source(s)")
+            log("dep-build: \(u.package)/\(u.target.name): \(u.sources.count) source(s), \(u.language == .c ? "C" : "Swift")")
+            if u.language == .c {
+                let builtC = try buildC(u, modulesDir: modulesDir, objsDir: objsDir, tools: t, cModules: cModules, log: log)
+                cModules[u.target.name] = builtC
+                for o in builtC.objects { built.objects.append(o) }
+                built.modules.append(u.target.name)
+                continue
+            }
             let sources = u.sources.map { $0.path }
+            // A Swift target that depends on a C target in the same package imports it through the generated
+            // module map, so that map and its include directory go on the clang importer's search path.
+            for d in u.target.deps where !d.hasPrefix("product:") {
+                if let cm = cModules[d] {
+                    common += ["-Xcc", "-fmodule-map-file=\(cm.mapPath.path)", "-Xcc", "-I", "-Xcc", cm.includeDir.path]
+                }
+            }
             var moduleArgs = ["swift-frontend", "-emit-module", "-parse-as-library"] + common + ["-emit-module-path", modulePath.path] + sources
             var (rc, out) = sw(moduleArgs)
             if rc != 0 {
@@ -116,6 +153,39 @@ enum PackageBuilder {
         }
         log("dep-build: \(built.modules.count) module(s) from \(pins.count) package(s): \(built.modules.joined(separator: ", "))")
         return built
+    }
+
+    /// Builds a package's C target: one object per source, plus a module map so Swift targets that depend on it
+    /// can `import` it. This is the same shape SwiftPM uses: the target's public headers as an umbrella
+    /// directory.
+    private static func buildC(_ u: Unit, modulesDir: URL, objsDir: URL, tools t: ToolRunner, cModules: [String: BuiltC], log: (String) -> Void) throws -> BuiltC {
+        let fm = FileManager.default
+        let mapDir = modulesDir.appendingPathComponent("\(u.target.name).mapdir", isDirectory: true)
+        try? fm.createDirectory(at: mapDir, withIntermediateDirectories: true)
+        let includeDir = u.includeDir ?? u.sources[0].deletingLastPathComponent()
+        let map = mapDir.appendingPathComponent("module.modulemap")
+        let text = "module \(u.target.name) {\n    umbrella \"\(includeDir.path)\"\n    export *\n}\n"
+        do { try text.write(to: map, atomically: true, encoding: .utf8) }
+        catch { throw ZipError("package \(u.package) target \(u.target.name): could not write a module map") }
+        var objects: [URL] = []
+        for src in u.sources {
+            let obj = objsDir.appendingPathComponent("\(u.target.name)-\(src.deletingPathExtension().lastPathComponent).o")
+            var args = ["-target", "arm64-apple-ios15.0", "-isysroot", t.sdk, "-resource-dir", t.resourceDir,
+                        "-O1", "-Wno-everything", "-fmodules-disable-diagnostic-validation",
+                        "-I", includeDir.path]
+            // C targets may depend on other C targets; their headers are what the include path is for.
+            for d in u.target.deps where !d.hasPrefix("product:") {
+                if let cm = cModules[d] { args += ["-I", cm.includeDir.path] }
+            }
+            args += ["-c", src.path, "-o", obj.path]
+            let (rc, out) = t.cc(args)
+            if rc != 0 {
+                throw ZipError(failure(package: u.package, target: u.target.name, phase: "C object (\(src.lastPathComponent))", output: out))
+            }
+            objects.append(obj)
+        }
+        log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s), module map written")
+        return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
     }
 
     /// The first line of a compiler failure that names something, so the log says which package failed and why
