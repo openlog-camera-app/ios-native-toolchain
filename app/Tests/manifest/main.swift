@@ -23,6 +23,13 @@ if !lines.contains(where: { $0.contains("requirement=range 2.60.0..<3.0.0") }) {
 if !lines.contains(where: { $0.contains("requirement=upToNextMajor 1.1.0") }) { failures.append("missing .upToNextMajor form") }
 if !lines.contains(where: { $0.contains("requirement=revision 0123456789ab") }) { failures.append("missing revision requirement") }
 if !lines.contains(where: { $0.contains("local path") }) { failures.append("missing the local path dependency") }
+// Targets and products, for the build stage.
+let tscan = PackageManifest.scanTargets(text: (try? String(contentsOfFile: CommandLine.arguments[1] + "/Package.swift", encoding: .utf8)) ?? "")
+if tscan.products["FixtureLib"] != ["FixtureCore"] { failures.append("product FixtureLib should map to FixtureCore, got \(String(describing: tscan.products["FixtureLib"]))") }
+if !tscan.targets.contains(where: { $0.name == "FixtureExtra" && $0.deps.contains("FixtureCore") && $0.deps.contains("product:Logging") }) {
+    failures.append("FixtureExtra should depend on FixtureCore and product:Logging")
+}
+if !tscan.targets.contains(where: { $0.name == "FixtureTests" && $0.kind == "testTarget" }) { failures.append("testTarget not detected") }
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
 for f in failures { print("manifesttest: FAIL " + f) }
 exit(1)

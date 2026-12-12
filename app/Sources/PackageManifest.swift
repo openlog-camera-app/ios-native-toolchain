@@ -96,6 +96,123 @@ enum PackageManifest {
         return scan
     }
 
+    // MARK: - targets and products
+
+    struct TargetInfo {
+        var name: String
+        var kind: String
+        var line: Int
+        var path: String?
+        var sources: [String] = []
+        /// Target names in the same package, or "product:NAME" for a product of another package.
+        var deps: [String] = []
+    }
+
+    struct TargetScan {
+        var targets: [TargetInfo] = []
+        var products: [String: [String]] = [:]
+    }
+
+    /// Reads the `products:` and `targets:` declarations. Same rule as the dependency scan: text only, and
+    /// anything unreadable is reported rather than guessed at.
+    static func scanTargets(text: String) -> TargetScan {
+        let toks = tokenize(text)
+        var out = TargetScan()
+        var i = 0
+        while i < toks.count {
+            guard case .punct(".", _) = toks[i], i + 2 < toks.count, toks[i + 1].isIdent, toks[i + 2].text == "(" else {
+                i += 1
+                continue
+            }
+            let kind = toks[i + 1].text
+            let known = ["library", "executable", "target", "executableTarget", "testTarget", "binaryTarget", "plugin", "systemLibrary", "macro"]
+            guard known.contains(kind) else { i += 1; continue }
+            var depth = 0
+            var j = i + 2
+            var inner: [Tok] = []
+            while j < toks.count {
+                if toks[j].isOpen { depth += 1 }
+                else if toks[j].isClose {
+                    depth -= 1
+                    if depth == 0 { break }
+                }
+                if depth >= 1 && j > i + 2 { inner.append(toks[j]) }
+                j += 1
+            }
+            let args = splitArguments(inner)
+            func label(_ want: String) -> [Tok]? {
+                for a in args where a.count >= 2 && a[0].isIdent && a[1].text == ":" {
+                    if a[0].text == want { return Array(a.dropFirst(2)) }
+                }
+                return nil
+            }
+            let name = label("name").flatMap { singleString($0) } ?? "(unnamed)"
+            if kind == "library" || kind == "executable" {
+                let targets = label("targets").map { arrayStrings($0) } ?? []
+                out.products[name] = targets
+            } else {
+                var t = TargetInfo(name: name, kind: kind, line: toks[i].line)
+                t.path = label("path").flatMap { singleString($0) }
+                t.sources = label("sources").map { arrayStrings($0) } ?? []
+                t.deps = label("dependencies").map { dependencyNames($0) } ?? []
+                out.targets.append(t)
+            }
+            i = j + 1
+        }
+        return out
+    }
+
+    private static func singleString(_ toks: [Tok]) -> String? {
+        let t = toks.filter { $0.text != ":" }
+        if t.count == 1, t[0].isString { return t[0].text }
+        return nil
+    }
+
+    /// Elements of a `[...]` argument, split at top-level commas.
+    private static func arrayElements(_ toks: [Tok]) -> [[Tok]] {
+        var t = toks
+        if t.first?.text == "[" { t.removeFirst() }
+        if t.last?.text == "]" { t.removeLast() }
+        var out: [[Tok]] = []
+        var cur: [Tok] = []
+        var depth = 0
+        for tok in t {
+            if tok.isOpen { depth += 1 }
+            else if tok.isClose { depth -= 1 }
+            if depth == 0 && tok.isComma { out.append(cur); cur = []; continue }
+            cur.append(tok)
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
+    }
+
+    private static func arrayStrings(_ toks: [Tok]) -> [String] {
+        arrayElements(toks).compactMap { singleString($0) }
+    }
+
+    /// A dependencies array: plain names, `.target(name:)`, `.byName(name:)`, `.product(name:package:)`.
+    private static func dependencyNames(_ toks: [Tok]) -> [String] {
+        var out: [String] = []
+        for el in arrayElements(toks) {
+            if let s = singleString(el) { out.append(s); continue }
+            var e = el
+            if e.first?.text == "." { e.removeFirst() }
+            guard let kind = e.first, kind.isIdent else { continue }
+            let isProduct = kind.text == "product"
+            var name: String?
+            var k = 1
+            while k < e.count {
+                if e[k].isIdent, k + 1 < e.count, e[k].text == "name", e[k + 1].text == ":", k + 2 < e.count {
+                    name = e[k + 2].text
+                    break
+                }
+                k += 1
+            }
+            if let n = name { out.append(isProduct ? "product:" + n : n) }
+        }
+        return out
+    }
+
     // MARK: - entry point
 
     static func report(projectRoot: URL, log: (String) -> Void) {

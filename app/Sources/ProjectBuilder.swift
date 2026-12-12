@@ -28,7 +28,7 @@ enum ProjectBuilder {
             throw ZipError("dependency resolution failed: " + depGraph.failed.joined(separator: "; "))
         }
         if !depGraph.pins.isEmpty {
-            throw ZipError("this project needs \(depGraph.pins.count) Swift package(s). They were resolved and fetched, but building package sources is not in this version yet, so the app cannot be linked against them.")
+            log("deps: \(depGraph.pins.count) package(s) resolved; they are built before the app compiles")
         }
         var plan = plan
         if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
@@ -147,6 +147,14 @@ enum ProjectBuilder {
             try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
             var cacheCleared = false
             log("module cache: \(cacheBase.path)")
+            // Packages first, in their own dependency order, so the app can be compiled against their modules.
+            var depModulesDir: URL? = nil
+            var depObjects: [URL] = []
+            if !depGraph.pins.isEmpty {
+                let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, log: log)
+                depModulesDir = builtDeps.modulesDir
+                depObjects = builtDeps.objects
+            }
             // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
             // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
             // never the whole set, and a probe that fails without a loader diagnostic is treated as
@@ -201,6 +209,7 @@ enum ProjectBuilder {
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+            if let md = depModulesDir { sargs += ["-I", md.path] }
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += compileSources.map { $0.path }
@@ -251,7 +260,7 @@ enum ProjectBuilder {
         // sideload tool to replace it; without the padding an in-place signer has nowhere to write.
         var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
                      "-adhoc_codesign", "-headerpad_max_install_names",
-                     "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
+                     "-o", exe] + objs + depObjects.map { $0.path } + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
         // Framework search path. Without it every -framework, including the ones Swift autolinks, is
         // "auto-linked framework not found".
         largs += ["-F", t.sdk + "/System/Library/Frameworks"]

@@ -314,9 +314,14 @@ enum DependencyResolver {
         return base.appendingPathComponent("oddeps", isDirectory: true)
     }
 
+    /// Where a pin's source lives once fetched. Deterministic, so the builder can find it without a map.
+    static func directory(for pin: Pin) -> URL {
+        depsRoot.appendingPathComponent("\(pin.identity.lowercased())-\(pin.tag)", isDirectory: true)
+    }
+
     private static func fetchedDirectory(for pin: Pin, log: (String) -> Void) throws -> URL {
         let fm = FileManager.default
-        let dest = depsRoot.appendingPathComponent("\(pin.identity.lowercased())-\(pin.tag)", isDirectory: true)
+        let dest = DependencyResolver.directory(for: pin)
         if fm.fileExists(atPath: dest.appendingPathComponent("Package.swift").path) { return dest }
         let (owner, repo) = try repositoryParts(from: pin.url)
         guard let zipURL = URL(string: "https://codeload.github.com/\(owner)/\(repo)/zip/\(pin.tag)") else {

@@ -16,7 +16,13 @@ let package = Package(
         .package(url: "https://github.com/example/multi-line.git",
                  revision: "0123456789abcdef0123456789abcdef01234567"),
     ],
+    products: [
+        .library(name: "FixtureLib", targets: ["FixtureCore"]),
+    ],
     targets: [
+        .target(name: "FixtureCore", dependencies: []),
+        .target(name: "FixtureExtra", dependencies: ["FixtureCore", .product(name: "Logging", package: "swift-log")]),
+        .testTarget(name: "FixtureTests", dependencies: ["FixtureCore"]),
         .binaryTarget(name: "Prebuilt", url: "https://example.com/x.zip", checksum: "abc"),
     ]
 )
