@@ -42,18 +42,16 @@ enum PackageManifest {
         var isIdent: Bool { if case .ident = self { return true }; return false }
     }
 
-    // MARK: - entry point
+    struct Scan {
+        var dependencies: [Dependency] = []
+        var problems: [(line: Int, reason: String)] = []
+        var unsupported: [(name: String, line: Int)] = []
+        var remoteCount: Int { dependencies.filter { $0.url != nil }.count }
+        var localCount: Int { dependencies.filter { $0.path != nil }.count }
+    }
 
-    static func report(projectRoot: URL, log: (String) -> Void) {
-        let manifest = projectRoot.appendingPathComponent("Package.swift")
-        guard FileManager.default.fileExists(atPath: manifest.path) else {
-            log("deps: no Package.swift in this project")
-            return
-        }
-        guard let text = try? String(contentsOf: manifest, encoding: .utf8) else {
-            log("deps: Package.swift exists but could not be read as text")
-            return
-        }
+    /// Reads a manifest from text. Nothing is executed: `.package(...)` calls are parsed as arguments.
+    static func scan(text: String) -> Scan {
         let toks = tokenize(text)
         var deps: [Dependency] = []
         var problems: [(Int, String)] = []
@@ -91,8 +89,26 @@ enum PackageManifest {
             }
             i += 1
         }
-        let remote = deps.filter { $0.url != nil }.count
-        let local = deps.filter { $0.path != nil }.count
+        var scan = Scan()
+        scan.dependencies = deps
+        scan.problems = problems.map { (line: $0.0, reason: $0.1) }
+        scan.unsupported = unsupported.map { (name: $0.0, line: $0.1) }
+        return scan
+    }
+
+    // MARK: - entry point
+
+    static func report(projectRoot: URL, log: (String) -> Void) {
+        guard let text = manifestText(projectRoot: projectRoot) else {
+            log("deps: no readable Package.swift in this project")
+            return
+        }
+        let scan = PackageManifest.scan(text: text)
+        let deps = scan.dependencies
+        let problems = scan.problems
+        let unsupported = scan.unsupported
+        let remote = scan.remoteCount
+        let local = scan.localCount
         log("deps: Package.swift declares \(remote) remote package(s), \(local) local, \(problems.count) unreadable declaration(s)")
         let pins = readResolved(projectRoot: projectRoot, log: log)
         for d in deps {
@@ -105,8 +121,8 @@ enum PackageManifest {
             }
             log("dep: \(d.identity ?? d.path ?? "?") \(d.url ?? "local path") requirement=\(d.requirement) resolved=\(resolved) (manifest line \(d.line))")
         }
-        for (line, why) in problems {
-            log("deps: CANNOT READ the dependency declaration at Package.swift:\(line): \(why)")
+        for p in problems {
+            log("deps: CANNOT READ the dependency declaration at Package.swift:\(p.line): \(p.reason)")
         }
         for (name, line) in unsupported {
             log("deps: unsupported: \(name) at Package.swift:\(line) (not supported by this builder)")
@@ -114,6 +130,13 @@ enum PackageManifest {
         if !problems.isEmpty {
             log("deps: \(problems.count) declaration(s) above could not be read; a dependency held in a variable or built by a helper function cannot be resolved without running the manifest, which this builder never does")
         }
+    }
+
+    /// The manifest's text, or nil when there is none. Read only; never evaluated.
+    static func manifestText(projectRoot: URL) -> String? {
+        let manifest = projectRoot.appendingPathComponent("Package.swift")
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
+        return try? String(contentsOf: manifest, encoding: .utf8)
     }
 
     private static func identity(of url: String?) -> String? {

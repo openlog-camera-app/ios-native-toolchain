@@ -74,6 +74,9 @@ enum NativeBuilder {
         try SDKManager.ensure(log: log)
         let plan = ProjectScanner.scan(dir)
         PackageManifest.report(projectRoot: plan.root, log: log)
+        let depGraph = try DependencyResolver.resolve(projectRoot: plan.root, log: log)
+        if !depGraph.failed.isEmpty { throw ZipError("dependency resolution failed: " + depGraph.failed.joined(separator: "; ")) }
+        if !depGraph.pins.isEmpty { throw ZipError("this project needs \(depGraph.pins.count) Swift package(s); building package sources is not in this version yet") }
         log("project: \(plan.name) [\(plan.kind)] bundle=\(plan.bundleID) min iOS \(plan.minOS); \(plan.sources.count + plan.libs.reduce(0) { $0 + $1.sources.count }) C/ObjC, \(plan.swiftSources.count) Swift, \(plan.storyboards.count) storyboard/xib, \(plan.xcassets.count) asset catalog(s)")
         if !plan.swiftSources.isEmpty { _ = SwiftStdlibModule.prepare(log: log) }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("pbuild-\(UUID().uuidString.prefix(6))")

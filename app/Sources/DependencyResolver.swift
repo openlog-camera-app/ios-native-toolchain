@@ -1,0 +1,374 @@
+import Foundation
+import Security
+
+/// Where the optional GitHub token lives. Keychain only: it is never written to a plist, a file, the log or a
+/// report, and the unauthenticated path is the default and works on its own.
+enum GitHubToken {
+    private static let service = "dev.nativeipa.github-token"
+    private static let account = "github"
+
+    static var current: String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: account,
+                                kSecReturnData as String: true,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let d = out as? Data, let s = String(data: d, encoding: .utf8),
+              !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func store(_ token: String?) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: service,
+                                kSecAttrAccount as String: account]
+        SecItemDelete(q as CFDictionary)
+        guard let t = token?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty,
+              let d = t.data(using: .utf8) else { return }
+        var add = q
+        add[kSecValueData as String] = d
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        _ = SecItemAdd(add as CFDictionary, nil)
+    }
+}
+
+/// Stage 1 of package-dependency support: resolve every declared dependency to one exact tag and commit,
+/// download its source, and walk its own dependencies. Nothing from a package is ever executed: manifests are
+/// read as text, and the only network calls are the tag list and the archive download.
+enum DependencyResolver {
+    struct Pin: Codable {
+        var identity: String
+        var url: String
+        var tag: String
+        var sha: String
+        var depth: Int
+    }
+
+    struct Graph {
+        var pins: [Pin] = []
+        var failed: [String] = []
+    }
+
+    enum ResolveError: LocalizedError {
+        case message(String)
+        var errorDescription: String? { if case .message(let m) = self { return m }; return nil }
+    }
+
+    static let maxDepth = 8
+
+    // MARK: - entry point
+
+    /// Resolves and fetches the graph, then compares it with the recorded pins. Throws rather than returning a
+    /// partial graph: a half-resolved dependency set is exactly the kind of quiet wrong answer this toolchain
+    /// no longer ships.
+    static func resolve(projectRoot: URL, log: (String) -> Void) throws -> Graph {
+        guard let text = PackageManifest.manifestText(projectRoot: projectRoot) else { return Graph() }
+        let rootScan = PackageManifest.scan(text: text)
+        if !rootScan.problems.isEmpty {
+            let first = rootScan.problems[0]
+            throw ResolveError.message("the project's Package.swift cannot be read at line \(first.line): \(first.reason). A dependency declared through a variable or a helper function cannot be resolved without running the manifest, and this builder never runs package code.")
+        }
+        let remote = rootScan.dependencies.filter { $0.url != nil }
+        if remote.isEmpty {
+            log("deps: no remote package dependencies to resolve")
+            return Graph()
+        }
+        log("deps: resolving \(remote.count) remote package(s)")
+        var graph = Graph()
+        var seen = Set<String>()
+        var queue: [(DependencyRef, Int)] = remote.map { (DependencyRef(url: $0.url ?? "", requirement: $0.requirement, identity: $0.identity ?? "?"), 1) }
+        var index = 0
+        while index < queue.count {
+            let (ref, depth) = queue[index]
+            index += 1
+            let key = ref.identity.lowercased()
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            if depth > maxDepth {
+                graph.failed.append("\(ref.identity): dependency depth exceeds \(maxDepth)")
+                log("deps: \(ref.identity) is deeper than \(maxDepth); stopped")
+                continue
+            }
+            do {
+                let pin = try resolveOne(ref, depth: depth, log: log)
+                graph.pins.append(pin)
+                log("dep: \(pin.identity) tag=\(pin.tag) sha=\(String(pin.sha.prefix(12))) depth=\(depth)")
+                // read the fetched manifest and queue its own dependencies
+                let dir = try fetchedDirectory(for: pin, log: log)
+                if let depText = PackageManifest.manifestText(projectRoot: dir) {
+                    let sub = PackageManifest.scan(text: depText)
+                    if !sub.problems.isEmpty {
+                        let p = sub.problems[0]
+                        log("deps: \(pin.identity) has a manifest line \(p.line) that cannot be read: \(p.reason)")
+                        graph.failed.append("\(pin.identity): \(p.reason)")
+                    }
+                    for d in sub.dependencies where d.url != nil {
+                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement, identity: d.identity ?? "?"), depth + 1))
+                    }
+                    if !sub.unsupported.isEmpty {
+                        for u in sub.unsupported {
+                            log("deps: \(pin.identity) declares a \(u.name) (line \(u.line)); that is not supported")
+                        }
+                    }
+                }
+            } catch {
+                graph.failed.append("\(ref.identity): \(error.localizedDescription)")
+                log("deps: FAILED \(ref.identity): \(error.localizedDescription)")
+            }
+        }
+        log("deps: graph: \(graph.pins.count) package(s) resolved, \(graph.failed.count) failure(s)")
+        try checkPins(projectRoot: projectRoot, graph: graph, log: log)
+        return graph
+    }
+
+    private struct DependencyRef {
+        var url: String
+        var requirement: String
+        var identity: String
+    }
+
+    // MARK: - one dependency
+
+    private static func resolveOne(_ ref: DependencyRef, depth: Int, log: (String) -> Void) throws -> Pin {
+        let (owner, repo) = try repositoryParts(from: ref.url)
+        if ref.requirement.hasPrefix("branch ") {
+            throw ResolveError.message("a branch requirement is refused: a moving branch makes the build unreproducible. Use a version or a revision.")
+        }
+        var tag: String
+        var sha: String
+        if ref.requirement.hasPrefix("revision ") {
+            sha = String(ref.requirement.dropFirst("revision ".count))
+            tag = sha
+            log("deps: \(ref.identity) pinned to revision \(String(sha.prefix(12)))")
+        } else {
+            let tags = try fetchTags(owner: owner, repo: repo, log: log)
+            guard !tags.isEmpty else { throw ResolveError.message("no version tags on \(owner)/\(repo)") }
+            guard let picked = selectTag(tags: tags, requirement: ref.requirement) else {
+                throw ResolveError.message("no tag on \(owner)/\(repo) satisfies \(ref.requirement); saw \(tags.prefix(5).map { $0.name }.joined(separator: ", ")) and \(tags.count) more")
+            }
+            tag = picked.name
+            sha = picked.sha
+        }
+        return Pin(identity: ref.identity, url: ref.url, tag: tag, sha: sha, depth: depth)
+    }
+
+    private static func repositoryParts(from url: String) throws -> (String, String) {
+        var s = url
+        for prefix in ["https://github.com/", "http://github.com/", "git@github.com:"] where s.hasPrefix(prefix) {
+            s = String(s.dropFirst(prefix.count))
+        }
+        if s.hasSuffix(".git") { s.removeLast(4) }
+        while s.hasSuffix("/") { s.removeLast() }
+        let parts = s.split(separator: "/").map(String.init)
+        guard parts.count >= 2 else {
+            throw ResolveError.message("\(url) is not a GitHub repository URL; only GitHub is supported")
+        }
+        return (parts[0], parts[1])
+    }
+
+    // MARK: - semver
+
+    struct SemVer: Comparable {
+        var major: Int, minor: Int, patch: Int
+        var prerelease: String?
+
+        static func parse(_ s: String) -> SemVer? {
+            var t = s
+            if t.hasPrefix("v") { t.removeFirst() }
+            var pre: String?
+            if let i = t.firstIndex(where: { $0 == "-" || $0 == "+" }) {
+                pre = String(t[i...])
+                t = String(t[..<i])
+            }
+            let parts = t.split(separator: ".").map(String.init)
+            guard parts.count == 3, let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]) else { return nil }
+            return SemVer(major: a, minor: b, patch: c, prerelease: pre)
+        }
+        static func < (l: SemVer, r: SemVer) -> Bool {
+            if l.major != r.major { return l.major < r.major }
+            if l.minor != r.minor { return l.minor < r.minor }
+            if l.patch != r.patch { return l.patch < r.patch }
+            switch (l.prerelease, r.prerelease) {
+            case (nil, nil): return false
+            case (nil, _): return false      // a release outranks its prereleases
+            case (_, nil): return true
+            case (let a?, let b?): return a < b
+            }
+        }
+        static func == (l: SemVer, r: SemVer) -> Bool {
+            l.major == r.major && l.minor == r.minor && l.patch == r.patch && l.prerelease == r.prerelease
+        }
+    }
+
+    private struct Tag { var name: String; var sha: String; var version: SemVer }
+
+    /// SwiftPM's rules, as far as a tag list can express them.
+    private static func selectTag(tags: [Tag], requirement: String) -> Tag? {
+        let released = tags.filter { $0.version.prerelease == nil }.sorted { $0.version > $1.version }
+        let candidates = released.isEmpty ? tags.sorted { $0.version > $1.version } : released
+        let words = requirement.split(separator: " ").map(String.init)
+        guard words.count >= 2, let base = SemVer.parse(words[1]) else { return candidates.first }
+        switch words[0] {
+        case "exact":
+            return candidates.first { $0.version == base }
+        case "from", "upToNextMajor":
+            return candidates.first { $0.version >= base && $0.version.major == base.major }
+        case "upToNextMinor":
+            return candidates.first { $0.version >= base && $0.version.major == base.major && $0.version.minor == base.minor }
+        case "range":
+            let bits = words[1].split(separator: "..<")
+            if bits.count == 2, let hi = SemVer.parse(String(bits[1])) {
+                return candidates.first { $0.version >= base && $0.version < hi }
+            }
+            return candidates.first { $0.version >= base }
+        case "revision", "branch":
+            return nil
+        default:
+            return candidates.first { $0.version >= base && $0.version.major == base.major }
+        }
+    }
+
+    // MARK: - network
+
+    private static func fetchTags(owner: String, repo: String, log: (String) -> Void) throws -> [Tag] {
+        var out: [Tag] = []
+        for page in 1...3 {
+            guard let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/tags?per_page=100&page=\(page)") else { break }
+            let (data, response) = try get(url, log: log)
+            guard response.statusCode == 200 else {
+                throw ResolveError.message("the GitHub tag list for \(owner)/\(repo) returned HTTP \(response.statusCode)")
+            }
+            guard let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw ResolveError.message("the GitHub tag list for \(owner)/\(repo) was not JSON")
+            }
+            for item in list {
+                guard let name = item["name"] as? String,
+                      let commit = item["commit"] as? [String: Any],
+                      let sha = commit["sha"] as? String,
+                      let v = SemVer.parse(name) else { continue }
+                out.append(Tag(name: name, sha: sha, version: v))
+            }
+            if list.count < 100 { break }
+        }
+        return out
+    }
+
+    /// One GET. The token, when there is one, only ever goes into the request headers.
+    private static func get(_ url: URL, log: (String) -> Void) throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("NativeIPA", forHTTPHeaderField: "User-Agent")
+        if let token = GitHubToken.current {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        var result: (Data, HTTPURLResponse)?
+        var failure: Error?
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            if let error { failure = error }
+            else if let data, let http = response as? HTTPURLResponse { result = (data, http) }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        if let failure { throw ResolveError.message("network error: \(failure.localizedDescription)") }
+        guard let (data, http) = result else { throw ResolveError.message("no response") }
+        let remaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining") ?? "?"
+        if http.statusCode == 403 || http.statusCode == 429 || remaining == "0" {
+            let who = GitHubToken.current == nil ? "unauthenticated (60 requests an hour)" : "with your token"
+            throw ResolveError.message("GitHub's API rate limit was reached \(who). Add a token in Settings to raise the limit; nothing was written to the log.")
+        }
+        return (data, http)
+    }
+
+    private static func download(_ url: URL, log: (String) -> Void) throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
+        request.setValue("NativeIPA", forHTTPHeaderField: "User-Agent")
+        if let token = GitHubToken.current {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        var result: (Data, URLResponse)?
+        var failure: Error?
+        let sem = DispatchSemaphore(value: 0)
+        URLSession.shared.downloadTask(with: request) { location, response, error in
+            if let error { failure = error }
+            else if let location, let response, let d = try? Data(contentsOf: location) { result = (d, response) }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        if let failure { throw ResolveError.message("download failed: \(failure.localizedDescription)") }
+        guard let (data, response) = result else { throw ResolveError.message("empty download") }
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw ResolveError.message("download returned HTTP \(http.statusCode)")
+        }
+        return data
+    }
+
+    // MARK: - fetch and extract
+
+    private static var depsRoot: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("oddeps", isDirectory: true)
+    }
+
+    private static func fetchedDirectory(for pin: Pin, log: (String) -> Void) throws -> URL {
+        let fm = FileManager.default
+        let dest = depsRoot.appendingPathComponent("\(pin.identity.lowercased())-\(pin.tag)", isDirectory: true)
+        if fm.fileExists(atPath: dest.appendingPathComponent("Package.swift").path) { return dest }
+        let (owner, repo) = try repositoryParts(from: pin.url)
+        guard let zipURL = URL(string: "https://codeload.github.com/\(owner)/\(repo)/zip/\(pin.tag)") else {
+            throw ResolveError.message("bad archive URL for \(pin.identity)")
+        }
+        let data = try download(zipURL, log: log)
+        try fm.createDirectory(at: depsRoot, withIntermediateDirectories: true)
+        let tmpZip = depsRoot.appendingPathComponent("\(pin.identity)-\(pin.tag).zip")
+        try data.write(to: tmpZip)
+        defer { try? fm.removeItem(at: tmpZip) }
+        // One top-level directory is what a source archive from GitHub has; anything else is not one.
+        let reader = try ZipReader(url: tmpZip)
+        let tops = Set(reader.entries.map { $0.name.split(separator: "/").first.map(String.init) ?? "" })
+        if tops.count != 1 || tops.first?.isEmpty == true {
+            throw ResolveError.message("the archive for \(pin.identity) has \(tops.count) top-level entries, not one")
+        }
+        let tmpDir = depsRoot.appendingPathComponent("tmp-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let summary = try reader.extract(to: tmpDir, limits: .sourceArchive)
+        let inner = tmpDir.appendingPathComponent(tops.first!, isDirectory: true)
+        guard fm.fileExists(atPath: inner.appendingPathComponent("Package.swift").path) else {
+            try? fm.removeItem(at: tmpDir)
+            throw ResolveError.message("the archive for \(pin.identity) has no Package.swift at its root")
+        }
+        try? fm.removeItem(at: dest)
+        try fm.moveItem(at: inner, to: dest)
+        try? fm.removeItem(at: tmpDir)
+        log("dep: \(pin.identity) fetched \(summary.files) file(s), \(summary.bytes) bytes")
+        return dest
+    }
+
+    // MARK: - pins
+
+    private static func lockURL(projectRoot: URL) -> URL {
+        let h = projectRoot.path.utf8.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        return depsRoot.appendingPathComponent("lock-\(String(h, radix: 16)).json")
+    }
+
+    private static func checkPins(projectRoot: URL, graph: Graph, log: (String) -> Void) throws {
+        let fm = FileManager.default
+        let url = lockURL(projectRoot: projectRoot)
+        var previous: [String: Pin] = [:]
+        if let d = try? Data(contentsOf: url),
+           let list = try? JSONDecoder().decode([Pin].self, from: d) {
+            for p in list { previous[p.identity.lowercased()] = p }
+        }
+        for pin in graph.pins {
+            if let old = previous[pin.identity.lowercased()], old.sha != pin.sha {
+                throw ResolveError.message("\(pin.identity) resolved to a different commit than last time: \(old.tag) (\(String(old.sha.prefix(12)))) became \(pin.tag) (\(String(pin.sha.prefix(12)))). Refusing to build; nothing was written.")
+            }
+        }
+        try? fm.createDirectory(at: depsRoot, withIntermediateDirectories: true)
+        if let d = try? JSONEncoder().encode(graph.pins) { try? d.write(to: url) }
+        log("deps: pins recorded for \(graph.pins.count) package(s)")
+    }
+}

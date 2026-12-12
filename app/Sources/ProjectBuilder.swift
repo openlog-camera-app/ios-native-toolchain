@@ -20,8 +20,16 @@ enum ProjectBuilder {
             if plan.sources.isEmpty { throw ZipError("This project is Swift-only; the on-device Swift compiler is not bundled in this build.") }
         }
         for n in plan.notes { log("note: " + n) }
-        // Stage 0 of dependency support: report what the project declares. Read-only, no network, no build.
+        // Dependency support, stages 0 and 1: report what the project declares, then resolve each dependency to
+        // an exact tag and commit and fetch its source. Building them is stage 2 and is not in this version.
         PackageManifest.report(projectRoot: plan.root, log: log)
+        let depGraph = try DependencyResolver.resolve(projectRoot: plan.root, log: log)
+        if !depGraph.failed.isEmpty {
+            throw ZipError("dependency resolution failed: " + depGraph.failed.joined(separator: "; "))
+        }
+        if !depGraph.pins.isEmpty {
+            throw ZipError("this project needs \(depGraph.pins.count) Swift package(s). They were resolved and fetched, but building package sources is not in this version yet, so the app cannot be linked against them.")
+        }
         var plan = plan
         if let v = Double(plan.minOS.split(separator: ".").prefix(2).joined(separator: ".")), v < 12.0 { log("min iOS \(plan.minOS) raised to 12.0"); plan.minOS = "12.0" }
         // The shipped Swift modules are emitted at a fixed target. A project that asks for an older
