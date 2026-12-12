@@ -29,6 +29,14 @@ for F in $D/System/Library/Frameworks/*.framework; do
   [ -d "$F" ] || continue
   b=$(basename "$F" .framework)
   if ! ls "$F"/*.tbd >/dev/null 2>&1; then
+    # Some frameworks keep their stub only under System/Cryptexes in the SDK (WebKit, JavaScriptCore,
+    # CoreAudioTypes and a few others). The real stub is there and has the symbols, so use it.
+    CX="$D/System/Cryptexes/OS/System/Library/Frameworks/$b.framework/$b.tbd"
+    if [ -f "$CX" ]; then
+      cp "$CX" "$F/$b.tbd"
+      echo "cryptex tbd: $b (stub taken from System/Cryptexes)"
+      continue
+    fi
     cat > "$F/$b.tbd" <<TBD
 --- !tapi-tbd
 tbd-version:     4
