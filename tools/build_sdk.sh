@@ -38,6 +38,18 @@ SYMALL=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$SDK" 2>/de
 echo "== __isPlatformVersionAtLeast anywhere in the SDK: ${SYMALL:-<none>}"
 echo "== usr/lib/system-ish entries: $( { ls -d "$SDK"/usr/lib/*system* "$SDK"/usr/lib/*System* 2>/dev/null || true; } | head -8 | tr '\n' ' ')"
 echo "== libswiftCore declares stdlib_isOSVersionAtLeast: $( { grep -c 'stdlib_isOSVersionAtLeast' "$D/usr/lib/swift/libswiftCore.tbd" 2>/dev/null || true; } )"
+# No stub in the SDK declares __isPlatformVersionAtLeast (the line above proves it), yet Swift's inlinable
+# availability helper calls it. clang adds compiler-rt to every device link implicitly and that is where the
+# function lives, so ship the archive and prove it carries the symbol before relying on it.
+CRDIR=$( { ls -d "$TC"/lib/clang/*/lib/darwin 2>/dev/null || true; } | head -1)
+if [ -n "$CRDIR" ] && [ -f "$CRDIR/libclang_rt.ios.a" ]; then
+  mkdir -p "$D/clang/lib/darwin"
+  cp "$CRDIR/libclang_rt.ios.a" "$D/clang/lib/darwin/"
+  echo "== compiler-rt: libclang_rt.ios.a $(du -h "$D/clang/lib/darwin/libclang_rt.ios.a" | cut -f1) copied from $CRDIR"
+  echo "== compiler-rt defines __isPlatformVersionAtLeast: $( { nm -gU "$D/clang/lib/darwin/libclang_rt.ios.a" 2>/dev/null || true; } | grep -c '__isPlatformVersionAtLeast')"
+else
+  echo "== no libclang_rt.ios.a under $TC/lib/clang/*/lib/darwin"
+fi
 SYMSUB=$( { grep -rl --include='*.tbd' '__isPlatformVersionAtLeast' "$D" 2>/dev/null || true; } | head -5)
 echo "== in the shipped subset: ${SYMSUB:-<absent>}"
 for S in $SDK/System/Library/Frameworks/*.framework; do

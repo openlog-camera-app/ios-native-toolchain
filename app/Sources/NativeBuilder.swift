@@ -47,6 +47,10 @@ enum NativeBuilder {
                      "-syslibroot", sdk, "-adhoc_codesign", "-headerpad_max_install_names",
                      "-o", exe] + objs + ["-lSystem", "-lobjc", "-lc++"]
         largs += ["-F", sdk + "/System/Library/Frameworks"]
+        // Same reason as the Swift path: clang links compiler-rt implicitly and we do not.
+        if fm.fileExists(atPath: sdk + "/clang/lib/darwin/libclang_rt.ios.a") {
+            largs += ["-L", sdk + "/clang/lib/darwin", "-lclang_rt.ios"]
+        }
         for fw in req.extraFrameworks { largs += ["-framework", fw] }
         let t1 = Date()
         log("lld link ...")

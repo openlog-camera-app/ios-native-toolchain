@@ -263,6 +263,16 @@ enum ProjectBuilder {
         largs += objs
         // Package objects are linked into the app binary; the packages are static libraries in effect.
         for o in depObjects { largs.append(o.path) }
+        // compiler-rt is what clang adds implicitly to every device link. Without it the inlined Swift
+        // availability helper has no definition for __isPlatformVersionAtLeast: no stub in the SDK declares
+        // that symbol, which the build log proves with a grep and an nm.
+        let crArchive = t.sdk + "/clang/lib/darwin/libclang_rt.ios.a"
+        if fm.fileExists(atPath: crArchive) {
+            largs += ["-L", t.sdk + "/clang/lib/darwin", "-lclang_rt.ios"]
+            log("link: compiler-rt from \(crArchive)")
+        } else {
+            log("WARN compiler-rt is not in the SDK subset; a Swift link may fail on __isPlatformVersionAtLeast")
+        }
         largs += ["-lSystem", "-lobjc", "-lc++"]
         for f in plan.ldFlags where f != "-lc++" && f != "-lobjc" && f != "-lSystem" { largs.append(f) }
         // Framework search path. Without it every -framework, including the ones Swift autolinks, is
