@@ -16,12 +16,12 @@ struct ProjectPlan {
 
     /// A bundle identifier this build can own: the project's if it is one, otherwise one derived from the
     /// name inside a namespace the builder itself never uses.
-    var resolvedBundleID: String {
-        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let valid = !id.isEmpty && id.contains(".") && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
-        if valid { return id }
-        return "dev.nativeipa.built." + ProjectPlan.rfc1034(name)
+    static func resolveBundleID(_ id: String, name: String) -> String {
+        let t = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = !t.isEmpty && t.contains(".") && t.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+        return valid ? t : "dev.nativeipa.built." + rfc1034(name)
     }
+    var resolvedBundleID: String { ProjectPlan.resolveBundleID(bundleID, name: name) }
     var minOS = "15.0"
     var root: URL
     var sources: [URL] = []        // .c .m .mm .cpp .cc
@@ -262,13 +262,13 @@ enum ProjectScanner {
             if let v = str(get("CLANG_ENABLE_OBJC_ARC")) { u.arc = (v.uppercased() == "YES") }
             if let o = get("OTHER_CFLAGS") {
                 let raw = listOf(o).map { $0.replacingOccurrences(of: "\"", with: "") }
-                u.otherFlags = ProjectPlan.withoutUnresolved(raw, label: "OTHER_CFLAGS", notes: &notes)
+                u.otherFlags = ProjectScanner.withoutUnresolved(raw, label: "OTHER_CFLAGS", notes: &notes)
             }
             headerDirs(ctx, get)
             // linker flags (-lfoo, -framework X, -ObjC)
             if let lf = get("OTHER_LDFLAGS") {
                 let raw = listOf(lf).map { $0.replacingOccurrences(of: "\"", with: "") }
-                let a = ProjectPlan.withoutUnresolved(raw, label: "OTHER_LDFLAGS", notes: &notes)
+                let a = ProjectScanner.withoutUnresolved(raw, label: "OTHER_LDFLAGS", notes: &notes)
                 var i = 0
                 while i < a.count {
                     let t = a[i]
