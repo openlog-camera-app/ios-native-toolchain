@@ -218,8 +218,10 @@ enum DependencyResolver {
         case "upToNextMinor":
             return candidates.first { $0.version >= base && $0.version.major == base.major && $0.version.minor == base.minor }
         case "range":
-            let bits = words[1].split(separator: "..<")
-            if bits.count == 2, let hi = SemVer.parse(String(bits[1])) {
+            // components(separatedBy:) rather than split(separator:) with a string separator: the latter is
+            // iOS 16+ on String.
+            let bits = words[1].components(separatedBy: "..<")
+            if bits.count == 2, let hi = SemVer.parse(bits[1]) {
                 return candidates.first { $0.version >= base && $0.version < hi }
             }
             return candidates.first { $0.version >= base }

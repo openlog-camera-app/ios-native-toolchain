@@ -95,6 +95,8 @@ enum ProjectBuilder {
             objs.append(obj)
           }
         }
+        var depModulesDir: URL? = nil
+        var depObjects: [URL] = []
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
             // #Preview only registers a preview, so the whole declaration can go before compiling. Strip it
@@ -148,8 +150,6 @@ enum ProjectBuilder {
             var cacheCleared = false
             log("module cache: \(cacheBase.path)")
             // Packages first, in their own dependency order, so the app can be compiled against their modules.
-            var depModulesDir: URL? = nil
-            var depObjects: [URL] = []
             if !depGraph.pins.isEmpty {
                 let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, log: log)
                 depModulesDir = builtDeps.modulesDir
@@ -258,9 +258,13 @@ enum ProjectBuilder {
         // ld64.lld only ad-hoc signs arm64 macOS and simulator output, so a device link produces a binary
         // with no LC_CODE_SIGNATURE at all. -adhoc_codesign puts one there and headerpad leaves room for a
         // sideload tool to replace it; without the padding an in-place signer has nowhere to write.
-        var largs = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
-                     "-adhoc_codesign", "-headerpad_max_install_names",
-                     "-o", exe] + objs + depObjects.map { $0.path } + ["-lSystem", "-lobjc", "-lc++"] + plan.ldFlags.filter { $0 != "-lc++" && $0 != "-lobjc" && $0 != "-lSystem" }
+        var largs: [String] = ["-arch", "arm64", "-platform_version", "ios", plan.minOS, t.sdkVersion, "-syslibroot", t.sdk,
+                               "-adhoc_codesign", "-headerpad_max_install_names", "-o", exe]
+        largs += objs
+        // Package objects are linked into the app binary; the packages are static libraries in effect.
+        for o in depObjects { largs.append(o.path) }
+        largs += ["-lSystem", "-lobjc", "-lc++"]
+        for f in plan.ldFlags where f != "-lc++" && f != "-lobjc" && f != "-lSystem" { largs.append(f) }
         // Framework search path. Without it every -framework, including the ones Swift autolinks, is
         // "auto-linked framework not found".
         largs += ["-F", t.sdk + "/System/Library/Frameworks"]
