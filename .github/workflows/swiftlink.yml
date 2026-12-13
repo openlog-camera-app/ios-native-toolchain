@@ -5,6 +5,9 @@ on:
       libs_run:
         description: swiftfront run id holding swfront-ios
         default: "48449354418"
+      b_run:
+        description: run id holding a swllvm-ios artifact (stage B). Empty = build stage B in this job, which without ccache is the long pole
+        default: ""
 jobs:
   b:
     runs-on: macos-15-intel
@@ -26,8 +29,20 @@ jobs:
           run-id: ${{ inputs.libs_run }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dl
+      - name: download stage B
+        if: ${{ inputs.b_run != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: swllvm-ios
+          path: swllvm-ios
+          run-id: ${{ inputs.b_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: link
         shell: bash
+        env:
+          # link_test.sh rebuilds LLVM unless it is told the install is already here. With a swllvm-ios artifact
+          # there is nothing to build; without one, this job pays for stage B itself.
+          SKIP_STAGE_B: ${{ inputs.b_run != '' && '1' || '0' }}
         run: |
           mkdir -p swfront-ios && cp -R dl/swfront-ios/* swfront-ios/ 2>/dev/null || cp -R dl/* swfront-ios/
           ls swfront-ios | head
