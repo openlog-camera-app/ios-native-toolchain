@@ -1,8 +1,16 @@
 name: swiftfront
 on:
   workflow_dispatch:
+    inputs:
+      stage:
+        description: "all = B then C in one run, two jobs with a six-hour budget each; b = LLVM/Clang for iOS only; c = Swift frontend only, needs b_run"
+        default: all
+      b_run:
+        description: run id of a swiftfront run whose swllvm-ios artifact holds stage B (used by stage c)
+        default: ''
 jobs:
   b:
+    if: ${{ inputs.stage != 'c' }}
     runs-on: macos-15-intel
     timeout-minutes: 360
     steps:
@@ -26,9 +34,67 @@ jobs:
           path: ~/ccache-sw
           key: ccache-swllvm-${{ github.run_id }}
           restore-keys: ccache-swllvm-
-      - name: build
+      - name: build stage B (LLVM and Clang for iOS)
         timeout-minutes: 352
         shell: bash
+        run: bash tools/swift_llvm_ios.sh 2>&1 | tee stageB.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swllvm-ios
+          path: swllvm-ios
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swfront.log
+          path: stageB.log
+  c:
+    needs: b
+    if: always() && inputs.stage != 'b' && (inputs.stage != 'c' || needs.b.result == 'skipped')
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-6.1.2
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          cd swift
+          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache-sw
+          key: ccache-swllvm-${{ github.run_id }}
+          restore-keys: ccache-swllvm-
+      - name: download stage B
+        uses: actions/download-artifact@v4
+        with:
+          name: swllvm-ios
+          path: swllvm-ios
+          run-id: ${{ inputs.stage == 'c' && inputs.b_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: check stage B is here
+        shell: bash
+        run: test -f swllvm-ios/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in the stage B artifact"; exit 1; }
+      - name: build stage C (Swift frontend for iOS)
+        timeout-minutes: 352
+        shell: bash
+        env:
+          SKIP_STAGE_B: '1'
         run: bash tools/swift_front_ios.sh 2>&1 | tee swfront.log
       - uses: actions/cache/save@v4
         if: always()

@@ -2,10 +2,18 @@
 # Stage C: Swift frontend static libs for iOS arm64 (CMake standalone against the stage-B LLVM/Clang install).
 set -uo pipefail
 ROOT=$PWD
-bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; command -v ccache >/dev/null && ccache -s | head -6 || true
+if [ "${SKIP_STAGE_B:-0}" = "1" ]; then
+  echo "=== stage B skipped: using the swllvm-ios install downloaded for this job"
+else
+  bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; command -v ccache >/dev/null && ccache -s | head -6 || true
+fi
 W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; CM=$HOME/sw/cmark
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "stage B install missing"; exit 1; }
 FRONT=$ROOT/swfront-ios; mkdir -p $FRONT
+# Stage C on its own machine has no ~/work/b-nat: stage B copies the native table generators into the install,
+# so that is where they are when stage B ran somewhere else.
+NATIVE=$W/b-nat/bin
+[ "${SKIP_STAGE_B:-0}" = "1" ] && NATIVE=$OUT/bin
 IOSC=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
   -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
   "-DCMAKE_C_FLAGS=-include $ROOT/od_prelude.h" "-DCMAKE_CXX_FLAGS=-include $ROOT/od_prelude.h")
@@ -18,12 +26,13 @@ cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCM
 ninja -C $W/b-cmark libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a
 mkdir -p $W/nativeswift   # no host swift tools (diagnostic DB not needed for swiftFrontendTool)
-mkdir -p $OUT/bin; for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang clang-tblgen; do [ -e $OUT/bin/$f ] || cp $W/b-nat/bin/$f $OUT/bin/$f 2>/dev/null || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; ls $OUT/bin | head -20
+if [ "${SKIP_STAGE_B:-0}" != "1" ]; then
+mkdir -p $OUT/bin; for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang clang-tblgen; do [ -e $OUT/bin/$f ] || cp $W/b-nat/bin/$f $OUT/bin/$f 2>/dev/null || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; fi; ls $OUT/bin | head -20
 echo "=== swift configure (iOS arm64, standalone)"
 cmake -S $SW -B $W/b-sw -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" \
   -DUUID_LIBRARY=$(xcrun --sdk iphoneos --show-sdk-path)/usr/lib/libSystem.tbd -DUUID_INCLUDE_DIR=$(xcrun --sdk iphoneos --show-sdk-path)/usr/include -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
-  -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen \
-  -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$W/b-nat/bin -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$W/b-nat/bin -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$W/nativeswift \
+  -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
+  -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$W/nativeswift \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
   -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=OFF -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_DYNAMIC_STDLIB=OFF -DSWIFT_BUILD_STATIC_STDLIB=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
