@@ -152,12 +152,19 @@ enum PackageManifest {
                 return nil
             }
             let name = label("name").flatMap { singleString($0) } ?? "(unnamed)"
-            if kind == "library" || kind == "executable" {
-                let targets = label("targets").map { arrayStrings($0) } ?? []
-                out.products[name] = targets
-                out.linkableProducts.append(name)
-            } else if kind == "plugin" {
-                out.pluginProducts.append(name)
+            // A product and a target of the same kind read almost the same: `.plugin(name:targets:)` is a
+            // product, `.plugin(name:capability:dependencies:)` is a target. The product is the one that names
+            // other targets, so that is the test. Without it a package's plugin targets were counted as
+            // products and every name appeared twice in the log.
+            let targetNames = label("targets")
+            let isProduct = targetNames != nil && ["library", "executable", "plugin", "macro"].contains(kind)
+            if isProduct {
+                out.products[name] = targetNames.map { arrayStrings($0) } ?? []
+                if kind == "plugin" {
+                    if !out.pluginProducts.contains(name) { out.pluginProducts.append(name) }
+                } else if kind != "macro" {
+                    if !out.linkableProducts.contains(name) { out.linkableProducts.append(name) }
+                }
             } else {
                 var t = TargetInfo(name: name, kind: kind, line: toks[i].line)
                 t.path = label("path").flatMap { singleString($0) }

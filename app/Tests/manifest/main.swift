@@ -34,6 +34,33 @@ if !tscan.targets.contains(where: { $0.name == "FixtureTests" && $0.kind == "tes
 // look importable, or its dependency chain gets resolved for nothing.
 if tscan.linkableProducts != ["FixtureLib"] { failures.append("linkable products should be [FixtureLib], got \(tscan.linkableProducts)") }
 if !tscan.pluginProducts.isEmpty { failures.append("the fixture has no plugin product; got \(tscan.pluginProducts)") }
+// The shape that fooled the resolver once: a package whose only products are plugins, but whose targets
+// include ordinary ones. A plugin product and a plugin target both read as `.plugin(...)`, so the scan has to
+// tell them apart by their arguments, and it must never list a name twice.
+let docPlugin = """
+// swift-tools-version:5.7
+import PackageDescription
+let package = Package(
+    name: "SwiftDocCPlugin",
+    products: [
+        .plugin(name: "Swift-DocC", targets: ["Swift-DocC"]),
+        .plugin(name: "Swift-DocC Preview", targets: ["Swift-DocC Preview"]),
+    ],
+    targets: [
+        .plugin(name: "Swift-DocC", capability: .command(intent: .documentationGeneration()), dependencies: ["snippet-extract"], path: "Plugins/Swift-DocC Convert"),
+        .plugin(name: "Swift-DocC Preview", capability: .command(intent: .custom(verb: "preview", description: "preview")), dependencies: ["snippet-extract"]),
+        .target(name: "SwiftDocCPluginUtilities"),
+        .testTarget(name: "SwiftDocCPluginUtilitiesTests", dependencies: ["SwiftDocCPluginUtilities"]),
+        .executableTarget(name: "snippet-extract", dependencies: ["Snippets"]),
+    ]
+)
+"""
+let dscan = PackageManifest.scanTargets(text: docPlugin)
+if !dscan.linkableProducts.isEmpty { failures.append("a plugin-only package must have no linkable product, got \(dscan.linkableProducts)") }
+if dscan.pluginProducts != ["Swift-DocC", "Swift-DocC Preview"] { failures.append("plugin products should be listed once each, got \(dscan.pluginProducts)") }
+if dscan.products["Swift-DocC"] != nil { failures.append("a plugin target must not be recorded as a product") }
+if !dscan.targets.contains(where: { $0.name == "SwiftDocCPluginUtilities" && $0.kind == "target" }) { failures.append("the plugin's helper target should still be a target") }
+if !dscan.targets.contains(where: { $0.name == "snippet-extract" && $0.kind == "executableTarget" }) { failures.append("the plugin's executable target should still be a target") }
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
 for f in failures { print("manifesttest: FAIL " + f) }
 exit(1)
