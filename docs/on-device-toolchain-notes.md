@@ -92,3 +92,18 @@ Every check in `tools/*.sh` exists because a green build once lied:
   build steps do not.
 - A dependency in the argument list is not a check: an empty or wrong artifact, a zero-module install, a
   no-op patch and a link that wrote no executable all have to fail explicitly.
+
+## Where the Swift compiler framework lives
+
+The app ships the Swift frontend as `Frameworks/odswift.framework`, built by `swiftfront` (stage B: LLVM and
+Clang for iOS, stage C: the Swift frontend) and linked into the framework by `swiftlink`. The app build takes
+it from the `lt` artifact, so an expired `lt` blocks a release even when nothing about the toolchain changed.
+
+- `swfront-ios` and `lt` are kept 90 days, which is the maximum. The toolchain takes hours to rebuild, so a
+  short retention turns a storage saving into an afternoon of build time.
+- **Every published IPA contains a copy of the compiler that built it**, at
+  `Payload/NativeIPA.app/Frameworks/odswift.framework`. That is the same framework `lt` carries, so a released
+  IPA is a working fallback source for the app build: extract those entries and re-zip them as
+  `odswift.framework.zip`. Each release publishes that zip as its own private asset for exactly this reason.
+- Stage B and stage C can run as two dispatches (`stage: b` then `stage: c` with `b_run`), so a stage that
+  runs long cannot consume the other's six-hour budget.
