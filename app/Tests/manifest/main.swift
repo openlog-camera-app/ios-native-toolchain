@@ -58,7 +58,10 @@ let package = Package(
 let dscan = PackageManifest.scanTargets(text: docPlugin)
 if !dscan.linkableProducts.isEmpty { failures.append("a plugin-only package must have no linkable product, got \(dscan.linkableProducts)") }
 if dscan.pluginProducts != ["Swift-DocC", "Swift-DocC Preview"] { failures.append("plugin products should be listed once each, got \(dscan.pluginProducts)") }
-if dscan.products["Swift-DocC"] != nil { failures.append("a plugin target must not be recorded as a product") }
+// The product maps a name to the targets it ships; the plugin target of the same name must not overwrite
+// that mapping, which is what happened when both were read as products.
+if dscan.products["Swift-DocC"] != ["Swift-DocC"] { failures.append("the plugin product should map to [Swift-DocC], got \(String(describing: dscan.products["Swift-DocC"]))") }
+if !dscan.targets.contains(where: { $0.name == "Swift-DocC" && $0.kind == "plugin" }) { failures.append("the plugin target should still be listed as a target") }
 if !dscan.targets.contains(where: { $0.name == "SwiftDocCPluginUtilities" && $0.kind == "target" }) { failures.append("the plugin's helper target should still be a target") }
 if !dscan.targets.contains(where: { $0.name == "snippet-extract" && $0.kind == "executableTarget" }) { failures.append("the plugin's executable target should still be a target") }
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
