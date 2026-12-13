@@ -39,4 +39,4 @@ jobs:
           path: |
             lt.log
             lt_out
-          retention-days: 3
+          retention-days: 7
