@@ -105,5 +105,6 @@ it from the `lt` artifact, so an expired `lt` blocks a release even when nothing
   `Payload/NativeIPA.app/Frameworks/odswift.framework`. That is the same framework `lt` carries, so a released
   IPA is a working fallback source for the app build: extract those entries and re-zip them as
   `odswift.framework.zip`. Each release publishes that zip as its own private asset for exactly this reason.
+- The framework is also published as a public release asset, `toolchain-framework-v0.7.18/odswift.framework.zip`, and the app build can take it from there with `framework_url` instead of an `lt` artifact. It is public because it is our own compiled code from the open-source swift and LLVM projects (Apache-2.0 with the Swift runtime library exception), linking Apple's Foundation at runtime but containing no Apple SDK files, headers, stubs or libraries. The IPAs stay in the private repo, because those do contain SDK material. Do not treat this framework as SDK-derived when deciding where it may go.
 - Stage B and stage C can run as two dispatches (`stage: b` then `stage: c` with `b_run`), so a stage that
   runs long cannot consume the other's six-hour budget.
