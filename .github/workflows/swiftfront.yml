@@ -96,6 +96,9 @@ jobs:
         env:
           SKIP_STAGE_B: '1'
         run: bash tools/swift_front_ios.sh 2>&1 | tee swfront.log
+      - name: check the frontend libraries were produced
+        shell: bash
+        run: test -n "$(ls swfront-ios/lib/*.a 2>/dev/null)" || { echo "stage C produced no libswift*.a"; ls -la swfront-ios 2>/dev/null || true; exit 1; }
       - uses: actions/cache/save@v4
         if: always()
         with:

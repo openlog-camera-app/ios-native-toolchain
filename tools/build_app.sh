@@ -41,6 +41,12 @@ EOP
     echo "== bundling odswift.framework"; (cd $PWD/Frameworks && unzip -qo $ROOT/out-swift/lt_out/odswift.framework.zip); ls -la Frameworks/odswift.framework
     HAVE_SWIFT=1
   fi
+  # A build that was handed a Swift compiler run and did not find the framework used to carry on and ship an
+  # app with no compiler in it, which looks exactly like a successful build. Say so instead.
+  if [ "${SWIFT_EXPECTED:-0}" = "1" ] && [ "${HAVE_SWIFT:-0}" != "1" ]; then
+    echo "FATAL this build was given a Swift compiler run but out-swift/lt_out/odswift.framework.zip is not here; the app would ship with no Swift compiler"
+    exit 1
+  fi
   HF=""
   for C in $ROOT/out-host/swift-frontend $ROOT/out-host/bin/swift-frontend; do
     if [ -x "$C" ]; then HF=$C; break; fi

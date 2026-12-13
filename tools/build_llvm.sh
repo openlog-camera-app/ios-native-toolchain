@@ -14,8 +14,13 @@ fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
 sudo xcode-select -s "$X"; xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR/#\~/$HOME}
-mkdir -p "$CCACHE_DIR"; ccache -M 5G || true
-which ninja cmake ccache || brew install ninja ccache cmake
+command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M 5G || true; }
+# Homebrew publishes no bottles for macOS Intel any more, so asking it for ccache compiles LLVM from source
+# first: that is a three-and-a-half-hour detour for a compile cache. Use ccache when the machine has it and
+# never install it here.
+which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake || true
+LAUNCH=""
+command -v ccache >/dev/null && LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
 echo "cpus: $(sysctl -n hw.ncpu)  mem: $(sysctl -n hw.memsize)"
 W=$HOME/work; mkdir -p $W; cd $W
 if [ ! -d llvm-project-$LLVM_VER.src ]; then
@@ -29,10 +34,10 @@ COMMON=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_
   -DLLVM_INCLUDE_DOCS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF
   -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DCLANG_ENABLE_ARCMT=OFF
   -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DLLVM_ENABLE_PLUGINS=OFF -DCLANG_PLUGIN_SUPPORT=OFF -DLLVM_ENABLE_BACKTRACES=OFF
-  -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+  -DLLVM_ENABLE_CRASH_OVERRIDES=OFF)
 OUT=$ROOT/out-$MODE; mkdir -p $OUT
 if [ "$MODE" = mac ]; then
-  cmake -S $S/llvm -B $W/b-mac "${COMMON[@]}" -DCMAKE_OSX_ARCHITECTURES=$(uname -m) -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+  cmake -S $S/llvm -B $W/b-mac "${COMMON[@]}" $LAUNCH -DCMAKE_OSX_ARCHITECTURES=$(uname -m) -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
   time ninja -C $W/b-mac odcc-test clang-resource-headers
   cp $W/b-mac/bin/odcc-test $OUT/
   mkdir -p $OUT/clang-resource && cp -R $W/b-mac/lib/clang/*/include $OUT/clang-resource/
@@ -40,13 +45,12 @@ if [ "$MODE" = mac ]; then
 else
   # 1. native tablegen tools
   cmake -S $S/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 -DLLVM_ENABLE_PROJECTS="clang" \
-    -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_INCLUDE_TESTS=OFF \
-    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_INCLUDE_TESTS=OFF $LAUNCH
   time ninja -C $W/b-nat llvm-tblgen llvm-min-tblgen clang-tblgen
   ls $W/b-nat/bin
   # 2. cross build for iOS arm64
   SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-  cmake -S $S/llvm -B $W/b-ios "${COMMON[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  cmake -S $S/llvm -B $W/b-ios "${COMMON[@]}" $LAUNCH -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
     -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen \
     -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DLLVM_BUILD_TOOLS=OFF \
@@ -58,4 +62,4 @@ else
   mkdir -p $OUT/clang-resource && cp -R $W/b-ios/lib/clang/*/include $OUT/clang-resource/
   vtool -show-build $OUT/libodcc.dylib | head -20; lipo -info $OUT/libodcc.dylib; ls -la $OUT
 fi
-ccache -s | head -8
+command -v ccache >/dev/null && ccache -s | head -8 || true

@@ -47,6 +47,9 @@ jobs:
           mkdir -p swfront-ios && cp -R dl/swfront-ios/* swfront-ios/ 2>/dev/null || cp -R dl/* swfront-ios/
           ls swfront-ios | head
           bash tools/link_test.sh 2>&1 | tee lt.log
+      - name: check the framework was produced
+        shell: bash
+        run: test -f lt_out/odswift.framework.zip || { echo "link_test.sh produced no lt_out/odswift.framework.zip"; ls -la lt_out 2>/dev/null || true; exit 1; }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
