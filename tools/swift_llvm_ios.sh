@@ -13,16 +13,26 @@ fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
 sudo xcode-select -s "$X"; xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
-mkdir -p "$CCACHE_DIR"; ccache -M 4G || true
-which ninja cmake ccache >/dev/null || brew install ninja ccache cmake
+command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M 4G || true; }
+# Homebrew stopped publishing bottles for macOS Intel, so asking it for ccache makes it compile LLVM from
+# source: one run spent 3h35m on that alone and was killed at its step limit without reaching the Swift build.
+# ccache is a speed-up, not a requirement, so use it only when the machine already has it. (macOS bash 3.2:
+# an empty array cannot be expanded under `set -u`, hence the plain string.)
+which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake || true
+LAUNCH=""
+if command -v ccache >/dev/null; then
+  echo "ccache: $(ccache --version 2>/dev/null | head -1)"
+  LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+else
+  echo "ccache: not installed on this machine; building without it rather than compiling it from source"
+fi
 S=$HOME/sw/llvm-project
 ls $S | head -30; git -C $S log -1 --oneline | head -2
 W=$HOME/work; mkdir -p $W
 OUT=$ROOT/swllvm-ios; mkdir -p $OUT
-LAUNCH=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 echo "=== native tblgens"
 cmake -S $S/llvm -B $W/b-nat -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD=AArch64 -DLLVM_ENABLE_PROJECTS="clang" \
-  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_INCLUDE_TESTS=OFF "${LAUNCH[@]}" || exit 1
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_INCLUDE_TESTS=OFF $LAUNCH || exit 1
 time ninja -C $W/b-nat llvm-tblgen llvm-min-tblgen clang-tblgen || exit 1
 ls $W/b-nat/bin
 echo "=== iOS arm64 libs"
@@ -31,7 +41,7 @@ cmake -S $S/llvm -B $W/b-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_A
   -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
   -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DCLANG_ENABLE_ARCMT=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DLLVM_ENABLE_PLUGINS=OFF \
   -DCLANG_PLUGIN_SUPPORT=OFF -DLLVM_ENABLE_BACKTRACES=OFF -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DCLANGD_BUILD_XPC=OFF -DLLVM_TOOL_LTO_BUILD=OFF -DLLVM_TOOL_REMARKS_SHLIB_BUILD=OFF -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_LINK_LLVM_DYLIB=OFF \
-  "${LAUNCH[@]}" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+  $LAUNCH -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
   -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_NATIVE_TOOL_DIR=$W/b-nat/bin -DLLVM_TABLEGEN=$W/b-nat/bin/llvm-tblgen \
   -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF \
   -DLLVM_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX=$OUT -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h" || exit 1
@@ -45,4 +55,4 @@ ninja -C $W/b-ios -t targets all | grep -E "^install-(llvm|clang)(-libraries|-he
 time ninja -C $W/b-ios install-llvm-libraries install-clang-libraries install-llvm-headers install-clang-headers install-cmake-exports install-clang-cmake-exports 2>&1 | tail -15
 find $OUT -maxdepth 3 | head -40; du -sh $OUT; ls $OUT/lib | wc -l
 mkdir -p $OUT/native && cp $W/b-nat/bin/*tblgen $OUT/native/
-ccache -s | head -6
+command -v ccache >/dev/null && ccache -s | head -6 || true

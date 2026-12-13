@@ -4,7 +4,7 @@ on:
 jobs:
   b:
     runs-on: macos-15-intel
-    timeout-minutes: 358
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
@@ -16,7 +16,7 @@ jobs:
         if: steps.c.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          brew install cmake ninja || true
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
           git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
           cd swift
@@ -27,7 +27,7 @@ jobs:
           key: ccache-swllvm-${{ github.run_id }}
           restore-keys: ccache-swllvm-
       - name: build
-        timeout-minutes: 325
+        timeout-minutes: 352
         shell: bash
         run: bash tools/swift_front_ios.sh 2>&1 | tee swfront.log
       - uses: actions/cache/save@v4

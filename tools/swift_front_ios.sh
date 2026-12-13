@@ -2,13 +2,16 @@
 # Stage C: Swift frontend static libs for iOS arm64 (CMake standalone against the stage-B LLVM/Clang install).
 set -uo pipefail
 ROOT=$PWD
-bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; ccache -s | head -6
+bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; command -v ccache >/dev/null && ccache -s | head -6 || true
 W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; CM=$HOME/sw/cmark
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "stage B install missing"; exit 1; }
 FRONT=$ROOT/swfront-ios; mkdir -p $FRONT
 IOSC=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
-  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY
   "-DCMAKE_C_FLAGS=-include $ROOT/od_prelude.h" "-DCMAKE_CXX_FLAGS=-include $ROOT/od_prelude.h")
+# ccache only when the machine already has it; see the note in swift_llvm_ios.sh. A missing launcher would fail
+# the configure step, so it must be left out entirely rather than pointed at a binary that is not there.
+command -v ccache >/dev/null && IOSC+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache) || true
 echo "=== cmark (iOS)"
 sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' $CM/CMakeLists.txt || true
 cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DCMAKE_INSTALL_PREFIX=$W/cmark-ios 2>&1 | tail -15
@@ -42,7 +45,7 @@ echo "NINJA_RC=$NINJA_RC"
 if [ "$NINJA_RC" -ne 0 ]; then echo "FATAL ninja failed"; exit 1; fi
 find $W/b-sw -name 'libswift*.a' | head -80; find $W/b-sw -name 'libswift*.a' | wc -l
 mkdir -p $FRONT/lib && find $W/b-sw -name 'libswift*.a' -exec cp {} $FRONT/lib/ \; ; cp $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a $FRONT/lib/ 2>/dev/null
-du -sh $FRONT; ccache -s | head -5
+du -sh $FRONT; command -v ccache >/dev/null && ccache -s | head -5 || true
 echo "=== link test: odswift wrapper + all libs, iOS arm64"
 SDKP=$(xcrun --sdk iphoneos --show-sdk-path)
 mkdir -p $ROOT/lt && cd $ROOT/lt
