@@ -316,7 +316,7 @@ enum ProjectScanner {
         let projConfig = main.xcconfig(main.proj)
         let targetConfig = main.xcconfig(target)
         func lookup(_ key: String) -> String? {
-            if key == "RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET" { return SDKManager.sdkVersion }
+            if key == "RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET" { return SDKManager.recommendedDeploymentTarget }
             if key == "SRCROOT" || key == "PROJECT_DIR" { return projDir.path }
             if key == "PRODUCT_NAME" { return p.name }
             if let v = str(setting(key)) { return v }

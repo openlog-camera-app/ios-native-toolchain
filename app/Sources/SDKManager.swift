@@ -54,6 +54,19 @@ enum SDKManager {
         return "18.5"
     }
 
+    /// The SDK's own recommended deployment target, which is what $(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)
+    /// expands to. Read from the SDK's SDKSettings.json rather than assumed: on the iOS 18.5 SDK that value is
+    /// 15.0 while the SDK version is 18.5, and using the version would make every project that writes
+    /// $(RECOMMENDED...) demand iOS 18.5 to install.
+    static var recommendedDeploymentTarget: String {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: sdkPath + "/SDKSettings.json")),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return sdkVersion }
+        if let targets = obj["SupportedTargets"] as? [String: Any], let ios = targets["iphoneos"] as? [String: Any],
+           let rec = ios["RecommendedDeploymentTarget"] as? String, !rec.isEmpty { return rec }
+        if let def = obj["DefaultDeploymentTarget"] as? String, !def.isEmpty { return def }
+        return sdkVersion
+    }
+
     static func ensure(log: (String) -> Void) throws {
         let want = bundledID
         if ready {
