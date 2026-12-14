@@ -109,6 +109,9 @@ enum PackageBuilder {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
             var common = ["-target", "arm64-apple-ios15.0", "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
                           "-module-name", u.target.name, "-swift-version", "5", "-enable-objc-interop",
+                          // Same runtime assumption as the app: without this the object autolinks
+                          // swiftCompatibility56 and swiftCompatibilityPacks, which only Xcode's driver supplies.
+                          "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
             // Products this target depends on from other packages: their module names are already on -I.

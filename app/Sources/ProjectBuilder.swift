@@ -273,6 +273,23 @@ enum ProjectBuilder {
         } else {
             log("WARN compiler-rt is not in the SDK subset; a Swift link may fail on __isPlatformVersionAtLeast")
         }
+        // Back-deployment compatibility libraries. A package object compiled without
+        // -runtime-compatibility-version none autolinks swiftCompatibility56 and swiftCompatibilityPacks, which
+        // Xcode's driver adds from the SDK's Swift runtime directory. We call ld64.lld ourselves, so nothing adds
+        // them and _swift_FORCE_LOAD$_swiftCompatibility56 goes undefined. Same shape as the compiler-rt fix:
+        // name them, log what was found, and say so when the SDK subset does not carry them.
+        if !depObjects.isEmpty || !plan.swiftSources.isEmpty {
+            let compatDir = t.sdk + "/usr/lib/swift/iphoneos"
+            var foundCompat: [String] = []
+            var missingCompat: [String] = []
+            for lib in ["swiftCompatibility56", "swiftCompatibilityPacks"] {
+                let archive = compatDir + "/lib" + lib + ".a"
+                if fm.fileExists(atPath: archive) { largs.append(archive); foundCompat.append(lib) } else { missingCompat.append(lib) }
+            }
+            if fm.fileExists(atPath: compatDir) { largs += ["-L", compatDir] }
+            log("link: compatibility libraries " + (foundCompat.isEmpty ? "none found in \(compatDir)" : "from \(compatDir): " + foundCompat.joined(separator: ", ")))
+            if !missingCompat.isEmpty { log("link: not in this SDK: " + missingCompat.joined(separator: ", ")) }
+        }
         largs += ["-lSystem", "-lobjc", "-lc++"]
         for f in plan.ldFlags where f != "-lc++" && f != "-lobjc" && f != "-lSystem" { largs.append(f) }
         // Framework search path. Without it every -framework, including the ones Swift autolinks, is
