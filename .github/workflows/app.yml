@@ -81,11 +81,24 @@ jobs:
           NO_MODULES: ${{ inputs.no_modules }}
           SWIFT_EXPECTED: ${{ (inputs.swift_run_id != '' || inputs.framework_url != '') && '1' || '0' }}
         run: bash tools/build_app.sh 2>&1 | tee build-app.log
+      # The artifact service dropped the connection once ("Failed to CreateArtifact: ECONNRESET") on a build that
+      # had already succeeded, so one retry is worth the ten seconds it costs.
       - uses: actions/upload-artifact@v4
+        id: upload1
         if: always()
+        continue-on-error: true
         with:
           name: app-out
           retention-days: 1
+          path: |
+            outapp
+            build-app.log
+      - uses: actions/upload-artifact@v4
+        if: steps.upload1.outcome == 'failure'
+        with:
+          name: app-out
+          retention-days: 1
+          overwrite: true
           path: |
             outapp
             build-app.log
