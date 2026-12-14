@@ -164,12 +164,109 @@ enum ProjectScanner {
             for c in comps { u.appendPathComponent(c) }
             return u
         }
+        /// The xcconfig assigned to the configuration we read, if any. Projects put the deployment target and
+        /// the bundle identifier there as often as in buildSettings.
+        func xcconfig(_ o: [String: Any]) -> [String: String] {
+            guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
+            let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
+            guard let pick, let ref = objs[pick]?["baseConfigurationReference"] as? String, let url = resolve(ref) else { return [:] }
+            return ProjectPlan.parseXcconfig(url)
+        }
         func configSettings(_ o: [String: Any]) -> [String: Any] {
             guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
             let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
             if let pick, let bs = objs[pick]?["buildSettings"] as? [String: Any] { return bs }
             return [:]
         }
+    }
+
+    /// Xcode expands build settings before the compiler ever sees them. This builder reads the project text and
+    /// puts the values straight on the command line, so a project that writes
+    /// $(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET) used to reach swift-frontend as that literal string, and the
+    /// frontend answered "unable to load standard library for target 'arm64-apple-ios$(...)'". Expand the
+    /// settings we use, and never let a $() through.
+    struct SettingExpander {
+        var sdkVersion: String
+        var value: (String) -> String?
+
+        func expand(_ raw: String) -> String {
+            var s = raw
+            for _ in 0..<8 {
+                let next = pass(s)
+                if next == s { return s }
+                s = next
+            }
+            return s
+        }
+
+        /// True when a string is a plain version, the only shape a deployment target may have.
+        static func isVersion(_ s: String) -> Bool {
+            let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...3).contains(parts.count) else { return false }
+            return parts.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isNumber } }
+        }
+
+        private func pass(_ s: String) -> String {
+            var out = ""
+            var i = s.startIndex
+            while i < s.endIndex {
+                if s[i] == "$", let tok = token(s, from: i) {
+                    if let v = value(tok.name) {
+                        out += tok.modifier == "rfc1034identifier" ? ProjectPlan.rfc1034(v) : v
+                        i = tok.end
+                        continue
+                    }
+                }
+                out.append(s[i])
+                i = s.index(after: i)
+            }
+            return out
+        }
+
+        /// Recognises $(NAME), $(NAME:modifier), ${NAME}, ${NAME:modifier} and bare $NAME.
+        private func token(_ s: String, from start: String.Index) -> (name: String, modifier: String?, end: String.Index)? {
+            var i = s.index(after: start)
+            guard i < s.endIndex else { return nil }
+            var closer: Character? = nil
+            if s[i] == "(" { closer = ")"; i = s.index(after: i) } else if s[i] == "{" { closer = "}"; i = s.index(after: i) }
+            let nameStart = i
+            while i < s.endIndex {
+                let c = s[i]
+                if let cl = closer {
+                    if c == cl {
+                        let body = String(s[nameStart..<i])
+                        i = s.index(after: i)
+                        guard !body.isEmpty else { return nil }
+                        if let colon = body.firstIndex(of: ":") {
+                            return (String(body[..<colon]), String(body[body.index(after: colon)...]), i)
+                        }
+                        return (body, nil, i)
+                    }
+                    if !(c.isLetter || c.isNumber || c == "_" || c == ":") { return nil }
+                } else {
+                    if !(c.isLetter || c.isNumber || c == "_") { break }
+                }
+                i = s.index(after: i)
+            }
+            if closer == nil, i > nameStart { return (String(s[nameStart..<i]), nil, i) }
+            return nil
+        }
+    }
+
+    /// KEY = VALUE lines, which is all an xcconfig is. Includes are not followed: a value that depends on one
+    /// resolves to nothing here and is reported instead of guessed.
+    static func parseXcconfig(_ url: URL) -> [String: String] {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        var out: [String: String] = [:]
+        for line in text.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("//") || t.hasPrefix(";") || t.hasPrefix("#") { continue }
+            guard let eq = t.firstIndex(of: "=") else { continue }
+            let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
+            let v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if !k.isEmpty { out[k] = v }
+        }
+        return out
     }
 
     static func strOf(_ v: Any?) -> String? { if let s = v as? String { return s }; if let a = v as? [String] { return a.joined(separator: " ") }; return nil }
@@ -215,18 +312,44 @@ enum ProjectScanner {
         var p = ProjectPlan(root: root)
         p.kind = "xcodeproj"
         p.name = (target["productName"] as? String) ?? (target["name"] as? String) ?? "App"
-        if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) {
-            // The raw product name was substituted for $(PRODUCT_NAME:rfc1034identifier), so "My App"
-            // became an identifier with a space in it. Sanitise the substituted value, not just the token.
-            p.bundleID = b.replacingOccurrences(of: "$(PRODUCT_NAME:rfc1034identifier)", with: ProjectPlan.rfc1034(p.name))
-                .replacingOccurrences(of: "${PRODUCT_NAME:rfc1034identifier}", with: ProjectPlan.rfc1034(p.name))
-                .replacingOccurrences(of: "$(PRODUCT_NAME)", with: ProjectPlan.rfc1034(p.name))
-                .replacingOccurrences(of: "${PRODUCT_NAME}", with: ProjectPlan.rfc1034(p.name))
+        // Build settings as Xcode would resolve them, for the handful of values that end up on a command line.
+        let projConfig = main.xcconfig(main.proj)
+        let targetConfig = main.xcconfig(target)
+        func lookup(_ key: String) -> String? {
+            if key == "RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET" { return SDKManager.sdkVersion }
+            if key == "SRCROOT" || key == "PROJECT_DIR" { return projDir.path }
+            if key == "PRODUCT_NAME" { return p.name }
+            if let v = str(setting(key)) { return v }
+            if let v = targetConfig[key] { return v }
+            if let v = projConfig[key] { return v }
+            return nil
         }
-        if let d = str(setting("IPHONEOS_DEPLOYMENT_TARGET")) { p.minOS = d }
-        if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(ip.replacingOccurrences(of: "$(SRCROOT)/", with: "")) }
+        let expander = ProjectPlan.SettingExpander(sdkVersion: SDKManager.sdkVersion, value: lookup)
+
+        if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) {
+            // $(PRODUCT_NAME:rfc1034identifier) is the usual form; the expander applies the modifier, and
+            // resolveBundleID sanitises whatever comes out.
+            let resolved = expander.expand(b)
+            if ProjectPlan.isUnresolved(resolved) {
+                p.notes.append("PRODUCT_BUNDLE_IDENTIFIER \(b) could not be resolved (got \(resolved)); the identifier will be derived from the name")
+            }
+            p.bundleID = resolved
+        }
+        // The deployment target is the one setting that cannot be allowed to reach the frontend unresolved: it
+        // becomes the -target triple. Resolve it, check it is a version, and say what was used when it is not.
+        let rawTarget = str(setting("IPHONEOS_DEPLOYMENT_TARGET")) ?? targetConfig["IPHONEOS_DEPLOYMENT_TARGET"] ?? projConfig["IPHONEOS_DEPLOYMENT_TARGET"]
+        if let d = rawTarget {
+            let resolved = expander.expand(d).trimmingCharacters(in: .whitespaces)
+            if ProjectPlan.SettingExpander.isVersion(resolved) {
+                p.minOS = resolved
+                if resolved != d { p.notes.append("IPHONEOS_DEPLOYMENT_TARGET \(d) resolved to \(resolved)") }
+            } else {
+                p.notes.append("IPHONEOS_DEPLOYMENT_TARGET \(d) could not be resolved (got \(resolved)); using \(p.minOS)")
+            }
+        }
+        if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(expander.expand(ip).replacingOccurrences(of: projDir.path + "/", with: "")) }
         if let pn = str(setting("PRODUCT_NAME")), !pn.contains("$") { p.name = pn }
-        if let pre = str(setting("GCC_PREFIX_HEADER")) { p.prefixHeader = projDir.appendingPathComponent(pre.replacingOccurrences(of: "$(SRCROOT)/", with: "")) }
+        if let pre = str(setting("GCC_PREFIX_HEADER")) { p.prefixHeader = projDir.appendingPathComponent(expander.expand(pre).replacingOccurrences(of: projDir.path + "/", with: "")) }
 
         var hdr = Set<String>()
         var fws = Set<String>(["Foundation", "UIKit", "CoreGraphics"])
