@@ -22,7 +22,7 @@ enum NativeBuilder {
         defer { try? fm.removeItem(at: work) }
         let sdk = SDKManager.sdkPath
         let target = "arm64-apple-ios\(req.minOS)"
-        if ProjectPlan.isUnresolved(target) {
+        if ProjectScanner.isUnresolved(target) {
             throw ZipError("the deployment target is still an unresolved build setting (\(req.minOS)); not passing it to clang")
         }
         var objs: [String] = []

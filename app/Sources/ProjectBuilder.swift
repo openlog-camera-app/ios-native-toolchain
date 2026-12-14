@@ -45,7 +45,7 @@ enum ProjectBuilder {
         // A build setting that never got resolved must not reach the frontend: the error it produces
         // ("unable to load standard library for target 'arm64-apple-ios$(...)") names the target, not the
         // setting, and reads like a toolchain fault. Fail here, where the cause is obvious.
-        if ProjectPlan.isUnresolved(target) {
+        if ProjectScanner.isUnresolved(target) {
             throw ZipError("the deployment target is still an unresolved build setting (\(plan.minOS)); not passing it to swift-frontend")
         }
         var objs: [String] = []

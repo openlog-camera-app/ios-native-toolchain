@@ -170,7 +170,7 @@ enum ProjectScanner {
             guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
             let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
             guard let pick, let ref = objs[pick]?["baseConfigurationReference"] as? String, let url = resolve(ref) else { return [:] }
-            return ProjectPlan.parseXcconfig(url)
+            return ProjectScanner.parseXcconfig(url)
         }
         func configSettings(_ o: [String: Any]) -> [String: Any] {
             guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
@@ -324,13 +324,13 @@ enum ProjectScanner {
             if let v = projConfig[key] { return v }
             return nil
         }
-        let expander = ProjectPlan.SettingExpander(sdkVersion: SDKManager.sdkVersion, value: lookup)
+        let expander = ProjectScanner.SettingExpander(sdkVersion: SDKManager.sdkVersion, value: lookup)
 
         if let b = str(setting("PRODUCT_BUNDLE_IDENTIFIER")) {
             // $(PRODUCT_NAME:rfc1034identifier) is the usual form; the expander applies the modifier, and
             // resolveBundleID sanitises whatever comes out.
             let resolved = expander.expand(b)
-            if ProjectPlan.isUnresolved(resolved) {
+            if ProjectScanner.isUnresolved(resolved) {
                 p.notes.append("PRODUCT_BUNDLE_IDENTIFIER \(b) could not be resolved (got \(resolved)); the identifier will be derived from the name")
             }
             p.bundleID = resolved
@@ -340,7 +340,7 @@ enum ProjectScanner {
         let rawTarget = str(setting("IPHONEOS_DEPLOYMENT_TARGET")) ?? targetConfig["IPHONEOS_DEPLOYMENT_TARGET"] ?? projConfig["IPHONEOS_DEPLOYMENT_TARGET"]
         if let d = rawTarget {
             let resolved = expander.expand(d).trimmingCharacters(in: .whitespaces)
-            if ProjectPlan.SettingExpander.isVersion(resolved) {
+            if ProjectScanner.SettingExpander.isVersion(resolved) {
                 p.minOS = resolved
                 if resolved != d { p.notes.append("IPHONEOS_DEPLOYMENT_TARGET \(d) resolved to \(resolved)") }
             } else {
