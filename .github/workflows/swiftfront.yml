@@ -78,6 +78,12 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      - name: ccache if a bottle exists for this image
+        shell: bash
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          command -v ccache >/dev/null || brew install ccache 2>&1 | tail -3 || true
+          command -v ccache >/dev/null && ccache --version | head -1 || echo "ccache absent: building without it"
       - uses: actions/cache/restore@v4
         id: c
         with:
