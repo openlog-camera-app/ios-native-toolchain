@@ -12,12 +12,12 @@ on:
         description: optional directory of fix-*.sh candidates; when the frontend build fails they are tried in name order inside this same dispatch
         default: ''
       runner:
-        description: "runner label for both stages; macos-15 is the free arm64 image, macos-15-intel is the old one"
-        default: macos-15
+        description: "runner label for both stages; macos-15-intel is the default because GitHub could not acquire a free macos-15 arm64 runner (capacity), macos-15 when one lands"
+        default: macos-15-intel
 jobs:
   b:
     if: ${{ inputs.stage != 'c' }}
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +69,7 @@ jobs:
   c:
     needs: b
     if: always() && inputs.stage != 'b' && (inputs.stage != 'c' || needs.b.result == 'skipped')
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
