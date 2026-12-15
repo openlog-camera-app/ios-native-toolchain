@@ -27,6 +27,9 @@ jobs:
       - name: ccache if a bottle exists for this image
         shell: bash
         run: |
+          # Intel only has ccache as a source build, which takes longer than the compile it would accelerate
+          # (see the note in tools/swift_llvm_ios.sh), so only try it on arm64 where a bottle exists.
+          if [ "$(uname -m)" != "arm64" ]; then echo "intel: skipping ccache, no bottle exists"; exit 0; fi
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
           command -v ccache >/dev/null || brew install ccache 2>&1 | tail -3 || true
           command -v ccache >/dev/null && ccache --version | head -1 || echo "ccache absent: building without it"
@@ -81,6 +84,9 @@ jobs:
       - name: ccache if a bottle exists for this image
         shell: bash
         run: |
+          # Intel only has ccache as a source build, which takes longer than the compile it would accelerate
+          # (see the note in tools/swift_llvm_ios.sh), so only try it on arm64 where a bottle exists.
+          if [ "$(uname -m)" != "arm64" ]; then echo "intel: skipping ccache, no bottle exists"; exit 0; fi
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
           command -v ccache >/dev/null || brew install ccache 2>&1 | tail -3 || true
           command -v ccache >/dev/null && ccache --version | head -1 || echo "ccache absent: building without it"
