@@ -31,15 +31,18 @@ jobs:
           echo "SDK $SDK"; xcodebuild -version | head -2
           build() { # name dir extra-flags
             local name=$1 dir=$2; shift 2
-            local srcs; srcs=$(find "$dir" -name '*.swift' | sort)
-            local n; n=$(echo "$srcs" | wc -l | tr -d ' ')
+            # An array, not a string: a package can have a path with a space in it, and word splitting silently
+            # turned one of them into "unexpected input file".
+            local -a srcs=()
+            while IFS= read -r f; do srcs+=("$f"); done < <(find "$dir" -name '*.swift' | sort)
+            local n=${#srcs[@]}
             local od=/tmp/objs/$name; rm -rf "$od"; mkdir -p "$od"
             echo "--- $name: $n Swift file(s) from $dir"
             if ( cd "$od" && xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK" \
                    -module-name "$name" -swift-version 5 -runtime-compatibility-version none \
                    -module-cache-path /tmp/mc -I $M -Xcc -isysroot -Xcc "$SDK" "$@" \
                    -parse-as-library -emit-module -emit-module-path "$M/$name.swiftmodule" \
-                   -c $srcs ) > /tmp/$name.log 2>&1; then
+                   -c "${srcs[@]}" ) > /tmp/$name.log 2>&1; then
               ar rcs "$O/lib$name.a" "$od"/*.o 2>/dev/null || true
               echo "    OK   module $M/$name.swiftmodule ($(stat -f%z "$M/$name.swiftmodule") bytes), $(ls "$od" | grep -c '\.o$') object(s), archive $(stat -f%z "$O/lib$name.a" 2>/dev/null) bytes"
             else
@@ -52,14 +55,17 @@ jobs:
           build SemanticVersion $P/SemanticVersion/SemanticVersion-0.4.0/Sources/SemanticVersion
           build Starscream $P/Starscream/Starscream-4.0.8/Sources
           build KeychainAccess $P/KeychainAccess/KeychainAccess-master/Lib/KeychainAccess
+          # Nuke 13.2.0 uses `isolated deinit`, which needs a frontend flag the builder does not pass.
           build Nuke $P/Nuke/Nuke-13.2.0/Sources/Nuke
+          echo "--- Nuke again, with the frontend flag it asks for"
+          build NukeFlagged $P/Nuke/Nuke-13.2.0/Sources/Nuke -enable-experimental-feature IsolatedDeinit
           build NukeUI $P/Nuke/Nuke-13.2.0/Sources/NukeUI
           build NukeVideo $P/Nuke/Nuke-13.2.0/Sources/NukeVideo
           build NukeExtensions $P/Nuke/Nuke-13.2.0/Sources/NukeExtensions
           build CodeSignKit $P/CodeSignKit/CodeSignKit-main/Sources
           echo "--- swift-crypto's C/C++ side, which CodeSignKit needs through Crypto"
           echo "    .cc files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | wc -l | tr -d ' '), .S files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' | wc -l | tr -d ' ')"
-          ONE=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | head -1)
+          ONE=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' -print -quit)
           echo "    trying one C++ file with the builder's C flags: $ONE"
           if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
                -I "$(dirname "$ONE")" -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" \
