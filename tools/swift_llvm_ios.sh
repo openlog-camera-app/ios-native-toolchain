@@ -13,10 +13,11 @@ fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
 sudo xcode-select -s "$X"; xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
-command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M 4G || true; }
+command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M 2G || true; }
 # Homebrew stopped publishing bottles for macOS Intel, so asking it for ccache makes it compile LLVM from
 # source: one run spent 3h35m on that alone and was killed at its step limit without reaching the Swift build.
-# ccache is a speed-up, not a requirement, so use it only when the machine already has it. (macOS bash 3.2:
+# ccache is a speed-up, not a requirement, so use it only when the machine already has it. The 2G ceiling is
+# deliberate: the repo cache is 10 GB total and one Swift source tree already takes 6.3 GB of it. (macOS bash 3.2:
 # an empty array cannot be expanded under `set -u`, hence the plain string.)
 which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake || true
 LAUNCH=""
