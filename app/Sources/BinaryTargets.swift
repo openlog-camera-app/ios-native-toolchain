@@ -145,8 +145,8 @@ enum BinaryTargets {
             }
             try? fm.removeItem(at: zip)
             try fm.moveItem(at: partial, to: zip)
-            let size = (try? fm.attributesOfItem(atPath: zip.path)[.size] as? Int) ?? 0
-            log("dep-binary: \(spec.package)/\(spec.name): \(url.lastPathComponent) \(size ?? 0) bytes, sha256 matches the manifest")
+            let size = (try? fm.attributesOfItem(atPath: zip.path))?[.size] as? Int ?? 0
+            log("dep-binary: \(spec.package)/\(spec.name): \(url.lastPathComponent) \(size) bytes, sha256 matches the manifest")
         }
         return try unpack(zip: zip, into: dir, marker: expected, log: log, spec: spec)
     }
@@ -163,7 +163,7 @@ enum BinaryTargets {
         defer { try? fm.removeItem(at: tmp) }
         let reader = try ZipReader(url: zip)
         let summary = try reader.extract(to: tmp)
-        let root = try onlyXCFramework(in: tmp, spec: spec)
+        _ = try onlyXCFramework(in: tmp, spec: spec)
         try marker.write(to: tmp.appendingPathComponent(".verified"), atomically: true, encoding: .utf8)
         try? fm.removeItem(at: dir)
         try fm.moveItem(at: tmp, to: dir)
@@ -203,7 +203,8 @@ enum BinaryTargets {
                 throw ZipError("dep-binary: \(spec.package)/\(spec.name): \(w.lastPathComponent) holds \(inner.count) xcframeworks; a binary target names exactly one")
             }
         }
-        throw ZipError("dep-binary: \(spec.package)/\(spec.name): no .xcframework with a readable Info.plist at the archive root")
+        let seen = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted().prefix(8).joined(separator: ", ")
+        throw ZipError("dep-binary: \(spec.package)/\(spec.name): no .xcframework with a readable Info.plist at the archive root; what is there: \(seen.isEmpty ? "(nothing)" : seen)")
     }
 
     private static func stableName(_ s: String) -> String {

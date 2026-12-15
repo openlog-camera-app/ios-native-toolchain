@@ -9,7 +9,8 @@ try? FileManager.default.removeItem(at: work)
 try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
 
 func check(_ ok: Bool, _ what: String) {
-    print("\(ok ? "ok  " : "FAIL") \(what)")
+    // stderr, not stdout: a fatal error later in the run must not swallow the checks that already passed.
+    FileHandle.standardError.write(Data("\(ok ? "ok  " : "FAIL") \(what)\n".utf8))
     if !ok { exit(1) }
 }
 
@@ -338,15 +339,14 @@ do {
     let macosx = tree.appendingPathComponent("Release/__MACOSX")
     try FileManager.default.createDirectory(at: macosx, withIntermediateDirectories: true)
     try Data("junk".utf8).write(to: macosx.appendingPathComponent("._Quux.xcframework"))
+    let rels = ["Release/Quux.xcframework/Info.plist",
+                "Release/Quux.xcframework/ios-arm64/Quux.framework/Quux",
+                "Release/Quux.xcframework/ios-arm64/Quux.framework/Info.plist",
+                "Release/Quux.xcframework/ios-arm64/Quux.framework/Headers/Quux.h",
+                "Release/Quux.xcframework/ios-arm64/Quux.framework/Modules/module.modulemap",
+                "Release/__MACOSX/._Quux.xcframework"]
     var entries: [(String, Data)] = []
-    let fm = FileManager.default
-    let base = tree.path
-    if let en = fm.enumerator(at: tree, includingPropertiesForKeys: [.isDirectoryKey]) {
-        for case let f as URL in en {
-            if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
-            entries.append((String(f.path.dropFirst(base.count + 1)), try Data(contentsOf: f)))
-        }
-    }
+    for rel in rels { entries.append((rel, try Data(contentsOf: tree.appendingPathComponent(rel)))) }
     check(entries.count >= 5, "zip fixture has the framework files")
     let zip = makeZip(entries)
     let sum = SHA256.hex(zip)
