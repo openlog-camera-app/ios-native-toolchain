@@ -8,6 +8,9 @@ on:
       b_run:
         description: run id of a swiftfront run whose swllvm-ios artifact holds stage B (used by stage c)
         default: ''
+      swift_tag:
+        description: "Swift release to build, e.g. swift-6.1.2-RELEASE or swift-6.2.4-RELEASE. Empty = 6.1.2"
+        default: ''
 jobs:
   b:
     if: ${{ inputs.stage != 'c' }}
@@ -19,16 +22,16 @@ jobs:
         id: c
         with:
           path: ~/sw
-          key: swift-src-6.1.2
+          key: swift-src-${{ inputs.swift_tag || '6.1.2' }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
-          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} swift
           cd swift
-          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
+          ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
@@ -37,6 +40,8 @@ jobs:
       - name: build stage B (LLVM and Clang for iOS)
         timeout-minutes: 352
         shell: bash
+        env:
+          SWIFT_TAG: ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }}
         run: bash tools/swift_llvm_ios.sh 2>&1 | tee stageB.log
       - uses: actions/cache/save@v4
         if: always()
@@ -65,16 +70,16 @@ jobs:
         id: c
         with:
           path: ~/sw
-          key: swift-src-6.1.2
+          key: swift-src-${{ inputs.swift_tag || '6.1.2' }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
-          git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.1.2-RELEASE swift
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} swift
           cd swift
-          ./utils/update-checkout --clone --tag swift-6.1.2-RELEASE --skip-history 2>&1 | tail -5 || true
+          ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
