@@ -37,24 +37,25 @@ enum BinaryTargets {
         for spec in specs {
             let root = try xcframeworkRoot(for: spec, cache: cache, log: log)
             let (slice, entry) = try choose(entryIn: root, spec: spec)
-            let libraryPath = root.appendingPathComponent(entry.libraryPath, isDirectory: true)
-            let binary = libraryPath.appendingPathComponent(entry.binaryPath)
-            guard FileManager.default.fileExists(atPath: binary.path) else {
-                throw ZipError("dep-binary: \(spec.package)/\(spec.name): the slice \(slice) names \(entry.binaryPath) but that file is not in the archive")
+            guard let resolved = resolve(root: root, lib: entry) else {
+                throw ZipError("dep-binary: \(spec.package)/\(spec.name): the slice \(slice) names \(entry.libraryPath) / \(entry.binaryPath) but neither is in the archive")
             }
-            let kind = try classify(binary)
-            if let fw = entry.frameworkName {
-                let search = libraryPath.deletingLastPathComponent()
-                out.frameworks.append(Framework(package: spec.package, name: fw, searchDir: search,
-                                                frameworkDir: libraryPath, staticLib: nil,
+            let kind = try classify(resolved.binary)
+            if resolved.libraryPath.pathExtension == "framework" {
+                let name = resolved.libraryPath.deletingPathExtension().lastPathComponent
+                let search = resolved.libraryPath.deletingLastPathComponent()
+                out.frameworks.append(Framework(package: spec.package, name: name, searchDir: search,
+                                                frameworkDir: resolved.libraryPath, staticLib: nil,
                                                 isDynamic: kind == .dynamic, slice: slice))
-                log("dep-binary: \(spec.package)/\(spec.name): slice \(slice) (\(kind == .dynamic ? "dynamic" : "static") framework), linking -framework \(fw)"
-                    + (kind == .dynamic ? ", embedding Frameworks/\(fw).framework" : ""))
+                log("dep-binary: \(spec.package)/\(spec.name): slice \(slice) (\(kind == .dynamic ? "dynamic" : "static") framework), linking -framework \(name)"
+                    + (kind == .dynamic ? ", embedding Frameworks/\(name).framework" : ""))
             } else {
-                out.frameworks.append(Framework(package: spec.package, name: spec.name, searchDir: libraryPath,
-                                                frameworkDir: nil, staticLib: binary,
+                // A bare archive: the search path is its slice directory, which is also where its headers live.
+                out.frameworks.append(Framework(package: spec.package, name: spec.name,
+                                                searchDir: resolved.libraryPath.deletingLastPathComponent(),
+                                                frameworkDir: nil, staticLib: resolved.binary,
                                                 isDynamic: kind == .dynamic, slice: slice))
-                log("dep-binary: \(spec.package)/\(spec.name): slice \(slice) (\(kind == .dynamic ? "dynamic" : "static") archive), linking \(binary.lastPathComponent)")
+                log("dep-binary: \(spec.package)/\(spec.name): slice \(slice) (\(kind == .dynamic ? "dynamic" : "static") archive), linking \(resolved.binary.lastPathComponent)")
             }
         }
         return out
@@ -159,7 +160,12 @@ enum BinaryTargets {
         var platform: String
         var variant: String?
         var archs: [String]
-        var frameworkName: String?
+    }
+
+    struct Resolved {
+        /// `<Name>.framework`, or the `.a` itself.
+        var libraryPath: URL
+        var binary: URL
     }
 
     /// Reads the xcframework's own Info.plist. The device slice is the only one this builder can link: iOS,
@@ -183,8 +189,7 @@ enum BinaryTargets {
             described.append("\(identifier) [\(platform)\(variant.map { "/\($0)" } ?? "") \(archs.joined(separator: ","))]")
             guard platform == "ios", variant == nil, archs.contains("arm64"), !libraryPath.isEmpty, !binaryPath.isEmpty else { continue }
             device.append(Library(libraryPath: libraryPath, binaryPath: binaryPath, identifier: identifier,
-                                  platform: platform, variant: variant, archs: archs,
-                                  frameworkName: libraryPath.hasSuffix(".framework") ? String(libraryPath.split(separator: "/").last!).replacingOccurrences(of: ".framework", with: "") : nil))
+                                  platform: platform, variant: variant, archs: archs))
         }
         guard !device.isEmpty else {
             throw ZipError("dep-binary: \(spec.package)/\(spec.name): no ios arm64 device slice in the xcframework; it contains \(described.joined(separator: ", "))")
@@ -192,15 +197,30 @@ enum BinaryTargets {
         // Prefer a static slice when the xcframework offers both: a static slice needs no embed and no nested
         // signing, which is the safer default for an app that is going to be re-signed and sideloaded.
         for lib in device {
-            let binary = root.appendingPathComponent(lib.libraryPath).appendingPathComponent(lib.binaryPath)
+            guard let binary = resolve(root: root, lib: lib)?.binary else { continue }
             if (try? classify(binary)) == .staticArchive { return (lib.identifier, lib) }
         }
-        let lib = device[0]
-        if device.count > 1 {
-            // Reachable only when every device slice is a framework; say which one was taken.
-            return (lib.identifier, lib)
-        }
-        return (lib.identifier, lib)
+        return (device[0].identifier, device[0])
+    }
+
+    /// Where a slice's files actually are. Xcode writes LibraryPath relative to the slice directory
+    /// (`ios-arm64/ODProbe.framework` on disk, `ODProbe.framework` in the plist) while some archives in the wild
+    /// write it relative to the xcframework root, and a few write BinaryPath relative to LibraryPath. Try each
+    /// rather than trusting one.
+    private static func resolve(root: URL, lib: Library) -> Resolved? {
+        let fm = FileManager.default
+        func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) }
+        let sliceDir = root.appendingPathComponent(lib.identifier, isDirectory: true)
+        let libraryCandidates = [sliceDir.appendingPathComponent(lib.libraryPath),
+                                 root.appendingPathComponent(lib.libraryPath)]
+        guard let library = libraryCandidates.first(where: exists) else { return nil }
+        let base = (lib.binaryPath as NSString).lastPathComponent
+        let binaryCandidates = [library.appendingPathComponent(base),
+                                sliceDir.appendingPathComponent(lib.binaryPath),
+                                root.appendingPathComponent(lib.binaryPath),
+                                library.appendingPathComponent(lib.binaryPath)]
+        guard let binary = binaryCandidates.first(where: exists) else { return nil }
+        return Resolved(libraryPath: library, binary: binary)
     }
 
     enum Kind { case staticArchive, staticFramework, dynamic }

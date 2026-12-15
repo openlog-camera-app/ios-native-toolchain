@@ -54,7 +54,9 @@ func frameworkSlice(root: URL, id: String, name: String, binary: Data) throws ->
     try Data("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>".utf8).write(to: fw.appendingPathComponent("Info.plist"))
     try Data("framework module \(name) { umbrella header \"\(name).h\" export * }".utf8)
         .write(to: fw.appendingPathComponent("Modules/module.modulemap"))
-    return ["LibraryIdentifier": id, "LibraryPath": "\(id)/\(name).framework", "BinaryPath": name,
+    // The shape Xcode 16 actually writes, checked against an archive built by xcodebuild: the files sit under
+    // the slice directory, and both paths are relative to that directory, not to the .xcframework root.
+    return ["LibraryIdentifier": id, "LibraryPath": "\(name).framework", "BinaryPath": "\(name).framework/\(name)",
             "SupportedPlatform": "ios", "SupportedArchitectures": ["arm64"]]
 }
 
@@ -119,6 +121,21 @@ do {
     }
 }
 
+// MARK: the same framework, with LibraryPath written relative to the .xcframework root instead of the slice
+
+do {
+    let pkg = try packageDir("root-relative")
+    let root = pkg.appendingPathComponent("Rel.xcframework")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    var lib = try frameworkSlice(root: root, id: "ios-arm64", name: "Rel", binary: arMagic)
+    lib["LibraryPath"] = "ios-arm64/Rel.framework"
+    lib["BinaryPath"] = "ios-arm64/Rel.framework/Rel"
+    try writePlist([lib], to: root)
+    let spec = BinaryTargets.Spec(package: "pkg", name: "Rel", url: nil, checksum: nil, path: "Rel.xcframework", packageDir: pkg)
+    let prepared = try BinaryTargets.prepare(specs: [spec], cache: cache, log: { _ in })
+    check(prepared.frameworks[0].name == "Rel" && prepared.frameworks[0].isDynamic == false, "root-relative paths: framework found and linked")
+}
+
 // MARK: a bare static archive slice
 
 do {
@@ -128,12 +145,14 @@ do {
     try FileManager.default.createDirectory(at: slice.appendingPathComponent("Headers"), withIntermediateDirectories: true)
     try arMagic.write(to: slice.appendingPathComponent("libLib.a"))
     try Data("int lib_answer(void);\n".utf8).write(to: slice.appendingPathComponent("Headers/Lib.h"))
-    try writePlist([["LibraryIdentifier": "ios-arm64", "LibraryPath": "ios-arm64", "BinaryPath": "libLib.a",
+    try writePlist([["LibraryIdentifier": "ios-arm64", "LibraryPath": "libLib.a", "BinaryPath": "libLib.a",
                      "SupportedPlatform": "ios", "SupportedArchitectures": ["arm64"]]], to: root)
     let spec = BinaryTargets.Spec(package: "pkg", name: "Lib", url: nil, checksum: nil, path: "Lib.xcframework", packageDir: pkg)
     let prepared = try BinaryTargets.prepare(specs: [spec], cache: cache, log: { _ in })
     let f = prepared.frameworks[0]
     check(f.frameworkDir == nil && f.staticLib?.lastPathComponent == "libLib.a", "bare archive slice: linked by path, not -framework")
+    check(f.searchDir.lastPathComponent == "ios-arm64", "bare archive slice: search dir is the slice directory")
+    check(FileManager.default.fileExists(atPath: f.searchDir.appendingPathComponent("Headers/Lib.h").path), "bare archive slice: headers found beside the archive")
 }
 
 // MARK: the download path, from a pre-seeded cache so no network is needed
