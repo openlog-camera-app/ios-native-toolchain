@@ -33,14 +33,15 @@ jobs:
             local name=$1 dir=$2; shift 2
             local srcs; srcs=$(find "$dir" -name '*.swift' | sort)
             local n; n=$(echo "$srcs" | wc -l | tr -d ' ')
+            local od=/tmp/objs/$name; rm -rf "$od"; mkdir -p "$od"
             echo "--- $name: $n Swift file(s) from $dir"
-            if xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK" \
-                 -module-name "$name" -swift-version 5 -runtime-compatibility-version none \
-                 -module-cache-path /tmp/mc -I $M -Xcc -isysroot -Xcc "$SDK" "$@" \
-                 -parse-as-library -emit-module -emit-module-path "$M/$name.swiftmodule" \
-                 -emit-object -o "$O/$name.o" $srcs > /tmp/$name.log 2>&1; then
-              ar rcs "$O/lib$name.a" "$O/$name.o" 2>/dev/null || true
-              echo "    OK   module $M/$name.swiftmodule ($(stat -f%z "$M/$name.swiftmodule") bytes), archive $(ls -l "$O/lib$name.a" 2>/dev/null | awk '{print $5}') bytes"
+            if ( cd "$od" && xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK" \
+                   -module-name "$name" -swift-version 5 -runtime-compatibility-version none \
+                   -module-cache-path /tmp/mc -I $M -Xcc -isysroot -Xcc "$SDK" "$@" \
+                   -parse-as-library -emit-module -emit-module-path "$M/$name.swiftmodule" \
+                   -c $srcs ) > /tmp/$name.log 2>&1; then
+              ar rcs "$O/lib$name.a" "$od"/*.o 2>/dev/null || true
+              echo "    OK   module $M/$name.swiftmodule ($(stat -f%z "$M/$name.swiftmodule") bytes), $(ls "$od" | grep -c '\.o$') object(s), archive $(stat -f%z "$O/lib$name.a" 2>/dev/null) bytes"
             else
               echo "    FAIL $(grep -m3 -E 'error:' /tmp/$name.log | tr '\n' ' ')"
             fi
