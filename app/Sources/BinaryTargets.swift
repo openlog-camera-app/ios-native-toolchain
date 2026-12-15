@@ -94,7 +94,15 @@ enum BinaryTargets {
                 return try unpack(zip: dir, into: cache.appendingPathComponent("local-\(stableName(dir.path))", isDirectory: true),
                                   marker: "local:\(dir.path)", log: log, spec: spec)
             }
-            if dir.pathExtension == "xcframework" { return try onlyXCFramework(in: dir, spec: spec) }
+            if dir.pathExtension == "xcframework" {
+                // .binaryTarget(path:) names the xcframework itself, so there is nothing to search for.
+                guard fm.fileExists(atPath: dir.appendingPathComponent("Info.plist").path) else {
+                    throw ZipError("dep-binary: \(spec.package)/\(spec.name): \(p) has no readable Info.plist")
+                }
+                log("dep-binary: \(spec.package)/\(spec.name): local \(p) in the package, no download and no checksum to check")
+                return dir
+            }
+            log("dep-binary: \(spec.package)/\(spec.name): local \(p) in the package, no download and no checksum to check")
             return try onlyXCFramework(in: dir, spec: spec)
         }
         guard let urlString = spec.url, let url = URL(string: urlString) else {
