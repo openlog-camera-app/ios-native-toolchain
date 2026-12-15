@@ -85,7 +85,7 @@ enum BinaryTargets {
             guard let relative = SafePath(p) else {
                 throw ZipError("dep-binary: \(spec.package)/\(spec.name): binaryTarget path \(p) is not a plain relative path")
             }
-            let dir = spec.packageDir.appendingPathComponent(relative)
+            let dir = spec.packageDir.appendingPathComponent(relative.value)
             guard fm.fileExists(atPath: dir.path) else {
                 throw ZipError("dep-binary: \(spec.package)/\(spec.name): binaryTarget path \(p) is not in the unpacked package")
             }
