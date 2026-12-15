@@ -63,6 +63,8 @@ jobs:
           build NukeVideo $P/Nuke/Nuke-13.2.0/Sources/NukeVideo
           build NukeExtensions $P/Nuke/Nuke-13.2.0/Sources/NukeExtensions
           build CodeSignKit $P/CodeSignKit/CodeSignKit-main/Sources
+          echo "--- Nuke with -swift-version 6, in case the package's tools-version is the deciding factor"
+          build NukeV6 $P/Nuke/Nuke-13.2.0/Sources/Nuke -swift-version 6
           echo "--- swift-crypto's C/C++ side, which CodeSignKit needs through Crypto"
           echo "    .cc files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | wc -l | tr -d ' '), .S files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' | wc -l | tr -d ' ')"
           ONE=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' -print -quit)
@@ -73,5 +75,22 @@ jobs:
             echo "    one .cc compiled"
           else
             echo "    FAIL $(grep -m2 -E 'error:' /tmp/one.log | tr '\n' ' ')"
+          fi
+          echo "--- the same C++ file, with the flags C++ actually needs"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+               -std=c++17 -stdlib=libc++ -I "$(dirname "$ONE")" \
+               -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" \
+               -c "$ONE" -o /tmp/one17.o > /tmp/one17.log 2>&1; then
+            echo "    one .cc compiled with -std=c++17 -stdlib=libc++"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/one17.log | tr '\n' ' ')"
+          fi
+          ASM=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' -print -quit)
+          echo "    one assembly file: $(basename "$ASM")"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" \
+               -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" -c "$ASM" -o /tmp/oneasm.o > /tmp/oneasm.log 2>&1; then
+            echo "    one .S assembled"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/oneasm.log | tr '\n' ' ')"
           fi
           echo "--- modules in $M:"; ls -l $M
