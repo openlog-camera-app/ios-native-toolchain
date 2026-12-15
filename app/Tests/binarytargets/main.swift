@@ -335,7 +335,9 @@ do {
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
     try writePlist([try frameworkSlice(root: scratch, id: "ios-arm64", name: "Quux", binary: arMagic)], to: scratch)
     // An AppleDouble file next to the framework must not be mistaken for one.
-    try Data("junk".utf8).write(to: tree.appendingPathComponent("Release/__MACOSX/._Quux.xcframework"))
+    let macosx = tree.appendingPathComponent("Release/__MACOSX")
+    try FileManager.default.createDirectory(at: macosx, withIntermediateDirectories: true)
+    try Data("junk".utf8).write(to: macosx.appendingPathComponent("._Quux.xcframework"))
     var entries: [(String, Data)] = []
     let fm = FileManager.default
     let base = tree.path
