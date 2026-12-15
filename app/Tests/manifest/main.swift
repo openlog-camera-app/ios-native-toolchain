@@ -107,11 +107,11 @@ let extra: [Target] = [.binaryTarget(name: "DarwinOnly", url: "https://example.i
 let extra: [Target] = []
 #endif
 """
-let cscan = PackageManifest.scan(text: conditional)
-if cscan.remoteCount != 1 { failures.append("the #if os(Linux) dependency must not be counted, got \(cscan.remoteCount): \(cscan.dependencies.compactMap { $0.url })") }
-if !cscan.dependencies.contains(where: { $0.url?.contains("swift-log") == true }) { failures.append("the unconditional dependency must still be there") }
-let ct = PackageManifest.scanTargets(text: conditional)
-if !ct.targets.contains(where: { $0.name == "DarwinOnly" }) { failures.append("a canImport(Darwin) binaryTarget must be kept: \(ct.targets.map { $0.name })") }
+let condScan = PackageManifest.scan(text: conditional)
+if condScan.remoteCount != 1 { failures.append("the #if os(Linux) dependency must not be counted, got \(condScan.remoteCount): \(condScan.dependencies.compactMap { $0.url })") }
+if !condScan.dependencies.contains(where: { $0.url?.contains("swift-log") == true }) { failures.append("the unconditional dependency must still be there") }
+let condTargets = PackageManifest.scanTargets(text: conditional)
+if !condTargets.targets.contains(where: { $0.name == "DarwinOnly" }) { failures.append("a canImport(Darwin) binaryTarget must be kept: \(condTargets.targets.map { $0.name })") }
 if !PackageManifest.conditionalNotes(text: conditional).contains(where: { $0.contains("canImport(Darwin)") }) {
     failures.append("a condition this builder cannot evaluate must be reported, got \(PackageManifest.conditionalNotes(text: conditional))")
 }
@@ -130,9 +130,9 @@ let package = Package(
     targets: []
 )
 """
-let escan = PackageManifest.scan(text: elseBranch)
-if escan.remoteCount != 1 || escan.dependencies.first?.url?.contains("swift-log") != true {
-    failures.append("the #else branch must be the one read, got \(escan.dependencies.compactMap { $0.url })")
+let elseScan = PackageManifest.scan(text: elseBranch)
+if elseScan.remoteCount != 1 || elseScan.dependencies.first?.url?.contains("swift-log") != true {
+    failures.append("the #else branch must be the one read, got \(elseScan.dependencies.compactMap { $0.url })")
 }
 
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
