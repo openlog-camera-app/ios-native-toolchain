@@ -33,7 +33,7 @@ jobs:
       - name: Run the builder's own manifest scanner against these packages
         run: |
           set -euo pipefail
-          cat > /tmp/driver.swift <<'SWIFT'
+          cat > /tmp/main.swift <<'SWIFT'
           import Foundation
           let paths = CommandLine.arguments.dropFirst()
           var bad = 0
@@ -52,7 +52,7 @@ jobs:
           exit(bad == 0 ? 0 : 1)
           SWIFT
           # Compile the scanner from the ref under test, with a driver, and run it over the real manifests.
-          swiftc -O app/Sources/PackageManifest.swift /tmp/driver.swift -o /tmp/scanner
+          swiftc -O app/Sources/PackageManifest.swift /tmp/main.swift -o /tmp/scanner
           /tmp/scanner /tmp/p/Starscream/Starscream-4.0.8/Package.swift \
                        /tmp/p/Nuke/Nuke-13.2.0/Package.swift \
                        /tmp/p/CodeSignKit/CodeSignKit-main/Package.swift \
