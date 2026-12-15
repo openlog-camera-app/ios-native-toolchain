@@ -21,7 +21,9 @@ jobs:
           set -euo pipefail
           repo="${{ github.repository }}"
           runs=$(gh api "repos/$repo/actions/workflows/swiftfront.yml/runs?per_page=50")
-          live=$(echo "$runs" | jq '[.workflow_runs[] | select((.status=="in_progress" or .status=="queued") and .head_branch=="toolchain-6.2")] | length')
+          # A cancelled run can stay status=in_progress at run level, which used to make this guard think work was
+          # in flight forever. Only count runs that were touched in the last 30 minutes.
+          live=$(echo "$runs" | jq '[.workflow_runs[] | select((.status=="in_progress" or .status=="queued") and .head_branch=="toolchain-6.2" and ((.updated_at | fromdateiso8601) > (now - 1800)))] | length')
           done_ok=$(echo "$runs" | jq '[.workflow_runs[] | select(.conclusion=="success" and .head_branch=="toolchain-6.2" and .created_at > "2026-12-15T14:00:00Z")] | length')
           echo "in flight: $live   succeeded since 14:00Z: $done_ok"
           if [ "$done_ok" -gt 0 ]; then echo "stage C has succeeded; this loop is done"; exit 0; fi
