@@ -43,7 +43,22 @@ jobs:
               let names = scan.dependencies.map { ($0.identity ?? "?") + " [" + ($0.requirement.isEmpty ? "local" : $0.requirement) + "]" }
               print("  \(p): \(names.count) package(s): " + names.joined(separator: ", "))
               for n in PackageManifest.conditionalNotes(text: text) { print("    note: \(n)") }
-              if scan.problems.isEmpty == false { print("    \(scan.problems.count) unreadable declaration(s)"); bad += 1 }
+              // swift-crypto picks its dependency set from an environment variable at build time; the builder must
+              // refuse that by name rather than resolve both branches, so for that one file a problem is expected.
+              if p.contains("swift-crypto") {
+                  if scan.problems.isEmpty {
+                      print("    FAIL swift-crypto's runtime dependency choice was not reported")
+                      bad += 1
+                  } else if !scan.problems.contains(where: { $0.reason.contains("environment variable") }) {
+                      print("    FAIL unexpected problem: \(scan.problems.map { $0.reason })")
+                      bad += 1
+                  } else {
+                      print("    OK   the runtime dependency choice is a named failure")
+                  }
+              } else if scan.problems.isEmpty == false {
+                  print("    \(scan.problems.count) unreadable declaration(s)")
+                  bad += 1
+              }
               if p.contains("Starscream") && names.contains(where: { $0.contains("zlib-support") }) {
                   print("    FAIL a Linux-only dependency reached the graph")
                   bad += 1
