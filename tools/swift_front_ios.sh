@@ -26,8 +26,18 @@ cmake -S $CM -B $W/b-cmark -G Ninja -DCMAKE_BUILD_TYPE=Release "${IOSC[@]}" -DCM
 ninja -C $W/b-cmark libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark/src/*.a $W/b-cmark/extensions/*.a
 mkdir -p $W/nativeswift   # no host swift tools (diagnostic DB not needed for swiftFrontendTool)
+# Host table generators. In one run stage B leaves them in $W/b-nat/bin; when stage B ran in an earlier run they
+# arrive inside the artifact under $OUT/native (stage B installs them there). LLVMExports.cmake additionally
+# requires <prefix>/bin/llvm-tblgen and friends to exist, so mirror them into $OUT/bin in both cases and use them
+# as the native tool dir - a stub would configure but break the generated sources later.
+mkdir -p $OUT/bin
+if [ -d $OUT/native ]; then cp -f $OUT/native/* $OUT/bin/ 2>/dev/null || true; fi
 if [ "${SKIP_STAGE_B:-0}" != "1" ]; then
-mkdir -p $OUT/bin; for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang clang-tblgen; do [ -e $OUT/bin/$f ] || cp $W/b-nat/bin/$f $OUT/bin/$f 2>/dev/null || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done; fi; ls $OUT/bin | head -20
+  for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang; do [ -e $OUT/bin/$f ] || cp $W/b-nat/bin/$f $OUT/bin/$f 2>/dev/null || true; done
+fi
+if [ -x $OUT/bin/llvm-tblgen ]; then NATIVE=$OUT/bin; echo "native table generators: $OUT/bin (llvm-tblgen present)"; else echo "FATAL no llvm-tblgen in $OUT/bin or $OUT/native"; exit 1; fi
+for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done
+ls $OUT/bin | head -20
 echo "=== swift configure (iOS arm64, standalone)"
 SDKP0=$(xcrun --sdk iphoneos --show-sdk-path)
 SWOPTS=(
