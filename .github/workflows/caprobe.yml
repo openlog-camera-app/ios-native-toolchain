@@ -1,0 +1,21 @@
+name: caprobe
+# Which macOS labels can actually get a hosted runner right now. One minute per leg.
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-13
+          - runner: macos-14
+          - runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - name: machine
+        run: |
+          uname -m
+          xcodebuild -version | head -2
+          echo "got a machine on ${{ matrix.runner }}"
