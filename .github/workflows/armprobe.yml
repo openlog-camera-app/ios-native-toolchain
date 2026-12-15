@@ -48,12 +48,13 @@ jobs:
           #include <unordered_map>
           #include <algorithm>
           #include <memory>
-          template <int N> struct Fib { static constexpr long v = Fib<N-1>::v + Fib<N-2>::v + N; };
-          template <> struct Fib<0> { static constexpr long v = 1; };
-          template <> struct Fib<1> { static constexpr long v = 1; };
+          template <int N> struct Sum { static constexpr long v = Sum<N-1>::v + N; };
+          template <> struct Sum<0> { static constexpr long v = 0; };
+          template <int N, int M> struct Grid { static constexpr long v = Sum<N>::v + Grid<N-1, M>::v; };
+          template <int M> struct Grid<0, M> { static constexpr long v = 0; };
           template <class T> struct Wrap { T t; template <class U> auto operator+(U u) const { return t + u; } };
           long heavy(int n) {
-            long s = Fib<900>::v % 1000003;
+            long s = Grid<40, 7>::v % 1000003;
             std::map<std::string, std::vector<std::unique_ptr<int>>> m;
             std::unordered_map<int, std::string> u;
             for (int i = 0; i < n; i++) {
