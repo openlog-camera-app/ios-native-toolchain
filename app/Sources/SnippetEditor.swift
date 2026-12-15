@@ -145,8 +145,13 @@ struct SnippetEditorView: View {
         runProject {
             let urls = ProjectImport.githubZipURLs(url)
             if urls.isEmpty { throw ZipError("not a GitHub repo URL") }
-            let z = try ProjectImport.download(urls: urls, token: tok, log: { append($0) })
-            return try ProjectImport.extract(zip: z, log: { append($0) })
+            let (z, used) = try ProjectImport.download(urls: urls, token: tok, log: { append($0) })
+            let d = try ProjectImport.extract(zip: z, log: { append($0) })
+            // Same submodule step as the main screen: a project archive never carries submodule contents.
+            if let parts = ProjectImport.repositoryParts(from: used) {
+                try Submodules.materialize(dir: d, owner: parts.owner, repo: parts.repo, ref: parts.ref, log: { append($0) })
+            }
+            return d
         }
     }
 }

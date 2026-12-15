@@ -14,7 +14,15 @@ enum ProjectImport {
         return branches.compactMap { URL(string: "https://codeload.github.com/\(owner)/\(repo)/zip/refs/heads/\($0)") }
     }
 
-    static func download(urls: [URL], token: String?, log: (String) -> Void) throws -> URL {
+    /// owner, repo and the ref a codeload url points at.
+    static func repositoryParts(from url: URL) -> (owner: String, repo: String, ref: String)? {
+        let parts = url.path.split(separator: "/").map(String.init)
+        // /<owner>/<repo>/zip/refs/heads/<ref...>
+        guard parts.count >= 6, parts[2] == "zip", parts[3] == "refs", parts[4] == "heads" else { return nil }
+        return (parts[0], parts[1], parts[5...].joined(separator: "/"))
+    }
+
+    static func download(urls: [URL], token: String?, log: (String) -> Void) throws -> (file: URL, source: URL) {
         var lastErr = "no URL"
         for u in urls {
             var req = URLRequest(url: u); req.timeoutInterval = 120
@@ -32,7 +40,7 @@ enum ProjectImport {
                 sem.signal()
             }.resume()
             sem.wait()
-            if let r = result { return r }
+            if let r = result { return (r, u) }
             lastErr = err ?? "failed"; log("  -> \(lastErr)")
         }
         throw ZipError("download failed: \(lastErr)")

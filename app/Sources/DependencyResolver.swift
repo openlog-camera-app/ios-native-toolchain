@@ -44,6 +44,9 @@ enum DependencyResolver {
         var tag: String
         var sha: String
         var depth: Int
+        /// Set when the dependency is a local package (a `.package(path:)`, usually a git submodule): the
+        /// directory it lives in. Nothing is fetched for one of these.
+        var localPath: String?
     }
 
     struct Graph {
@@ -71,14 +74,17 @@ enum DependencyResolver {
             throw ResolveError.message("the project's Package.swift cannot be read at line \(first.line): \(first.reason). A dependency declared through a variable or a helper function cannot be resolved without running the manifest, and this builder never runs package code.")
         }
         let remote = rootScan.dependencies.filter { $0.url != nil }
-        if remote.isEmpty {
-            log("deps: no remote package dependencies to resolve")
+        let local = rootScan.dependencies.filter { $0.path != nil }
+        if remote.isEmpty && local.isEmpty {
+            log("deps: no package dependencies to resolve")
             return Graph()
         }
-        log("deps: resolving \(remote.count) remote package(s)")
+        if !remote.isEmpty { log("deps: resolving \(remote.count) remote package(s)") }
+        if !local.isEmpty { log("deps: \(local.count) local package(s) in the project") }
         var graph = Graph()
         var seen = Set<String>()
-        var queue: [(DependencyRef, Int)] = remote.map { (DependencyRef(url: $0.url ?? "", requirement: $0.requirement, identity: $0.identity ?? "?", parent: nil), 1) }
+        var queue: [(DependencyRef, Int)] = remote.map { (DependencyRef(url: $0.url ?? "", requirement: $0.requirement, identity: $0.identity ?? "?", parent: nil, base: projectRoot), 1) }
+        queue += local.map { (DependencyRef(url: "", requirement: "", identity: $0.identity ?? localIdentity($0.path), parent: nil, base: projectRoot, path: $0.path), 1) }
         var index = 0
         while index < queue.count {
             let (ref, depth) = queue[index]
@@ -89,6 +95,43 @@ enum DependencyResolver {
             if depth > maxDepth {
                 graph.failed.append("\(ref.identity): dependency depth exceeds \(maxDepth)")
                 log("deps: \(ref.identity) is deeper than \(maxDepth); stopped")
+                continue
+            }
+            if let rel = ref.path, let base = ref.base {
+                // A local package: a directory in the project or in a dependency, which is what a git submodule
+                // becomes once it is fetched. Nothing to download, but it still has to exist, and it still has
+                // its own dependencies.
+                let dir = URL(fileURLWithPath: rel, relativeTo: base).standardizedFileURL
+                guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) else {
+                    let why = "local package \(rel) declared by \(ref.parent ?? "the project") is not there"
+                        + (ref.parent == nil ? "; if it is a git submodule it was not fetched" : "")
+                    graph.failed.append("\(ref.identity): \(why)")
+                    log("deps: FAIL \(ref.identity): \(why)")
+                    continue
+                }
+                let depText = PackageManifest.manifestText(projectRoot: dir)
+                let targetScan = PackageManifest.scanTargets(text: depText ?? "")
+                let buildable = targetScan.targets.filter { $0.kind == "target" || $0.kind == "executableTarget" }
+                if targetScan.linkableProducts.isEmpty || buildable.isEmpty {
+                    log("dep: \(ref.identity) local package at \(rel) contributes nothing buildable, pruned")
+                    continue
+                }
+                let pin = Pin(identity: ref.identity, url: "path:\(rel)", tag: "local", sha: "", depth: depth, localPath: dir.path)
+                graph.pins.append(pin)
+                log("dep: \(ref.identity) local package at \(rel), \(buildable.count) buildable target(s), nothing to fetch")
+                if let depText {
+                    let sub = PackageManifest.scan(text: depText)
+                    if !sub.problems.isEmpty {
+                        let p = sub.problems[0]
+                        log("deps: \(pin.identity) has a manifest line \(p.line) that cannot be read: \(p.reason)")
+                        graph.failed.append("\(pin.identity): \(p.reason)")
+                    }
+                    for d in sub.dependencies {
+                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement,
+                                                    identity: d.identity ?? localIdentity(d.path),
+                                                    parent: pin.identity, base: dir, path: d.path), depth + 1))
+                    }
+                }
                 continue
             }
             do {
@@ -127,7 +170,7 @@ enum DependencyResolver {
                         graph.failed.append("\(pin.identity): \(p.reason)")
                     }
                     for d in sub.dependencies where d.url != nil {
-                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement, identity: d.identity ?? "?", parent: pin.identity), depth + 1))
+                        queue.append((DependencyRef(url: d.url ?? "", requirement: d.requirement, identity: d.identity ?? "?", parent: pin.identity, base: dir, path: nil), depth + 1))
                     }
                     if !sub.unsupported.isEmpty {
                         for u in sub.unsupported {
@@ -158,6 +201,10 @@ enum DependencyResolver {
         var identity: String
         /// The package that declared this dependency, nil for a dependency of the project itself.
         var parent: String?
+        /// Set for a `.package(path:)`: the directory the declaring package lives in, so the path can be resolved.
+        var base: URL?
+        /// The relative path of a local package, nil for a remote one.
+        var path: String?
     }
 
     // MARK: - one dependency
@@ -185,7 +232,7 @@ enum DependencyResolver {
         return Pin(identity: ref.identity, url: ref.url, tag: tag, sha: sha, depth: depth)
     }
 
-    private static func repositoryParts(from url: String) throws -> (String, String) {
+    static func repositoryParts(from url: String) throws -> (String, String) {
         var s = url
         for prefix in ["https://github.com/", "http://github.com/", "git@github.com:"] where s.hasPrefix(prefix) {
             s = String(s.dropFirst(prefix.count))
@@ -289,7 +336,7 @@ enum DependencyResolver {
     }
 
     /// One GET. The token, when there is one, only ever goes into the request headers.
-    private static func get(_ url: URL, log: (String) -> Void) throws -> (Data, HTTPURLResponse) {
+    static func get(_ url: URL, log: (String) -> Void) throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -316,7 +363,7 @@ enum DependencyResolver {
         return (data, http)
     }
 
-    private static func download(_ url: URL, log: (String) -> Void) throws -> Data {
+    static func download(_ url: URL, log: (String) -> Void) throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         request.setValue("NativeIPA", forHTTPHeaderField: "User-Agent")
@@ -348,8 +395,17 @@ enum DependencyResolver {
     }
 
     /// Where a pin's source lives once fetched. Deterministic, so the builder can find it without a map.
+    /// A local package's identity when the manifest does not name one: its directory name, lowercased, which is
+    /// what SwiftPM would use too.
+    private static func localIdentity(_ path: String?) -> String {
+        guard let p = path else { return "?" }
+        let trimmed = p.hasSuffix("/") ? String(p.dropLast()) : p
+        return (trimmed.split(separator: "/").last.map(String.init) ?? trimmed).lowercased()
+    }
+
     static func directory(for pin: Pin) -> URL {
-        depsRoot.appendingPathComponent("\(pin.identity.lowercased())-\(pin.tag)", isDirectory: true)
+        if let local = pin.localPath { return URL(fileURLWithPath: local, isDirectory: true) }
+        return depsRoot.appendingPathComponent("\(pin.identity.lowercased())-\(pin.tag)", isDirectory: true)
     }
 
     private static func fetchedDirectory(for pin: Pin, log: (String) -> Void) throws -> URL {
@@ -382,6 +438,13 @@ enum DependencyResolver {
         try fm.moveItem(at: inner, to: dest)
         try? fm.removeItem(at: tmpDir)
         log("dep: \(pin.identity) fetched \(summary.files) file(s), \(summary.bytes) bytes")
+        // A package can carry git submodules; they are part of its sources even though a source archive never
+        // includes them.
+        do {
+            try Submodules.materialize(dir: dest, owner: owner, repo: repo, ref: pin.sha, log: log)
+        } catch {
+            throw ResolveError.message("\(pin.identity): \(error.localizedDescription)")
+        }
         return dest
     }
 

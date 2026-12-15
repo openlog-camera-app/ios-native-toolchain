@@ -113,8 +113,13 @@ final class BuildSession: ObservableObject, Identifiable {
                 case .github(let url, let tok):
                     let urls = ProjectImport.githubZipURLs(url)
                     if urls.isEmpty { throw ZipError("That is not a GitHub repository link. Use https://github.com/owner/repo") }
-                    let z = try ProjectImport.download(urls: urls, token: tok, log: line)
+                    let (z, used) = try ProjectImport.download(urls: urls, token: tok, log: line)
                     d = try ProjectImport.extract(zip: z, log: line)
+                    // The project's own submodules, at the commits it records. A source archive carries the
+                    // .gitmodules file and empty directories, nothing else.
+                    if let parts = ProjectImport.repositoryParts(from: used) {
+                        try Submodules.materialize(dir: d, owner: parts.owner, repo: parts.repo, ref: parts.ref, log: line)
+                    }
                 case .zip(let picked):
                     let ok = picked.startAccessingSecurityScopedResource(); defer { if ok { picked.stopAccessingSecurityScopedResource() } }
                     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("in-\(UUID().uuidString.prefix(6)).zip")
