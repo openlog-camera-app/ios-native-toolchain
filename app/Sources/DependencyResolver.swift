@@ -211,12 +211,18 @@ enum DependencyResolver {
 
     private static func resolveOne(_ ref: DependencyRef, depth: Int, log: (String) -> Void) throws -> Pin {
         let (owner, repo) = try repositoryParts(from: ref.url)
-        if ref.requirement.hasPrefix("branch ") {
-            throw ResolveError.message("a branch requirement is refused: a moving branch makes the build unreproducible. Use a version or a revision.")
-        }
         var tag: String
         var sha: String
-        if ref.requirement.hasPrefix("revision ") {
+        if ref.requirement.hasPrefix("branch ") {
+            // A branch is not a version: it moves. It is resolved once, here, to the commit it points at now,
+            // and from then on the build uses that commit. The lock file records it, so a later build that
+            // resolves the branch to a different commit fails instead of quietly building something else.
+            let branch = String(ref.requirement.dropFirst("branch ".count)).trimmingCharacters(in: .whitespaces)
+            guard !branch.isEmpty else { throw ResolveError.message("a branch requirement with no branch name") }
+            sha = try headCommit(owner: owner, repo: repo, branch: branch, log: log)
+            tag = sha
+            log("deps: \(ref.identity) branch \(branch) resolved to \(String(sha.prefix(12))) at fetch time and pinned to that commit")
+        } else if ref.requirement.hasPrefix("revision ") {
             sha = String(ref.requirement.dropFirst("revision ".count))
             tag = sha
             log("deps: \(ref.identity) pinned to revision \(String(sha.prefix(12)))")
@@ -230,6 +236,24 @@ enum DependencyResolver {
             sha = picked.sha
         }
         return Pin(identity: ref.identity, url: ref.url, tag: tag, sha: sha, depth: depth)
+    }
+
+    /// The commit a branch points at right now. This is the only place a branch is ever looked at; everything
+    /// after it works from the commit.
+    static func headCommit(owner: String, repo: String, branch: String, log: (String) -> Void) throws -> String {
+        let encoded = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        guard let url = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/commits/\(encoded)") else {
+            throw ResolveError.message("cannot build a commits url for \(owner)/\(repo) branch \(branch)")
+        }
+        let (data, response) = try get(url, log: log)
+        guard response.statusCode == 200 else {
+            throw ResolveError.message("\(owner)/\(repo) has no branch \(branch) (GitHub answered \(response.statusCode))")
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let sha = obj["sha"] as? String, sha.count == 40 else {
+            throw ResolveError.message("\(owner)/\(repo) branch \(branch): GitHub's answer carried no commit")
+        }
+        return sha
     }
 
     static func repositoryParts(from url: String) throws -> (String, String) {
