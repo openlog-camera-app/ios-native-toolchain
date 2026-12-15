@@ -1,0 +1,57 @@
+version: 2.1
+# Stage C only, for the swift-6.2.4 on-device frontend. Stage B (LLVM/Clang for iOS) is not rebuilt here: this job
+# takes the swllvm-ios install that GitHub Actions already produced (run 49515364381) and links the Swift frontend
+# against it, exactly as tools/swift_front_ios.sh does with SKIP_STAGE_B=1.
+#
+# Two things this pipeline does not have that the GitHub one does: no 6.3 GB source cache (so the swift + llvm-project
+# sources are cloned at the start of every build, roughly 20 minutes), and no artifact store shared with GitHub (so
+# the stage B install is fetched over https from STAGE_B_URL).
+jobs:
+  stage-c:
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    no_output_timeout: 45m
+    steps:
+      - checkout
+      - run:
+          name: tools and host compiler
+          command: |
+            set -euo pipefail
+            xcodebuild -version
+            uname -m
+            command -v ninja || brew install ninja
+            command -v cmake || brew install cmake
+      - run:
+          name: swift 6.2.4 sources
+          command: |
+            set -euo pipefail
+            mkdir -p ~/sw && cd ~/sw
+            git clone --depth 1 https://github.com/swiftlang/swift.git -b swift-6.2.4-RELEASE swift
+            cd swift
+            ./utils/update-checkout --clone --tag swift-6.2.4-RELEASE --skip-history 2>&1 | tail -5 || true
+      - run:
+          name: stage B install
+          command: |
+            set -euo pipefail
+            curl -fL --retry 3 -o /tmp/swllvm.zip "$STAGE_B_URL"
+            unzip -q /tmp/swllvm.zip -d .
+            test -f swllvm-ios/lib/cmake/llvm/LLVMConfig.cmake
+      - run:
+          name: stage C (swift frontend for iOS)
+          command: |
+            set -uo pipefail
+            export SKIP_STAGE_B=1
+            bash tools/swift_front_ios.sh
+      - store_artifacts:
+          path: swfront-ios
+      - store_artifacts:
+          path: ninja.log
+          optional: true
+workflows:
+  stage-c-only:
+    jobs:
+      - stage-c:
+          filters:
+            branches:
+              only: [circleci-stagec, toolchain-6.2]
