@@ -1,0 +1,70 @@
+name: verify-packages
+# Compiles the packages SideStore's project declares, for the same target and with the same flags the on-device
+# builder uses, and prints which modules land in the directory the app's compile step searches. This is a check
+# of the packages, not of the builder: it answers "does this code build for arm64 iOS 15 at all".
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the packages at the pinned versions
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/p && cd /tmp/p
+          get() { curl -sL -o "$1.zip" "$2" && mkdir -p "$1" && unzip -qo "$1.zip" -d "$1"; }
+          get swift-asn1 https://codeload.github.com/apple/swift-asn1/zip/refs/tags/1.6.0
+          get swift-crypto https://codeload.github.com/apple/swift-crypto/zip/refs/tags/4.3.1
+          get CodeSignKit https://codeload.github.com/mahee96/CodeSignKit/zip/refs/heads/main
+          get KeychainAccess https://codeload.github.com/kishikawakatsumi/KeychainAccess/zip/refs/heads/master
+          get MarkdownKit https://codeload.github.com/bmoliveira/MarkdownKit/zip/refs/tags/1.7.3
+          get Nuke https://codeload.github.com/kean/Nuke/zip/refs/tags/13.2.0
+          get SemanticVersion https://codeload.github.com/SwiftPackageIndex/SemanticVersion/zip/refs/tags/0.4.0
+          get Starscream https://codeload.github.com/daltoniam/Starscream/zip/refs/tags/4.0.8
+          ls
+      - name: Compile each target for arm64 iOS 15 with the builder's flags
+        run: |
+          set -uo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          M=/tmp/modules; O=/tmp/objs; mkdir -p $M $O /tmp/mc
+          echo "SDK $SDK"; xcodebuild -version | head -2
+          build() { # name dir extra-flags
+            local name=$1 dir=$2; shift 2
+            local srcs; srcs=$(find "$dir" -name '*.swift' | sort)
+            local n; n=$(echo "$srcs" | wc -l | tr -d ' ')
+            echo "--- $name: $n Swift file(s) from $dir"
+            if xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK" \
+                 -module-name "$name" -swift-version 5 -runtime-compatibility-version none \
+                 -module-cache-path /tmp/mc -I $M -Xcc -isysroot -Xcc "$SDK" "$@" \
+                 -parse-as-library -emit-module -emit-module-path "$M/$name.swiftmodule" \
+                 -emit-object -o "$O/$name.o" $srcs > /tmp/$name.log 2>&1; then
+              ar rcs "$O/lib$name.a" "$O/$name.o" 2>/dev/null || true
+              echo "    OK   module $M/$name.swiftmodule ($(stat -f%z "$M/$name.swiftmodule") bytes), archive $(ls -l "$O/lib$name.a" 2>/dev/null | awk '{print $5}') bytes"
+            else
+              echo "    FAIL $(grep -m3 -E 'error:' /tmp/$name.log | tr '\n' ' ')"
+            fi
+          }
+          P=/tmp/p
+          build SwiftASN1 $P/swift-asn1/swift-asn1-1.6.0/Sources/SwiftASN1
+          build MarkdownKit $P/MarkdownKit/MarkdownKit-1.7.3/MarkdownKit/Sources
+          build SemanticVersion $P/SemanticVersion/SemanticVersion-0.4.0/Sources/SemanticVersion
+          build Starscream $P/Starscream/Starscream-4.0.8/Sources
+          build KeychainAccess $P/KeychainAccess/KeychainAccess-master/Lib/KeychainAccess
+          build Nuke $P/Nuke/Nuke-13.2.0/Sources/Nuke
+          build NukeUI $P/Nuke/Nuke-13.2.0/Sources/NukeUI
+          build NukeVideo $P/Nuke/Nuke-13.2.0/Sources/NukeVideo
+          build NukeExtensions $P/Nuke/Nuke-13.2.0/Sources/NukeExtensions
+          build CodeSignKit $P/CodeSignKit/CodeSignKit-main/Sources
+          echo "--- swift-crypto's C/C++ side, which CodeSignKit needs through Crypto"
+          echo "    .cc files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | wc -l | tr -d ' '), .S files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' | wc -l | tr -d ' ')"
+          ONE=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | head -1)
+          echo "    trying one C++ file with the builder's C flags: $ONE"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+               -I "$(dirname "$ONE")" -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" \
+               -c "$ONE" -o /tmp/one.o > /tmp/one.log 2>&1; then
+            echo "    one .cc compiled"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/one.log | tr '\n' ' ')"
+          fi
+          echo "--- modules in $M:"; ls -l $M
