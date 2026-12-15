@@ -113,6 +113,7 @@ enum ProjectBuilder {
         var depModulesDir: URL? = nil
         var depObjects: [URL] = []
         var depFrameworks: [BinaryTargets.Framework] = []
+        var depHasCXX = false
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
             // #Preview only registers a preview, so the whole declaration can go before compiling. Strip it
@@ -171,6 +172,7 @@ enum ProjectBuilder {
                 depModulesDir = builtDeps.modulesDir
                 depObjects = builtDeps.objects
                 depFrameworks = builtDeps.frameworks
+                depHasCXX = builtDeps.hasCXX
             }
             // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
             // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
@@ -283,6 +285,11 @@ enum ProjectBuilder {
         largs += objs
         // Package objects are linked into the app binary; the packages are static libraries in effect.
         for o in depObjects { largs.append(o.path) }
+        // A package with C++ in it needs the C++ runtime on the line; nothing else adds it for us.
+        if depHasCXX {
+            largs += ["-lc++"]
+            log("link: package objects include C++, linking -lc++")
+        }
         // Prebuilt binaries from binaryTargets. A static slice is just another archive on the line; a dynamic
         // one needs its framework found at load time, hence the rpath.
         for f in depFrameworks {

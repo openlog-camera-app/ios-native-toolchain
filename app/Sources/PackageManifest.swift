@@ -55,6 +55,13 @@ enum PackageManifest {
         let toks = activeTokens(tokenize(text)).tokens
         var deps: [Dependency] = []
         var problems: [(Int, String)] = []
+        // swift-crypto chooses between a remote and a local dependency from an environment variable:
+        //   if ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] == nil { remote } else { local }
+        // Both branches are in the text, so resolving them both would resolve a package that is not there. This
+        // is a named failure rather than a guess.
+        if text.contains("ProcessInfo.processInfo.environment") && text.contains("package.dependencies") {
+            problems.append((1, "this manifest chooses its dependencies at runtime from an environment variable (ProcessInfo.processInfo.environment), which this builder cannot evaluate; a dependency set chosen at build time has to be declared unconditionally"))
+        }
         var unsupported: [(String, Int)] = []
         var i = 0
         while i < toks.count {
@@ -112,6 +119,10 @@ enum PackageManifest {
         var sources: [String] = []
         /// Target names in the same package, or "product:NAME" for a product of another package.
         var deps: [String] = []
+        /// Paths the manifest tells SwiftPM to leave out of this target, relative to the target's path.
+        var excludes: [String] = []
+        /// `cSettings` defines, as `-D` flags: a C target is not the same target without them.
+        var cDefines: [String] = []
     }
 
     struct TargetScan {
@@ -122,6 +133,8 @@ enum PackageManifest {
         /// shape of a doc plugin, and it is why this is recorded separately from the targets.
         var linkableProducts: [String] = []
         var pluginProducts: [String] = []
+        /// `cxxLanguageStandard: .cxx17` and friends, as the flag clang wants.
+        var cxxStandard: String?
     }
 
     /// Reads the `products:` and `targets:` declarations. Same rule as the dependency scan: text only, and
@@ -129,6 +142,22 @@ enum PackageManifest {
     static func scanTargets(text: String) -> TargetScan {
         let toks = tokenize(text)
         var out = TargetScan()
+        // cxxLanguageStandard: .cxx17, at package level. Read before the targets so every C++ target gets it.
+        for (idx, t) in toks.enumerated() where t.isIdent && t.text == "cxxLanguageStandard" {
+            var j = idx + 1
+            while j < toks.count && toks[j].text == ":" { j += 1 }
+            if j < toks.count, toks[j].text == "." { j += 1 }
+            if j < toks.count, toks[j].isIdent {
+                switch toks[j].text {
+                case "cxx11", "gnuPlusPlus11": out.cxxStandard = "c++11"
+                case "cxx14", "gnuPlusPlus14": out.cxxStandard = "c++14"
+                case "cxx17", "gnuPlusPlus17": out.cxxStandard = "c++17"
+                case "cxx20", "gnuPlusPlus20": out.cxxStandard = "c++20"
+                case "cxx1z", "gnuPlusPlus1z": out.cxxStandard = "c++1z"
+                default: break
+                }
+            }
+        }
         var i = 0
         while i < toks.count {
             guard case .punct(".", _) = toks[i], i + 2 < toks.count, toks[i + 1].isIdent, toks[i + 2].text == "(" else {
@@ -176,6 +205,22 @@ enum PackageManifest {
                 t.path = label("path").flatMap { singleString($0) }
                 t.sources = label("sources").map { arrayStrings($0) } ?? []
                 t.deps = label("dependencies").map { dependencyNames($0) } ?? []
+                t.excludes = label("exclude").map { arrayStrings($0) } ?? []
+                if let settings = label("cSettings") {
+                    // .define("NAME") and .define("NAME", to: "1"); anything conditional is left to the platform
+                    // check SwiftPM would do, which this builder does not evaluate.
+                    var i = 0
+                    while i + 2 < settings.count {
+                        if settings[i].text == ".", settings[i + 1].isIdent, settings[i + 1].text == "define",
+                           settings[i + 2].text == "(" || settings[i + 2].isOpen {
+                            var j = i + 3
+                            var found: String?
+                            if j < settings.count, settings[j].isString { found = settings[j].text }
+                            if let f = found, !t.cDefines.contains(f) { t.cDefines.append(f) }
+                        }
+                        i += 1
+                    }
+                }
                 if kind == "binaryTarget" {
                     if let u = label("url") {
                         t.url = singleString(u)

@@ -14,6 +14,8 @@ enum PackageBuilder {
         /// Prebuilt binaries from the packages' binaryTargets, ready for the link line and, when dynamic, for
         /// the app bundle.
         var frameworks: [BinaryTargets.Framework] = []
+        /// True when any compiled package object is C++, so the link has to bring libc++ with it.
+        var hasCXX = false
     }
 
     private enum Language { case swift, c, unknown }
@@ -25,6 +27,10 @@ enum PackageBuilder {
         var sources: [URL]
         var language: Language
         var includeDir: URL?
+        /// The package's C++ standard, as clang wants it (-std=c++17). Nil when the manifest declares none.
+        var cxxStandard: String?
+        /// -D flags from the target's cSettings.
+        var cDefines: [String] = []
     }
 
     /// A C target that has been built: Swift targets that depend on it import it through this module map.
@@ -107,7 +113,7 @@ enum PackageBuilder {
                 let base = entry.dir.appendingPathComponent(target.path ?? "Sources/\(target.name)", isDirectory: true)
                 var files: [URL] = []
                 if target.sources.isEmpty {
-                    files = swiftFiles(under: base)
+                    files = sourceFiles(under: base)
                 } else {
                     for s in target.sources {
                         let u = base.appendingPathComponent(s)
@@ -118,8 +124,18 @@ enum PackageBuilder {
                     log("dep-build: \(entry.pin.identity)/\(target.name): no sources under \(base.lastPathComponent); skipped")
                     continue
                 }
+                if !target.excludes.isEmpty {
+                    let before = files.count
+                    files = files.filter { f in
+                        let rel = f.path.replacingOccurrences(of: base.path + "/", with: "")
+                        return !target.excludes.contains { rel == $0 || rel.hasPrefix($0 + "/") }
+                    }
+                    if files.count != before {
+                        log("dep-build: \(entry.pin.identity)/\(target.name): \(before - files.count) file(s) excluded by the manifest")
+                    }
+                }
                 let swiftCount = files.filter { $0.pathExtension == "swift" }.count
-                let cCount = files.filter { ["c", "m", "mm", "cpp", "cc", "cxx"].contains($0.pathExtension) }.count
+                let cCount = files.filter { ["c", "m", "mm", "cpp", "cc", "cxx", "s", "S"].contains($0.pathExtension) }.count
                 let language: Language = swiftCount > 0 && cCount > 0 ? .unknown : (swiftCount > 0 ? .swift : (cCount > 0 ? .c : .unknown))
                 if language == .unknown {
                     // A target mixing Swift and C is not something SwiftPM allows either; say so rather than guess.
@@ -129,7 +145,8 @@ enum PackageBuilder {
                 let inc = target.path.map { entry.dir.appendingPathComponent($0, isDirectory: true).appendingPathComponent("include", isDirectory: true) }
                     ?? entry.dir.appendingPathComponent("Sources/\(target.name)/include", isDirectory: true)
                 units.append(Unit(package: entry.pin.identity, packageDir: entry.dir, target: target, sources: files.sorted { $0.path < $1.path },
-                                  language: language, includeDir: FileManager.default.fileExists(atPath: inc.path) ? inc : nil))
+                                  language: language, includeDir: FileManager.default.fileExists(atPath: inc.path) ? inc : nil,
+                                  cxxStandard: entry.scan.cxxStandard, cDefines: target.cDefines))
             }
         }
         if units.isEmpty {
@@ -141,6 +158,7 @@ enum PackageBuilder {
 
         var built = Built(modulesDir: modulesDir)
         built.frameworks = binaries
+        built.hasCXX = units.contains { u in u.sources.contains { PackageBuilder.cxxExtensions.contains($0.pathExtension) } }
         var cModules: [String: BuiltC] = [:]
         for u in units {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
@@ -218,6 +236,11 @@ enum PackageBuilder {
             var args = ["-target", "arm64-apple-ios15.0", "-isysroot", t.sdk, "-resource-dir", t.resourceDir,
                         "-O1", "-Wno-everything", "-fmodules-disable-diagnostic-validation",
                         "-I", includeDir.path]
+            // A C++ source is not C: it needs the standard the manifest declares and the C++ standard library.
+            if PackageBuilder.cxxExtensions.contains(src.pathExtension) {
+                args += ["-std=\(u.cxxStandard ?? "c++17")", "-stdlib=libc++"]
+            }
+            for d in u.cDefines { args += ["-D\(d)"] }
             // C targets may depend on other C targets; their headers are what the include path is for.
             for d in u.target.deps where !d.hasPrefix("product:") {
                 if let cm = cModules[d] { args += ["-I", cm.includeDir.path] }
@@ -231,7 +254,10 @@ enum PackageBuilder {
             }
             objects.append(obj)
         }
-        log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s), module map written")
+        let cxxCount = u.sources.filter { PackageBuilder.cxxExtensions.contains($0.pathExtension) }.count
+        let asmCount = u.sources.filter { ["s", "S"].contains($0.pathExtension) }.count
+        log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s) (\(cxxCount) C++, \(asmCount) assembly"
+            + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
     }
 
@@ -243,11 +269,16 @@ enum PackageBuilder {
         return "package \(package) target \(target) failed to build its \(phase): \(err.trimmingCharacters(in: .whitespaces))"
     }
 
-    private static func swiftFiles(under dir: URL) -> [URL] {
+    /// Extensions this builder compiles. Assembly is in the list because a C library can be part of its own
+    /// build: swift-crypto's BoringSSL has 123 .S files, and skipping them leaves symbols undefined.
+    static let sourceExtensions: Set<String> = ["swift", "c", "m", "mm", "cc", "cpp", "cxx", "s", "S"]
+    static let cxxExtensions: Set<String> = ["cc", "cpp", "cxx"]
+
+    private static func sourceFiles(under dir: URL) -> [URL] {
         guard let en = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
         var out: [URL] = []
-        for case let u as URL in en where u.pathExtension == "swift" { out.append(u) }
-        return out
+        for case let u as URL in en where sourceExtensions.contains(u.pathExtension) { out.append(u) }
+        return out.sorted { $0.path < $1.path }
     }
 
     /// Same-package dependencies first. A cycle is left in its discovery order and reported, rather than
