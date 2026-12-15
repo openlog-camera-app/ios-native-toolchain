@@ -101,11 +101,11 @@ jobs:
           # shellcheck disable=SC2016
           cat /tmp/files.txt | xargs -P 8 -I{} bash -c 'compile "$@"' _ {} > /tmp/bssl.log 2>&1 || true
           echo "compiled: $(grep -c '^OK' /tmp/bssl.log)  failed: $(grep -c '^FAIL' /tmp/bssl.log)"
-          grep '^FAIL' /tmp/bssl.log | head -8
-          ls $O/*.o 2>/dev/null | wc -l | xargs echo "object files:"
+          grep '^FAIL' /tmp/bssl.log | head -8 || echo "(no failures)"
+          echo "object files: $(ls $O/*.o 2>/dev/null | wc -l | tr -d ' ')"
           if ls $O/*.o >/dev/null 2>&1; then
-            ar rcs $O/libCCryptoBoringSSL.a $O/*.o && ls -l $O/libCCryptoBoringSSL.a
-            nm -g --defined-only $O/libCCryptoBoringSSL.a 2>/dev/null | grep -c ' T ' | xargs echo "defined text symbols:"
+            ar rcs $O/libCCryptoBoringSSL.a $O/*.o && ls -l $O/libCCryptoBoringSSL.a || echo "ar failed"
+            echo "defined text symbols: $(nm -g --defined-only $O/libCCryptoBoringSSL.a 2>/dev/null | grep -c ' T ' || true)"
           fi
       - name: Compile each target for arm64 iOS 15 with the builder's flags
         run: |
