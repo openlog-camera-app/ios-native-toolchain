@@ -11,16 +11,25 @@ on:
       fixes:
         description: optional directory of fix-*.sh candidates; when the frontend build fails they are tried in name order inside this same dispatch
         default: ''
+      runner:
+        description: "runner label for both stages; macos-15 is the free arm64 image, macos-15-intel is the old one"
+        default: macos-15
       swift_tag:
         description: "Swift release to build, e.g. swift-6.1.2-RELEASE or swift-6.2.4-RELEASE. Empty = 6.1.2"
         default: ''
 jobs:
   b:
     if: ${{ inputs.stage != 'c' }}
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      - name: ccache if a bottle exists for this image
+        shell: bash
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+          command -v ccache >/dev/null || brew install ccache 2>&1 | tail -3 || true
+          command -v ccache >/dev/null && ccache --version | head -1 || echo "ccache absent: building without it"
       - uses: actions/cache/restore@v4
         id: c
         with:
@@ -65,7 +74,7 @@ jobs:
   c:
     needs: b
     if: always() && inputs.stage != 'b' && (inputs.stage != 'c' || needs.b.result == 'skipped')
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
