@@ -19,14 +19,14 @@ enum PackageManifest {
 
     private enum Tok {
         case ident(String, Int)
-        case str(String, Int)
+        case str(String, Int, Bool)   // text, line, contains interpolation
         case num(String, Int)
         case punct(Character, Int)
         case op(String, Int)
 
         var line: Int {
             switch self {
-            case .ident(_, let l), .str(_, let l), .num(_, let l), .punct(_, let l), .op(_, let l): return l
+            case .ident(_, let l), .str(_, let l, _), .num(_, let l), .punct(_, let l), .op(_, let l): return l
             }
         }
         var isOpen: Bool { if case .punct(let c, _) = self { return c == "(" || c == "[" || c == "{" }; return false }
@@ -34,7 +34,7 @@ enum PackageManifest {
         var isComma: Bool { if case .punct(let c, _) = self { return c == "," }; return false }
         var text: String {
             switch self {
-            case .ident(let s, _), .str(let s, _), .num(let s, _), .op(let s, _): return s
+            case .ident(let s, _), .str(let s, _, _), .num(let s, _), .op(let s, _): return s
             case .punct(let c, _): return String(c)
             }
         }
@@ -192,7 +192,7 @@ enum PackageManifest {
 
     private static func singleString(_ toks: [Tok]) -> String? {
         let t = toks.filter { $0.text != ":" }
-        if t.count == 1, t[0].isString { return t[0].text }
+        if t.count == 1, case .str(let v, _, let interpolated) = t[0], !interpolated { return v }
         return nil
     }
 
@@ -368,11 +368,13 @@ enum PackageManifest {
                 let startLine = line
                 var j = i + 3
                 var buf = ""
+                var interpolated = false
                 while j < n && !matches("\"\"\"", j) {
                     if ch[j] == "\n" { line += 1 }
+                    if ch[j] == "\\", j + 1 < n, ch[j + 1] == "(" { interpolated = true }
                     buf.append(ch[j]); j += 1
                 }
-                toks.append(.str(buf, startLine))
+                toks.append(.str(buf, startLine, interpolated))
                 i = j + 3
                 continue
             }
@@ -380,13 +382,19 @@ enum PackageManifest {
                 let startLine = line
                 var j = i + 1
                 var buf = ""
+                var interpolated = false
                 while j < n {
-                    if ch[j] == "\\", j + 1 < n { buf.append(ch[j + 1]); j += 2; continue }
+                    if ch[j] == "\\", j + 1 < n {
+                        // An interpolation is not a value this parser can know: mark it rather than dropping the
+                        // backslash and reporting the pieces as a literal.
+                        if ch[j + 1] == "(" { interpolated = true }
+                        buf.append(ch[j + 1]); j += 2; continue
+                    }
                     if ch[j] == "\"" { break }
                     if ch[j] == "\n" { line += 1 }
                     buf.append(ch[j]); j += 1
                 }
-                toks.append(.str(buf, startLine))
+                toks.append(.str(buf, startLine, interpolated))
                 i = j + 1
                 continue
             }
