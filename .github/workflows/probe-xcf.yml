@@ -1,0 +1,66 @@
+name: probe-xcf
+# Builds two tiny XCFrameworks (one static, one dynamic) that the on-device builder can be pointed at, so the
+# binaryTarget path is proved end to end with a framework of our own instead of somebody else's product.
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the probe frameworks
+        run: |
+          set -euo pipefail
+          W=$RUNNER_TEMP/probe; rm -rf $W; mkdir -p $W; cd $W
+          cat > ODProbe.c <<'C'
+          int od_probe_answer(void) { return 42; }
+          C
+          cat > ODDyn.c <<'C'
+          int od_dyn_answer(void) { return 7; }
+          C
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          FLAGS="-arch arm64 -mios-version-min=15.0 -isysroot $SDK -O2"
+          xcrun --sdk iphoneos clang $FLAGS -c ODProbe.c -o ODProbe.o
+          xcrun --sdk iphoneos clang $FLAGS -c ODDyn.c -o ODDyn.o
+          mkdir -p ODProbe.framework/Modules ODProbe.framework/Headers
+          libtool -static -o ODProbe.framework/ODProbe ODProbe.o
+          cat > ODProbe.framework/Headers/ODProbe.h <<'H'
+          int od_probe_answer(void);
+          H
+          cat > ODProbe.framework/Modules/module.modulemap <<'M'
+          framework module ODProbe { umbrella header "ODProbe.h" export * }
+          M
+          cat > ODProbe.framework/Info.plist <<'P'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.openlog.probe</string>
+            <key>CFBundleName</key><string>ODProbe</string>
+            <key>CFBundleExecutable</key><string>ODProbe</string>
+            <key>CFBundlePackageType</key><string>FMWK</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+          </dict></plist>
+          P
+          mkdir -p ODDyn.framework/Modules ODDyn.framework/Headers
+          xcrun --sdk iphoneos clang $FLAGS -dynamiclib -install_name @rpath/ODDyn.framework/ODDyn -o ODDyn.framework/ODDyn ODDyn.o
+          cat > ODDyn.framework/Headers/ODDyn.h <<'H'
+          int od_dyn_answer(void);
+          H
+          cat > ODDyn.framework/Modules/module.modulemap <<'M'
+          framework module ODDyn { umbrella header "ODDyn.h" export * }
+          M
+          sed 's/ODProbe/ODDyn/g' ODProbe.framework/Info.plist > ODDyn.framework/Info.plist
+          xcodebuild -create-xcframework -framework ODProbe.framework -output ODProbe.xcframework
+          xcodebuild -create-xcframework -framework ODDyn.framework -output ODDyn.xcframework
+          ditto -c -k --keepParent ODProbe.xcframework ODProbe.xcframework.zip
+          ditto -c -k --keepParent ODDyn.xcframework ODDyn.xcframework.zip
+          shasum -a 256 *.zip | tee shasums.txt
+          unzip -l ODProbe.xcframework.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-xcf
+          path: |
+            ${{ runner.temp }}/probe/ODProbe.xcframework.zip
+            ${{ runner.temp }}/probe/ODDyn.xcframework.zip
+            ${{ runner.temp }}/probe/shasums.txt
