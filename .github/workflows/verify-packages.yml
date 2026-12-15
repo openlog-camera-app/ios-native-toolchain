@@ -75,6 +75,38 @@ jobs:
                        /tmp/p/KeychainAccess/KeychainAccess-master/Package.swift \
                        /tmp/p/SemanticVersion/SemanticVersion-0.4.0/Package.swift \
                        /tmp/p/swift-crypto/swift-crypto-4.3.1/Package.swift
+      - name: Build swift-crypto's C++ and assembly with the builder's C flags
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=/tmp/p/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL
+          O=/tmp/bssl; rm -rf $O; mkdir -p $O
+          # The flags the builder now uses for a C++ target: the manifest's cxxLanguageStandard (.cxx17), the
+          # C++ standard library, and the include paths the target's modulemap implies.
+          compile() {
+            local f=$1
+            local out=$O/$(echo "$f" | sed 's|/|_|g').o
+            case "$f" in
+              *.cc|*.cpp|*.cxx) FLAGS="-std=c++17 -stdlib=libc++" ;;
+              *) FLAGS="" ;;
+            esac
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+              $FLAGS -I "$SRC" -I "$SRC/include" -c "$f" -o "$out" > "$out.log" 2>&1 \
+              && echo "OK $f" || echo "FAIL $f $(grep -m1 -E 'error:' "$out.log" | tr -d '\n')"
+          }
+          export -f compile; export O SRC SDK
+          find $SRC -name '*.cc' -o -name '*.S' | sort > /tmp/files.txt
+          echo "files: $(wc -l < /tmp/files.txt | tr -d ' ') ($(grep -c '\.cc$' /tmp/files.txt) C++, $(grep -c '\.S$' /tmp/files.txt) assembly)"
+          # shellcheck disable=SC2016
+          cat /tmp/files.txt | xargs -P 8 -I{} bash -c 'compile "$@"' _ {} > /tmp/bssl.log 2>&1 || true
+          echo "compiled: $(grep -c '^OK' /tmp/bssl.log)  failed: $(grep -c '^FAIL' /tmp/bssl.log)"
+          grep '^FAIL' /tmp/bssl.log | head -8
+          ls $O/*.o 2>/dev/null | wc -l | xargs echo "object files:"
+          if ls $O/*.o >/dev/null 2>&1; then
+            ar rcs $O/libCCryptoBoringSSL.a $O/*.o && ls -l $O/libCCryptoBoringSSL.a
+            nm -g --defined-only $O/libCCryptoBoringSSL.a 2>/dev/null | grep -c ' T ' | xargs echo "defined text symbols:"
+          fi
       - name: Compile each target for arm64 iOS 15 with the builder's flags
         run: |
           set -uo pipefail
