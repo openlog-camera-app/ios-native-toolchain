@@ -103,6 +103,7 @@ enum ProjectBuilder {
         }
         var depModulesDir: URL? = nil
         var depObjects: [URL] = []
+        var depFrameworks: [BinaryTargets.Framework] = []
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
             // #Preview only registers a preview, so the whole declaration can go before compiling. Strip it
@@ -160,6 +161,7 @@ enum ProjectBuilder {
                 let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, log: log)
                 depModulesDir = builtDeps.modulesDir
                 depObjects = builtDeps.objects
+                depFrameworks = builtDeps.frameworks
             }
             // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
             // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
@@ -216,6 +218,7 @@ enum ProjectBuilder {
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
             if let md = depModulesDir { sargs += ["-I", md.path] }
+            for f in depFrameworks where f.frameworkDir != nil { sargs += ["-F", f.searchDir.path] }
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += compileSources.map { $0.path }
@@ -269,6 +272,15 @@ enum ProjectBuilder {
         largs += objs
         // Package objects are linked into the app binary; the packages are static libraries in effect.
         for o in depObjects { largs.append(o.path) }
+        // Prebuilt binaries from binaryTargets. A static slice is just another archive on the line; a dynamic
+        // one needs its framework found at load time, hence the rpath.
+        for f in depFrameworks {
+            if f.frameworkDir == nil, let lib = f.staticLib { largs.append(lib.path) }
+        }
+        for f in depFrameworks where f.frameworkDir != nil {
+            largs += ["-F", f.searchDir.path, "-framework", f.name]
+            if f.isDynamic { largs += ["-rpath", "@executable_path/Frameworks"] }
+        }
         // compiler-rt is what clang adds implicitly to every device link. Without it the inlined Swift
         // availability helper has no definition for __isPlatformVersionAtLeast: no stub in the SDK declares
         // that symbol, which the build log proves with a grep and an nm.
@@ -424,11 +436,55 @@ enum ProjectBuilder {
         w.addFile("\(app)/Info.plist", data: infoData)
         w.addFile("\(app)/PkgInfo", data: Data("APPL????".utf8))
         w.addFile("\(app)/\(exeName)", data: try Data(contentsOf: URL(fileURLWithPath: exe)), mode: 0o755)
+        // A dynamic slice has to travel inside the bundle. Its signature, if it has one, is left exactly as the
+        // package shipped it: this toolchain links with ld64.lld and has no codesign step, so the only thing it
+        // can honestly do is say what it found and leave nested signing to whatever installs the app.
+        for f in depFrameworks where f.isDynamic {
+            guard let fwDir = f.frameworkDir else { continue }
+            var count = 0
+            if let en = fm.enumerator(at: fwDir, includingPropertiesForKeys: [.isDirectoryKey]) {
+                for case let file as URL in en {
+                    if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
+                    let rel = String(file.path.dropFirst(fwDir.deletingLastPathComponent().path.count + 1))
+                    guard let d = try? Data(contentsOf: file) else { continue }
+                    let exec = file.lastPathComponent == f.name
+                    w.addFile("\(app)/Frameworks/\(rel)", data: d, mode: exec ? 0o755 : 0o644)
+                    count += 1
+                }
+            }
+            let binary = fwDir.appendingPathComponent(f.name)
+            let signed = ProjectBuilder.hasCodeSignature(binary)
+            log("dep-binary: embedded Frameworks/\(f.name).framework (\(count) file(s)) as the package shipped it; \(signed ? "its slice already carries a code signature" : "its slice carries no code signature") and this toolchain has no codesign step, so nested signing is left to the installer")
+        }
         try? fm.removeItem(at: output)
         try w.finish().write(to: output)
         let sz = (try? fm.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
         log("IPA written: \(output.lastPathComponent) (\(sz) bytes)")
         return output
+    }
+}
+
+extension ProjectBuilder {
+    /// True when the Mach-O at this path has an LC_CODE_SIGNATURE load command (0x1d). Used only to report
+    /// whether an embedded framework arrived signed; nothing here writes a signature.
+    static func hasCodeSignature(_ url: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? h.close() }
+        let head = h.readData(ofLength: 4096)
+        guard head.count >= 32 else { return false }
+        let ncmds = head.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) }
+        guard ncmds < 512 else { return false }
+        let body = head.withUnsafeBytes { Array($0) }
+        var p = 32
+        for _ in 0..<Int(ncmds) {
+            guard p + 8 <= body.count else { return false }
+            let cmd = UInt32(body[p]) | (UInt32(body[p + 1]) << 8) | (UInt32(body[p + 2]) << 16) | (UInt32(body[p + 3]) << 24)
+            let size = Int(UInt32(body[p + 4]) | (UInt32(body[p + 5]) << 8) | (UInt32(body[p + 6]) << 16) | (UInt32(body[p + 7]) << 24))
+            if cmd == 0x1d { return true }
+            if size <= 0 { return false }
+            p += size
+        }
+        return false
     }
 }
 

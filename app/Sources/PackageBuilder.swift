@@ -11,6 +11,9 @@ enum PackageBuilder {
         var modulesDir: URL
         var objects: [URL] = []
         var modules: [String] = []
+        /// Prebuilt binaries from the packages' binaryTargets, ready for the link line and, when dynamic, for
+        /// the app bundle.
+        var frameworks: [BinaryTargets.Framework] = []
     }
 
     private enum Language { case swift, c, unknown }
@@ -58,9 +61,22 @@ enum PackageBuilder {
             for (product, targets) in scan.products {
                 productOwners[product] = (productOwners[product] ?? []) + targets
             }
-            for u in scan.targets where u.kind != "target" && u.kind != "executableTarget" {
+            for u in scan.targets where u.kind != "target" && u.kind != "executableTarget" && u.kind != "binaryTarget" {
                 log("dep-build: \(pin.identity)/\(u.name) is a \(u.kind); not built")
             }
+        }
+
+        // Prebuilt binaries first: a Swift target in the same package may import one, so the framework search
+        // path has to exist before anything is compiled.
+        var binaries: [BinaryTargets.Framework] = []
+        let binarySpecs = perPackage.flatMap { entry in
+            entry.scan.targets.filter { $0.kind == "binaryTarget" }.map { t in
+                BinaryTargets.Spec(package: entry.pin.identity, name: t.name, url: t.url, checksum: t.checksum,
+                                   path: t.path, packageDir: entry.dir)
+            }
+        }
+        if !binarySpecs.isEmpty {
+            binaries = try BinaryTargets.prepare(specs: binarySpecs, cache: cache.appendingPathComponent("binaries", isDirectory: true), log: log).frameworks
         }
 
         var units: [Unit] = []
@@ -100,10 +116,13 @@ enum PackageBuilder {
         }
         if units.isEmpty {
             log("dep-build: nothing to build from \(pins.count) package(s)")
-            return Built(modulesDir: modulesDir)
+            var empty = Built(modulesDir: modulesDir)
+            empty.frameworks = binaries
+            return empty
         }
 
         var built = Built(modulesDir: modulesDir)
+        built.frameworks = binaries
         var cModules: [String: BuiltC] = [:]
         for u in units {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
@@ -114,6 +133,13 @@ enum PackageBuilder {
                           "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
+            // A binary framework's Swift module (or module map) is found through -F, not -I.
+            for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
+            // A bare-archive slice carries its public headers beside it; SwiftPM exposes them the same way.
+            for f in binaries where f.frameworkDir == nil {
+                let headers = f.searchDir.appendingPathComponent("Headers")
+                if FileManager.default.fileExists(atPath: headers.path) { common += ["-I", headers.path] }
+            }
             // Products this target depends on from other packages: their module names are already on -I.
             for d in u.target.deps where d.hasPrefix("product:") {
                 let product = String(d.dropFirst("product:".count))

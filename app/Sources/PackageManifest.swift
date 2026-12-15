@@ -103,6 +103,9 @@ enum PackageManifest {
         var kind: String
         var line: Int
         var path: String?
+        /// binaryTarget only: where the prebuilt .xcframework comes from and what it must hash to.
+        var url: String?
+        var checksum: String?
         var sources: [String] = []
         /// Target names in the same package, or "product:NAME" for a product of another package.
         var deps: [String] = []
@@ -170,6 +173,10 @@ enum PackageManifest {
                 t.path = label("path").flatMap { singleString($0) }
                 t.sources = label("sources").map { arrayStrings($0) } ?? []
                 t.deps = label("dependencies").map { dependencyNames($0) } ?? []
+                if kind == "binaryTarget" {
+                    t.url = label("url").flatMap { singleString($0) }
+                    t.checksum = label("checksum").flatMap { singleString($0) }
+                }
                 out.targets.append(t)
             }
             i = j + 1
