@@ -87,6 +87,54 @@ if let p = cscan.targets.first(where: { $0.name == "Prebuilt" }) {
 if let p = cscan.targets.first(where: { $0.name == "Plain" }), !p.urlIsLiteral || p.url == nil {
     failures.append("a plain literal url must be read")
 }
+// A conditional block that cannot be true for an iOS build must not contribute a dependency, and a block this
+// builder cannot evaluate must be kept rather than dropped.
+let conditional = """
+// swift-tools-version:5.9
+import PackageDescription
+var package = Package(
+    name: "Conditional",
+    products: [.library(name: "A", targets: ["A"])],
+    dependencies: [.package(url: "https://github.com/apple/swift-log.git", from: "1.5.4")],
+    targets: [.target(name: "A")]
+)
+#if os(Linux)
+package.dependencies.append(.package(url: "https://github.com/apple/swift-nio-zlib-support.git", from: "1.0.0"))
+#endif
+#if canImport(Darwin)
+let extra: [Target] = [.binaryTarget(name: "DarwinOnly", url: "https://example.invalid/D.xcframework.zip", checksum: String(repeating: "a", count: 64))]
+#else
+let extra: [Target] = []
+#endif
+"""
+let cscan = PackageManifest.scan(text: conditional)
+if cscan.remoteCount != 1 { failures.append("the #if os(Linux) dependency must not be counted, got \(cscan.remoteCount): \(cscan.dependencies.compactMap { $0.url })") }
+if !cscan.dependencies.contains(where: { $0.url?.contains("swift-log") == true }) { failures.append("the unconditional dependency must still be there") }
+let ct = PackageManifest.scanTargets(text: conditional)
+if !ct.targets.contains(where: { $0.name == "DarwinOnly" }) { failures.append("a canImport(Darwin) binaryTarget must be kept: \(ct.targets.map { $0.name })") }
+if !PackageManifest.conditionalNotes(text: conditional).contains(where: { $0.contains("canImport(Darwin)") }) {
+    failures.append("a condition this builder cannot evaluate must be reported, got \(PackageManifest.conditionalNotes(text: conditional))")
+}
+// The #else of a Linux-only block is the branch an iOS build takes.
+let elseBranch = """
+import PackageDescription
+let package = Package(
+    name: "E",
+    dependencies: [
+#if os(Linux)
+        .package(url: "https://github.com/linux/only.git", from: "1.0.0"),
+#else
+        .package(url: "https://github.com/apple/swift-log.git", from: "1.5.4"),
+#endif
+    ],
+    targets: []
+)
+"""
+let escan = PackageManifest.scan(text: elseBranch)
+if escan.remoteCount != 1 || escan.dependencies.first?.url?.contains("swift-log") != true {
+    failures.append("the #else branch must be the one read, got \(escan.dependencies.compactMap { $0.url })")
+}
+
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
 for f in failures { print("manifesttest: FAIL " + f) }
 exit(1)

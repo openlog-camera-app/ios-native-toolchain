@@ -52,7 +52,7 @@ enum PackageManifest {
 
     /// Reads a manifest from text. Nothing is executed: `.package(...)` calls are parsed as arguments.
     static func scan(text: String) -> Scan {
-        let toks = tokenize(text)
+        let toks = activeTokens(tokenize(text)).tokens
         var deps: [Dependency] = []
         var problems: [(Int, String)] = []
         var unsupported: [(String, Int)] = []
@@ -255,6 +255,7 @@ enum PackageManifest {
         let remote = scan.remoteCount
         let local = scan.localCount
         log("deps: Package.swift declares \(remote) remote package(s), \(local) local, \(problems.count) unreadable declaration(s)")
+        for n in PackageManifest.conditionalNotes(text: text) { log("deps: " + n) }
         let pins = readResolved(projectRoot: projectRoot, log: log)
         for d in deps {
             let pinned = d.identity.flatMap { pins[$0.lowercased()] }
@@ -418,6 +419,92 @@ enum PackageManifest {
     }
 
     // MARK: - argument parsing
+
+    /// Drops the parts of a manifest that a conditional-compilation block rules out for this build, and reports
+    /// the blocks it could not decide.
+    ///
+    /// SwiftPM compiles a manifest and runs it, so `#if os(Linux)` is simply false there. This builder reads the
+    /// manifest as text and cannot run it, and without this a Linux-only dependency was resolved into an iOS
+    /// graph. Only conditions that are certainly false here are dropped: `os(Linux)`, `os(Windows)`,
+    /// `os(Android)`, `os(WASI)` and the BSDs. Apple platforms other than iOS, and anything else such as
+    /// `canImport(Darwin)`, are kept and reported, because dropping a dependency we cannot reason about would be
+    /// worse than carrying one too many.
+    private static func activeTokens(_ toks: [Tok]) -> (tokens: [Tok], notes: [String]) {
+        struct Level { var enclosingActive: Bool; var thisActive: Bool; var taken: Bool }
+        var stack: [Level] = []
+        var out: [Tok] = []
+        var notes: [String] = []
+        var i = 0
+
+        func active() -> Bool { stack.allSatisfy { $0.enclosingActive && $0.thisActive } }
+        /// nil means "this builder cannot decide"; false means certainly false here.
+        func verdict(_ cond: [Tok]) -> Bool? {
+            let text = cond.map { $0.text }.joined()
+            let nonApple = ["Linux", "Windows", "Android", "WASI", "FreeBSD", "OpenBSD", "NetBSD", "DragonFly", "Haiku"]
+            if text.contains("!os(") { return nil }
+            if text.hasPrefix("os("), text.hasSuffix(")") {
+                let inner = String(text.dropFirst(3).dropLast())
+                if nonApple.contains(inner) { return false }
+                return nil
+            }
+            if nonApple.contains(where: { text.contains("os(\($0))") }) { return false }
+            return nil
+        }
+
+        while i < toks.count {
+            let t = toks[i]
+            if case .punct(let c, _) = t, c == "#", i + 1 < toks.count, toks[i + 1].isIdent {
+                let word = toks[i + 1].text
+                if ["if", "elseif", "else", "endif"].contains(word) {
+                    let line = toks[i].line
+                    var j = i + 2
+                    var cond: [Tok] = []
+                    while j < toks.count && toks[j].line == line { cond.append(toks[j]); j += 1 }
+                    let condition = cond.map { $0.text }.joined()
+                    switch word {
+                    case "if":
+                        let enclosing = active()
+                        let v = verdict(cond)
+                        let thisActive = v ?? true
+                        if v == nil, enclosing {
+                            notes.append("line \(line): kept the declarations inside #if \(condition), which this builder cannot evaluate")
+                        }
+                        stack.append(Level(enclosingActive: enclosing, thisActive: thisActive, taken: thisActive))
+                    case "elseif":
+                        if var top = stack.popLast() {
+                            let v = verdict(cond)
+                            let thisActive = top.taken ? false : (v ?? true)
+                            if v == nil, top.enclosingActive, !top.taken {
+                                notes.append("line \(line): kept the declarations inside #elseif \(condition), which this builder cannot evaluate")
+                            }
+                            top.thisActive = thisActive
+                            top.taken = top.taken || thisActive
+                            stack.append(top)
+                        }
+                    case "else":
+                        if var top = stack.popLast() {
+                            top.thisActive = !top.taken
+                            top.taken = true
+                            stack.append(top)
+                        }
+                    default:
+                        if !stack.isEmpty { stack.removeLast() }
+                    }
+                    i = j
+                    continue
+                }
+            }
+            if active() { out.append(t) }
+            i += 1
+        }
+        return (out, notes)
+    }
+
+    /// Conditions this builder could not evaluate, for the log. Kept separate from `scan` because the resolver
+    /// does not need them, but a person reading a device log does.
+    static func conditionalNotes(text: String) -> [String] {
+        activeTokens(tokenize(text)).notes
+    }
 
     private static func splitArguments(_ toks: [Tok]) -> [[Tok]] {
         var args: [[Tok]] = []
