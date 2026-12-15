@@ -106,6 +106,9 @@ enum PackageManifest {
         /// binaryTarget only: where the prebuilt .xcframework comes from and what it must hash to.
         var url: String?
         var checksum: String?
+        /// False when the url is built from a constant, interpolation or concatenation. This parser reads text,
+        /// it does not evaluate Swift, so such a target is reported rather than guessed at.
+        var urlIsLiteral = true
         var sources: [String] = []
         /// Target names in the same package, or "product:NAME" for a product of another package.
         var deps: [String] = []
@@ -174,7 +177,10 @@ enum PackageManifest {
                 t.sources = label("sources").map { arrayStrings($0) } ?? []
                 t.deps = label("dependencies").map { dependencyNames($0) } ?? []
                 if kind == "binaryTarget" {
-                    t.url = label("url").flatMap { singleString($0) }
+                    if let u = label("url") {
+                        t.url = singleString(u)
+                        t.urlIsLiteral = t.url != nil
+                    }
                     t.checksum = label("checksum").flatMap { singleString($0) }
                 }
                 out.targets.append(t)

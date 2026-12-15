@@ -67,13 +67,31 @@ enum PackageBuilder {
         }
 
         // Prebuilt binaries first: a Swift target in the same package may import one, so the framework search
-        // path has to exist before anything is compiled.
+        // path has to exist before anything is compiled. Only binaries something in the build can reach are
+        // prepared: a package that is resolved but contributes no compiled target, and whose binary nothing
+        // imports, must not make an otherwise valid iOS build download something with no iOS slice.
         var binaries: [BinaryTargets.Framework] = []
-        let binarySpecs = perPackage.flatMap { entry in
-            entry.scan.targets.filter { $0.kind == "binaryTarget" }.map { t in
-                BinaryTargets.Spec(package: entry.pin.identity, name: t.name, url: t.url, checksum: t.checksum,
-                                   path: t.path, packageDir: entry.dir)
+        let referenced = Set(perPackage.flatMap { $0.scan.targets.filter { $0.kind == "target" || $0.kind == "executableTarget" }.flatMap { $0.deps } })
+        let packagesWithSources = Set(perPackage.filter { entry in
+            entry.scan.targets.contains { $0.kind == "target" || $0.kind == "executableTarget" }
+        }.map { $0.pin.identity })
+        var skipped: [String] = []
+        let binarySpecs = perPackage.flatMap { entry -> [BinaryTargets.Spec] in
+            entry.scan.targets.filter { $0.kind == "binaryTarget" }.compactMap { t in
+                let reachable = referenced.contains(t.name) || packagesWithSources.contains(entry.pin.identity)
+                if !t.urlIsLiteral && t.path == nil {
+                    log("dep-binary: \(entry.pin.identity)/\(t.name): the manifest builds this url from a constant, an interpolation or a concatenation, and this builder reads manifests as text without evaluating Swift; the binary cannot be fetched")
+                }
+                guard reachable else {
+                    skipped.append("\(entry.pin.identity)/\(t.name)")
+                    return nil
+                }
+                return BinaryTargets.Spec(package: entry.pin.identity, name: t.name, url: t.url, checksum: t.checksum,
+                                          path: t.path, packageDir: entry.dir)
             }
+        }
+        if !skipped.isEmpty {
+            log("dep-binary: not preparing \(skipped.joined(separator: ", ")): no compiled target in this build imports it")
         }
         if !binarySpecs.isEmpty {
             binaries = try BinaryTargets.prepare(specs: binarySpecs, cache: cache.appendingPathComponent("binaries", isDirectory: true), log: log).frameworks
@@ -135,11 +153,9 @@ enum PackageBuilder {
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
             // A binary framework's Swift module (or module map) is found through -F, not -I.
             for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
-            // A bare-archive slice carries its public headers beside it; SwiftPM exposes them the same way.
-            for f in binaries where f.frameworkDir == nil {
-                let headers = f.searchDir.appendingPathComponent("Headers")
-                if FileManager.default.fileExists(atPath: headers.path) { common += ["-I", headers.path] }
-            }
+            // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
+            // every target that depends on the binary, not only to Swift ones.
+            for f in binaries { if let h = f.headersDir { common += ["-I", h.path] } }
             // Products this target depends on from other packages: their module names are already on -I.
             for d in u.target.deps where d.hasPrefix("product:") {
                 let product = String(d.dropFirst("product:".count))
@@ -151,7 +167,7 @@ enum PackageBuilder {
             }
             log("dep-build: \(u.package)/\(u.target.name): \(u.sources.count) source(s), \(u.language == .c ? "C" : "Swift")")
             if u.language == .c {
-                let builtC = try buildC(u, modulesDir: modulesDir, objsDir: objsDir, tools: t, cModules: cModules, log: log)
+                let builtC = try buildC(u, modulesDir: modulesDir, objsDir: objsDir, tools: t, cModules: cModules, binaries: binaries, log: log)
                 cModules[u.target.name] = builtC
                 for o in builtC.objects { built.objects.append(o) }
                 built.modules.append(u.target.name)
@@ -187,7 +203,7 @@ enum PackageBuilder {
     /// Builds a package's C target: one object per source, plus a module map so Swift targets that depend on it
     /// can `import` it. This is the same shape SwiftPM uses: the target's public headers as an umbrella
     /// directory.
-    private static func buildC(_ u: Unit, modulesDir: URL, objsDir: URL, tools t: ToolRunner, cModules: [String: BuiltC], log: (String) -> Void) throws -> BuiltC {
+    private static func buildC(_ u: Unit, modulesDir: URL, objsDir: URL, tools t: ToolRunner, cModules: [String: BuiltC], binaries: [BinaryTargets.Framework], log: (String) -> Void) throws -> BuiltC {
         let fm = FileManager.default
         let mapDir = modulesDir.appendingPathComponent("\(u.target.name).mapdir", isDirectory: true)
         try? fm.createDirectory(at: mapDir, withIntermediateDirectories: true)
@@ -206,6 +222,8 @@ enum PackageBuilder {
             for d in u.target.deps where !d.hasPrefix("product:") {
                 if let cm = cModules[d] { args += ["-I", cm.includeDir.path] }
             }
+            // And a binary target's headers reach a C target the same way.
+            for f in binaries { if let h = f.headersDir { args += ["-I", h.path] } }
             args += ["-c", src.path, "-o", obj.path]
             let (rc, out) = t.cc(args)
             if rc != 0 {

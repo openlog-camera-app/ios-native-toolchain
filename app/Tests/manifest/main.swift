@@ -64,6 +64,29 @@ if dscan.products["Swift-DocC"] != ["Swift-DocC"] { failures.append("the plugin 
 if !dscan.targets.contains(where: { $0.name == "Swift-DocC" && $0.kind == "plugin" }) { failures.append("the plugin target should still be listed as a target") }
 if !dscan.targets.contains(where: { $0.name == "SwiftDocCPluginUtilities" && $0.kind == "target" }) { failures.append("the plugin's helper target should still be a target") }
 if !dscan.targets.contains(where: { $0.name == "snippet-extract" && $0.kind == "executableTarget" }) { failures.append("the plugin's executable target should still be a target") }
+// A binaryTarget whose url is built from a constant and an interpolation must be reported as unreadable rather
+// than silently treated as missing: real manifests write their urls this way.
+let computed = """
+// swift-tools-version:5.9
+import PackageDescription
+let version = "1.2.3"
+let base = "https://example.invalid/downloads"
+let package = Package(
+    name: "Computed",
+    targets: [
+        .binaryTarget(name: "Prebuilt", url: "\\(base)/Prebuilt-\\(version).xcframework.zip", checksum: "deadbeef"),
+        .binaryTarget(name: "Plain", url: "https://example.invalid/Plain.xcframework.zip", checksum: String(repeating: "a", count: 64)),
+    ]
+)
+"""
+let cscan = PackageManifest.scanTargets(text: computed)
+if let p = cscan.targets.first(where: { $0.name == "Prebuilt" }) {
+    if p.url != nil { failures.append("a computed url must not be reported as a literal, got \(String(describing: p.url))") }
+    if p.urlIsLiteral { failures.append("a computed url must be flagged as not literal") }
+} else { failures.append("the computed binaryTarget should still be listed") }
+if let p = cscan.targets.first(where: { $0.name == "Plain" }), !p.urlIsLiteral || p.url == nil {
+    failures.append("a plain literal url must be read")
+}
 if failures.isEmpty { print("manifesttest: OK (\(remote) dependencies, \(unreadable) unreadable, \(unsupported) unsupported)"); exit(0) }
 for f in failures { print("manifesttest: FAIL " + f) }
 exit(1)

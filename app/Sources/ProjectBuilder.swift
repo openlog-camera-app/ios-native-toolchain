@@ -219,6 +219,8 @@ enum ProjectBuilder {
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
             if let md = depModulesDir { sargs += ["-I", md.path] }
             for f in depFrameworks where f.frameworkDir != nil { sargs += ["-F", f.searchDir.path] }
+            // A binary slice's public headers reach the app the same way a package's do.
+            for f in depFrameworks { if let h = f.headersDir { sargs += ["-I", h.path] } }
             for d in plan.headerDirs { sargs += ["-Xcc", "-I", "-Xcc", d.path] }
             if !plan.swiftSources.contains(where: { $0.lastPathComponent == "main.swift" }) { sargs += ["-parse-as-library"] }
             sargs += compileSources.map { $0.path }
@@ -277,10 +279,13 @@ enum ProjectBuilder {
         for f in depFrameworks {
             if f.frameworkDir == nil, let lib = f.staticLib { largs.append(lib.path) }
         }
+        var rpaths: [String] = []
         for f in depFrameworks where f.frameworkDir != nil {
             largs += ["-F", f.searchDir.path, "-framework", f.name]
-            if f.isDynamic { largs += ["-rpath", "@executable_path/Frameworks"] }
+            // Only an @rpath install name needs one, and only once however many frameworks ask for it.
+            if let rp = f.rpath, !rpaths.contains(rp) { rpaths.append(rp) }
         }
+        for rp in rpaths { largs += ["-rpath", rp] }
         // compiler-rt is what clang adds implicitly to every device link. Without it the inlined Swift
         // availability helper has no definition for __isPlatformVersionAtLeast: no stub in the SDK declares
         // that symbol, which the build log proves with a grep and an nm.
@@ -441,50 +446,30 @@ enum ProjectBuilder {
         // can honestly do is say what it found and leave nested signing to whatever installs the app.
         for f in depFrameworks where f.isDynamic {
             guard let fwDir = f.frameworkDir else { continue }
+            // The binary keeps the mode the package shipped; everything else is data. Relative paths come from
+            // path components, so a symlinked or canonicalized temporary directory cannot confuse them.
+            let binaryRelative = Array(fwDir.pathComponents.dropFirst(fwDir.deletingLastPathComponent().pathComponents.count))
             var count = 0
-            if let en = fm.enumerator(at: fwDir, includingPropertiesForKeys: [.isDirectoryKey]) {
-                for case let file as URL in en {
-                    if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
-                    let rel = String(file.path.dropFirst(fwDir.deletingLastPathComponent().path.count + 1))
-                    guard let d = try? Data(contentsOf: file) else { continue }
-                    let exec = file.lastPathComponent == f.name
-                    w.addFile("\(app)/Frameworks/\(rel)", data: d, mode: exec ? 0o755 : 0o644)
-                    count += 1
-                }
+            guard let en = fm.enumerator(at: fwDir, includingPropertiesForKeys: [.isDirectoryKey]) else {
+                throw ZipError("dep-binary: \(f.name).framework cannot be read from \(fwDir.path), so it cannot be embedded")
             }
-            let binary = fwDir.appendingPathComponent(f.name)
-            let signed = ProjectBuilder.hasCodeSignature(binary)
-            log("dep-binary: embedded Frameworks/\(f.name).framework (\(count) file(s)) as the package shipped it; \(signed ? "its slice already carries a code signature" : "its slice carries no code signature") and this toolchain has no codesign step, so nested signing is left to the installer")
+            for case let file as URL in en {
+                if (try? file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
+                guard let d = try? Data(contentsOf: file) else {
+                    throw ZipError("dep-binary: \(f.name).framework has an unreadable file at \(file.lastPathComponent); embedding it would produce a broken framework")
+                }
+                let parts = Array(file.pathComponents.dropFirst(fwDir.deletingLastPathComponent().pathComponents.count))
+                let exec = parts == binaryRelative
+                w.addFile("\(app)/Frameworks/\(parts.joined(separator: "/"))", data: d, mode: exec ? 0o755 : 0o644)
+                count += 1
+            }
+            log("dep-binary: embedded Frameworks/\(f.name).framework (\(count) file(s)) exactly as the package shipped it, binary mode 755; this toolchain has no codesign step, so nested signing is left to the installer")
         }
         try? fm.removeItem(at: output)
         try w.finish().write(to: output)
         let sz = (try? fm.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
         log("IPA written: \(output.lastPathComponent) (\(sz) bytes)")
         return output
-    }
-}
-
-extension ProjectBuilder {
-    /// True when the Mach-O at this path has an LC_CODE_SIGNATURE load command (0x1d). Used only to report
-    /// whether an embedded framework arrived signed; nothing here writes a signature.
-    static func hasCodeSignature(_ url: URL) -> Bool {
-        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? h.close() }
-        let head = h.readData(ofLength: 4096)
-        guard head.count >= 32 else { return false }
-        let ncmds = head.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) }
-        guard ncmds < 512 else { return false }
-        let body = head.withUnsafeBytes { Array($0) }
-        var p = 32
-        for _ in 0..<Int(ncmds) {
-            guard p + 8 <= body.count else { return false }
-            let cmd = UInt32(body[p]) | (UInt32(body[p + 1]) << 8) | (UInt32(body[p + 2]) << 16) | (UInt32(body[p + 3]) << 24)
-            let size = Int(UInt32(body[p + 4]) | (UInt32(body[p + 5]) << 8) | (UInt32(body[p + 6]) << 16) | (UInt32(body[p + 7]) << 24))
-            if cmd == 0x1d { return true }
-            if size <= 0 { return false }
-            p += size
-        }
-        return false
     }
 }
 
