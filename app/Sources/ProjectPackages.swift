@@ -24,7 +24,7 @@ enum ProjectPackages {
 
     /// Reads every package reference in the project, then keeps the ones the given target links. A package the
     /// project declares but the app target does not use is reported, not silently resolved.
-    static func dependencies(pbx: PBX, targetID: String) -> Result {
+    static func dependencies(pbx: ProjectScanner.PBX, targetID: String) -> Result {
         var out = Result()
         var references: [String: Entry] = [:]
 
