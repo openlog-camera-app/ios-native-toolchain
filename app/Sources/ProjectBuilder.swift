@@ -23,7 +23,16 @@ enum ProjectBuilder {
         // Dependency support, stages 0 and 1: report what the project declares, then resolve each dependency to
         // an exact tag and commit and fetch its source. Building them is stage 2 and is not in this version.
         PackageManifest.report(projectRoot: plan.root, log: log)
-        let depGraph = try DependencyResolver.resolve(projectRoot: plan.root, log: log)
+        // A project can declare its packages in project.pbxproj instead of a root Package.swift; in that case
+        // those references are the graph's starting point.
+        let pbxDependencies: [PackageManifest.Dependency]? = plan.packageDependencies.isEmpty ? nil : plan.packageDependencies.map { entry in
+            PackageManifest.Dependency(line: 0, url: entry.url, path: entry.path,
+                                       requirement: entry.requirement, identity: entry.identity)
+        }
+        if let deps = pbxDependencies {
+            log("deps: \(deps.count) package(s) declared in the project file: " + deps.map { "\($0.identity) (\($0.requirement.isEmpty ? "local" : $0.requirement))" }.joined(separator: ", "))
+        }
+        let depGraph = try DependencyResolver.resolve(projectRoot: plan.root, log: log, dependencies: pbxDependencies)
         if !depGraph.failed.isEmpty {
             throw ZipError("dependency resolution failed: " + depGraph.failed.joined(separator: "; "))
         }

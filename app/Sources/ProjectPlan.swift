@@ -22,6 +22,9 @@ struct ProjectPlan {
         return valid ? t : "dev.nativeipa.built." + rfc1034(name)
     }
     var resolvedBundleID: String { ProjectPlan.resolveBundleID(bundleID, name: name) }
+
+    /// Package dependencies read out of project.pbxproj, for a project that has no root Package.swift.
+    var packageDependencies: [ProjectPackages.Entry] = []
     var minOS = "15.0"
     var root: URL
     var sources: [URL] = []        // .c .m .mm .cpp .cc
@@ -311,6 +314,11 @@ enum ProjectScanner {
 
         var p = ProjectPlan(root: root)
         p.kind = "xcodeproj"
+        // Packages declared in the project file itself. Xcode projects do not need a root Package.swift, and
+        // without this the graph was empty and none of the package work ran for such a project.
+        let packages = ProjectPackages.dependencies(pbx: main, targetID: tid)
+        p.packageDependencies = packages.entries
+        for n in packages.notes { p.notes.append("packages: \(n)") }
         p.name = (target["productName"] as? String) ?? (target["name"] as? String) ?? "App"
         // Build settings as Xcode would resolve them, for the handful of values that end up on a command line.
         let projConfig = main.xcconfig(main.proj)
@@ -440,6 +448,25 @@ enum ProjectScanner {
                     continue
                 }
                 guard isa == "PBXSourcesBuildPhase" else { continue }
+                // Xcode 16 can synchronize a whole folder with a target instead of listing every file, and a
+                // project built that way has an empty Sources phase. Without this, SideStore's app target looked
+                // like it had no sources at all.
+                for g in (tgt["fileSystemSynchronizedGroups"] as? [String]) ?? [] {
+                    guard let grp = ctx.objs[g], let rel = grp["path"] as? String else { continue }
+                    let dir = ctx.projDir.appendingPathComponent(rel).standardized
+                    var added = 0
+                    for f in ProjectScanner.walk(dir) {
+                        if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                            if f.pathExtension == "xcassets" && isApp { p.xcassets.append(f) }
+                            continue
+                        }
+                        let e = f.pathExtension.lowercased()
+                        if srcExt.contains(e) { u.sources.append(f); hdr.insert(f.deletingLastPathComponent().path); added += 1 }
+                        else if e == "swift" && isApp { p.swiftSources.append(f); added += 1 }
+                        else if isApp && (e == "storyboard" || e == "xib") { p.storyboards.append(f) }
+                    }
+                    notes.append("target \((tgt["name"] as? String) ?? "?"): synchronized folder \(rel) contributed \(added) source file(s)")
+                }
                 for bf in files {
                     guard let ref = ctx.objs[bf]?["fileRef"] as? String, let fo = ctx.objs[ref], let url = ctx.resolve(ref) else { continue }
                     if fo["isa"] as? String == "PBXVariantGroup" { continue }

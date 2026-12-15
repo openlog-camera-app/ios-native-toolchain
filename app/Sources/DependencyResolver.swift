@@ -66,15 +66,28 @@ enum DependencyResolver {
     /// Resolves and fetches the graph, then compares it with the recorded pins. Throws rather than returning a
     /// partial graph: a half-resolved dependency set is exactly the kind of quiet wrong answer this toolchain
     /// no longer ships.
-    static func resolve(projectRoot: URL, log: (String) -> Void) throws -> Graph {
-        guard let text = PackageManifest.manifestText(projectRoot: projectRoot) else { return Graph() }
-        let rootScan = PackageManifest.scan(text: text)
-        if !rootScan.problems.isEmpty {
-            let first = rootScan.problems[0]
-            throw ResolveError.message("the project's Package.swift cannot be read at line \(first.line): \(first.reason). A dependency declared through a variable or a helper function cannot be resolved without running the manifest, and this builder never runs package code.")
+    /// `dependencies` lets a caller supply the project's dependencies from somewhere other than a root
+    /// Package.swift, which is what an Xcode project with package references in project.pbxproj needs. Everything
+    /// after that point is the same resolver either way.
+    static func resolve(projectRoot: URL, log: (String) -> Void, dependencies: [PackageManifest.Dependency]? = nil) throws -> Graph {
+        let rootDependencies: [PackageManifest.Dependency]
+        if let dependencies {
+            rootDependencies = dependencies
+            log("deps: \(dependencies.count) package reference(s) taken from the project file")
+        } else {
+            guard let text = PackageManifest.manifestText(projectRoot: projectRoot) else { return Graph() }
+            let rootScan = PackageManifest.scan(text: text)
+            if !rootScan.problems.isEmpty {
+                let first = rootScan.problems[0]
+                throw ResolveError.message("the project's Package.swift cannot be read at line \(first.line): \(first.reason). A dependency declared through a variable or a helper function cannot be resolved without running the manifest, and this builder never runs package code.")
+            }
+            rootDependencies = rootScan.dependencies
         }
-        let remote = rootScan.dependencies.filter { $0.url != nil }
-        let local = rootScan.dependencies.filter { $0.path != nil }
+        for d in rootDependencies where d.url == nil && d.path == nil {
+            log("deps: a dependency declaration on manifest line \(d.line) has neither a url nor a path; it is not used")
+        }
+        let remote = rootDependencies.filter { $0.url != nil }
+        let local = rootDependencies.filter { $0.path != nil }
         if remote.isEmpty && local.isEmpty {
             log("deps: no package dependencies to resolve")
             return Graph()
