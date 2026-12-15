@@ -342,7 +342,9 @@ enum BinaryTargets {
         }
         if !rejected.isEmpty { log("dep-binary: \(spec.package)/\(spec.name): rejected \(rejected.count) slice(s): \(rejected.joined(separator: "; "))") }
         guard !usable.isEmpty else {
-            throw ZipError("dep-binary: \(spec.package)/\(spec.name): no usable ios arm64 device slice in the xcframework; it contains \(described.joined(separator: ", "))")
+            // The reasons matter more than the list: they say which rule each slice failed.
+            let why = rejected.isEmpty ? "" : ". Rejected: " + rejected.joined(separator: "; ")
+            throw ZipError("dep-binary: \(spec.package)/\(spec.name): no usable ios arm64 device slice in the xcframework; it contains \(described.joined(separator: ", "))\(why)")
         }
         guard usable.count == 1 else {
             // A valid xcframework holds one kind of library for one destination. Two usable entries means an
@@ -485,7 +487,8 @@ enum MachO {
                 throw FormatError.message("\(label) has an arm64 fat entry pointing outside the file")
             }
             let inner = whole.subdata(in: offset..<(offset + size))
-            return try inspectThin(inner, label: label)
+            // The arm64 entry may itself be an archive: a universal static library is fat around ar members.
+            return try inspect(data: inner, label: label)
         }
         throw FormatError.message("\(label) is a fat binary with no arm64 slice")
     }

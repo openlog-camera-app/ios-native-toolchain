@@ -137,8 +137,10 @@ func xcframework(_ pkg: URL, _ name: String) throws -> URL {
     return root
 }
 
-func spec(_ name: String, pkg: URL, path: String? = nil, url: String? = nil, checksum: String? = nil) -> BinaryTargets.Spec {
-    BinaryTargets.Spec(package: "pkg", name: name, url: url, checksum: checksum, path: path ?? "\(name).xcframework", packageDir: pkg)
+/// `local` picks `.binaryTarget(path:)` (the xcframework sitting in the package) instead of a url download.
+func spec(_ name: String, pkg: URL, local: Bool = true, url: String? = nil, checksum: String? = nil) -> BinaryTargets.Spec {
+    BinaryTargets.Spec(package: "pkg", name: name, url: url, checksum: checksum,
+                       path: local ? "\(name).xcframework" : nil, packageDir: pkg)
 }
 
 let cache = work.appendingPathComponent("cache")
@@ -269,13 +271,10 @@ do {
 do {
     let pkg = try packageDir("ambiguous")
     let root = try xcframework(pkg, "Amb")
-    var plain = try frameworkSlice(root: root, id: "ios-arm64", name: "Amb", binary: arMagic)
-    plain["LibraryPath"] = "Amb.framework"
-    let e = try frameworkSlice(root: root, id: "ios-arm64_arm64e", name: "Amb2", binary: arMagic)
-    _ = e
-    try writePlist([plain, ["LibraryIdentifier": "ios-arm64_arm64e", "LibraryPath": "Amb2.framework",
-                            "BinaryPath": "Amb2.framework/Amb2", "SupportedPlatform": "ios",
-                            "SupportedArchitectures": ["arm64", "arm64e"]]], to: root)
+    let plain = try frameworkSlice(root: root, id: "ios-arm64", name: "Amb", binary: arMagic)
+    var wide = try frameworkSlice(root: root, id: "ios-arm64_arm64e", name: "Amb2", binary: arMagic)
+    wide["SupportedArchitectures"] = ["arm64", "arm64e"]
+    try writePlist([plain, wide], to: root)
     do {
         _ = try BinaryTargets.prepare(specs: [spec("Amb", pkg: pkg)], cache: cache, log: { _ in })
         check(false, "two usable device slices should be refused as ambiguous")
@@ -353,14 +352,14 @@ do {
     let url = "https://example.invalid/Quux.xcframework.zip"
 
     var lines: [String] = []
-    let prepared = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, path: nil, url: url, checksum: sum.uppercased())], cache: cache, log: { lines.append($0) })
+    let prepared = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, local: false, url: url, checksum: sum.uppercased())], cache: cache, log: { lines.append($0) })
     check(prepared.frameworks[0].name == "Quux" && prepared.frameworks[0].slice == "ios-arm64", "verified zip: unpacked, AppleDouble ignored, slice chosen")
     check(lines.contains { $0.contains("reusing the verified download") }, "verified zip: checksum re-checked from cache")
     check(lines.contains { $0.contains("unpacked") }, "verified zip: log reports the unpack")
 
     // The second run uses the marker and does not unpack again.
     lines = []
-    _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, path: nil, url: url, checksum: sum)], cache: cache, log: { lines.append($0) })
+    _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, local: false, url: url, checksum: sum)], cache: cache, log: { lines.append($0) })
     check(lines.contains { $0.contains("already unpacked and verified") }, "verified zip: second run reuses the verified extraction")
 
     // A tampered archive must not reach the unpacker, and must be deleted so the next build can recover.
@@ -370,7 +369,7 @@ do {
     tampered[tampered.count - 1] = tampered[tampered.count - 1] ^ 0xff
     try tampered.write(to: bad.appendingPathComponent("\(sum).zip"))
     do {
-        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, path: nil, url: url, checksum: sum)], cache: bad, log: { _ in })
+        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, local: false, url: url, checksum: sum)], cache: bad, log: { _ in })
         check(false, "tampered cached zip should be refused")
     } catch {
         check("\(error)".contains("no longer") || "\(error)".contains("hashed to"), "tampered cached zip: refused")
@@ -379,13 +378,13 @@ do {
 
     // A manifest with no checksum, or a non-https url, is refused before anything is fetched.
     do {
-        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, path: nil, url: url, checksum: nil)], cache: work.appendingPathComponent("empty-cache"), log: { _ in })
+        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, local: false, url: url, checksum: nil)], cache: work.appendingPathComponent("empty-cache"), log: { _ in })
         check(false, "a binaryTarget without a checksum should be refused")
     } catch {
         check("\(error)".contains("not 64 hexadecimal characters"), "missing checksum: refused")
     }
     do {
-        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, path: nil, url: "http://example.invalid/Q.zip", checksum: sum)], cache: work.appendingPathComponent("empty-cache"), log: { _ in })
+        _ = try BinaryTargets.prepare(specs: [spec("Quux", pkg: pkg, local: false, url: "http://example.invalid/Q.zip", checksum: sum)], cache: work.appendingPathComponent("empty-cache"), log: { _ in })
         check(false, "an http url should be refused")
     } catch {
         check("\(error)".contains("not https"), "http url: refused")
