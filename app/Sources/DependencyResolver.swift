@@ -234,6 +234,19 @@ enum DependencyResolver {
 
     static func repositoryParts(from url: String) throws -> (String, String) {
         var s = url
+        // The host is checked, not assumed: without this a gitlab url was read as owner "gitlab.com", which
+        // then failed much later with a confusing 404 instead of here.
+        if let u = URL(string: url), let host = u.host, url.contains("://") {
+            guard host == "github.com" || host == "www.github.com" else {
+                throw ResolveError.message("\(url) is not a GitHub repository URL; only GitHub is supported")
+            }
+            s = u.path
+        } else if s.hasPrefix("git@") {
+            guard s.hasPrefix("git@github.com:") else {
+                throw ResolveError.message("\(url) is not a GitHub repository URL; only GitHub is supported")
+            }
+            s = String(s.dropFirst("git@github.com:".count))
+        }
         for prefix in ["https://github.com/", "http://github.com/", "git@github.com:"] where s.hasPrefix(prefix) {
             s = String(s.dropFirst(prefix.count))
         }
