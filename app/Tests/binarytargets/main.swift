@@ -16,11 +16,11 @@ func check(_ ok: Bool, _ what: String) {
 
 // MARK: SHA-256
 
-check(SHA256.hex(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 of empty input")
-check(SHA256.hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 of abc")
-check(SHA256.hex(Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8))
+check(SHA256Hash.hex(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 of empty input")
+check(SHA256Hash.hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 of abc")
+check(SHA256Hash.hex(Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8))
       == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", "sha256 of the 56-byte two-block vector")
-check(SHA256.hex(Data(repeating: 0x61, count: 1_000_000)) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", "sha256 of a million 'a'")
+check(SHA256Hash.hex(Data(repeating: 0x61, count: 1_000_000)) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", "sha256 of a million 'a'")
 
 // The streaming hasher is what the app actually uses, so prove it agrees with the in-memory one across chunk
 // boundaries, including a size that is not a multiple of the 1 MB read.
@@ -30,7 +30,7 @@ do {
     for _ in 0..<(1 << 21) + 37 { x = x &* 6364136223846793005 &+ 1442695040888963407; blob.append(UInt8((x >> 33) & 0xff)) }
     let file = work.appendingPathComponent("blob.bin")
     try blob.write(to: file)
-    check(try SHA256.hex(fileAt: file) == SHA256.hex(blob), "streamed sha256 of a 2 MB file matches the in-memory hash")
+    check(try SHA256Hash.hex(fileAt: file) == SHA256Hash.hex(blob), "streamed sha256 of a 2 MB file matches the in-memory hash")
 }
 
 check(BinaryTargets.normalizedChecksum(String(repeating: "A", count: 64)) == String(repeating: "a", count: 64), "checksum: uppercase hex is normalized")
@@ -349,7 +349,7 @@ do {
     for rel in rels { entries.append((rel, try Data(contentsOf: tree.appendingPathComponent(rel)))) }
     check(entries.count >= 5, "zip fixture has the framework files")
     let zip = makeZip(entries)
-    let sum = SHA256.hex(zip)
+    let sum = SHA256Hash.hex(zip)
     try zip.write(to: cache.appendingPathComponent("\(sum).zip"))
     let url = "https://example.invalid/Quux.xcframework.zip"
 

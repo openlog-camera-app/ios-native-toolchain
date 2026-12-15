@@ -125,7 +125,7 @@ enum BinaryTargets {
 
         let zip = cache.appendingPathComponent("\(expected).zip")
         if fm.fileExists(atPath: zip.path) {
-            let actual = try SHA256.hex(fileAt: zip)
+            let actual = try SHA256Hash.hex(fileAt: zip)
             if actual != expected {
                 // A cache that no longer matches is deleted, not merely reported: otherwise every retry fails
                 // the same way.
@@ -138,7 +138,7 @@ enum BinaryTargets {
             try fm.createDirectory(at: cache, withIntermediateDirectories: true)
             let partial = cache.appendingPathComponent("\(expected).zip.partial-\(UUID().uuidString)")
             try download(url, to: partial)
-            let actual = try SHA256.hex(fileAt: partial)
+            let actual = try SHA256Hash.hex(fileAt: partial)
             guard actual == expected else {
                 try? fm.removeItem(at: partial)
                 throw ZipError("dep-binary: \(spec.package)/\(spec.name): checksum mismatch for \(url.lastPathComponent): the manifest declares \(expected) and the download is \(actual)")
@@ -595,10 +595,11 @@ enum MachO {
 
 // MARK: - SHA-256
 
-/// SHA-256, because SwiftPM's binaryTarget checksum is the SHA-256 of the archive and the app must verify it
+/// SHA-256 (named SHA256Hash so it cannot shadow CryptoKit's SHA256 in files that import CryptoKit), because
+/// SwiftPM's binaryTarget checksum is the SHA-256 of the archive and the app must verify it
 /// itself: CryptoKit would add a framework dependency and CommonCrypto needs a module map this SDK subset does
 /// not ship. Fed in chunks so a 300 MB archive is never held twice in memory.
-enum SHA256 {
+enum SHA256Hash {
     private static let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -683,7 +684,7 @@ enum SHA256 {
             for i in 0..<64 {
                 let s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
                 let ch = (e & f) ^ (~e & g)
-                let t1 = hh &+ s1 &+ ch &+ SHA256.k[i] &+ w[i]
+                let t1 = hh &+ s1 &+ ch &+ SHA256Hash.k[i] &+ w[i]
                 let s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
                 let maj = (a & b) ^ (a & c) ^ (b & c)
                 let t2 = s0 &+ maj
