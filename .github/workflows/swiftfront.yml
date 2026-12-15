@@ -8,6 +8,9 @@ on:
       b_run:
         description: run id of a swiftfront run whose swllvm-ios artifact holds stage B (used by stage c)
         default: ''
+      fixes:
+        description: optional directory of fix-*.sh candidates; when the frontend build fails they are tried in name order inside this same dispatch
+        default: ''
 jobs:
   b:
     if: ${{ inputs.stage != 'c' }}
@@ -95,6 +98,7 @@ jobs:
         shell: bash
         env:
           SKIP_STAGE_B: '1'
+          FIX_DIR: ${{ inputs.fixes }}
         run: bash tools/swift_front_ios.sh 2>&1 | tee swfront.log
       - name: check the frontend libraries were produced
         shell: bash
@@ -111,6 +115,8 @@ jobs:
           path: |
             swfront-ios
             stageB.log
+            ninja*.log
+            fix-*.log
           retention-days: 90
       - uses: actions/upload-artifact@v4
         if: always()
