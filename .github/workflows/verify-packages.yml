@@ -4,11 +4,18 @@ name: verify-packages
 # of the packages, not of the builder: it answers "does this code build for arm64 iOS 15 at all".
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "branch whose manifest scanner to test"
+        required: false
+        default: main
 jobs:
   verify:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: Fetch the packages at the pinned versions
         run: |
           set -euo pipefail
@@ -23,6 +30,36 @@ jobs:
           get SemanticVersion https://codeload.github.com/SwiftPackageIndex/SemanticVersion/zip/refs/tags/0.4.0
           get Starscream https://codeload.github.com/daltoniam/Starscream/zip/refs/tags/4.0.8
           ls
+      - name: Run the builder's own manifest scanner against these packages
+        run: |
+          set -euo pipefail
+          cat > /tmp/driver.swift <<'SWIFT'
+          import Foundation
+          let paths = CommandLine.arguments.dropFirst()
+          var bad = 0
+          for p in paths {
+              guard let text = try? String(contentsOfFile: p, encoding: .utf8) else { print("  \(p): unreadable"); bad += 1; continue }
+              let scan = PackageManifest.scan(text: text)
+              let names = scan.dependencies.map { ($0.identity ?? "?") + " [" + ($0.requirement.isEmpty ? "local" : $0.requirement) + "]" }
+              print("  \(p): \(names.count) package(s): " + names.joined(separator: ", "))
+              for n in PackageManifest.conditionalNotes(text: text) { print("    note: \(n)") }
+              if scan.problems.isEmpty == false { print("    \(scan.problems.count) unreadable declaration(s)"); bad += 1 }
+              if p.contains("Starscream") && names.contains(where: { $0.contains("zlib-support") }) {
+                  print("    FAIL a Linux-only dependency reached the graph")
+                  bad += 1
+              }
+          }
+          exit(bad == 0 ? 0 : 1)
+          SWIFT
+          # Compile the scanner from the ref under test, with a driver, and run it over the real manifests.
+          swiftc -O app/Sources/PackageManifest.swift /tmp/driver.swift -o /tmp/scanner
+          /tmp/scanner /tmp/p/Starscream/Starscream-4.0.8/Package.swift \
+                       /tmp/p/Nuke/Nuke-13.2.0/Package.swift \
+                       /tmp/p/CodeSignKit/CodeSignKit-main/Package.swift \
+                       /tmp/p/MarkdownKit/MarkdownKit-1.7.3/Package.swift \
+                       /tmp/p/KeychainAccess/KeychainAccess-master/Package.swift \
+                       /tmp/p/SemanticVersion/SemanticVersion-0.4.0/Package.swift \
+                       /tmp/p/swift-crypto/swift-crypto-4.3.1/Package.swift
       - name: Compile each target for arm64 iOS 15 with the builder's flags
         run: |
           set -uo pipefail
