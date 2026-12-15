@@ -4,6 +4,10 @@ name: armprobe
 # ships bottles, which is why every ccache-sw cache entry so far is a few hundred MB of nothing).
 on:
   workflow_dispatch:
+    inputs:
+      ccache_step:
+        description: "try = attempt the ccache install first (slow on Intel: no bottle, builds from source); skip = go straight to the timed compile"
+        default: try
 jobs:
   probe:
     strategy:
@@ -12,6 +16,7 @@ jobs:
         include:
           - runner: macos-15-intel
           - runner: macos-15
+          - runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
@@ -23,6 +28,7 @@ jobs:
           xcodebuild -version | head -2
           if command -v ccache >/dev/null; then ccache --version | head -1; else echo "ccache: absent on the image"; fi
       - name: ccache from a Homebrew bottle
+        if: ${{ inputs.ccache_step != 'skip' }}
         run: |
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
           if ! command -v ccache >/dev/null; then brew install ccache 2>&1 | tail -4; fi
