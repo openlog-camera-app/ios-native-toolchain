@@ -10,6 +10,7 @@ final class Toolchain {
     private var sw: Fn?
     private(set) var swiftError: String?
     private(set) var version = "not loaded"
+    private(set) var swiftVersion = "not loaded"
     private(set) var loadError: String?
 
     init() {
@@ -25,6 +26,7 @@ final class Toolchain {
             else { swiftError = "odswift dlopen failed: " + String(cString: dlerror()) }
         } else { swiftError = "odswift.framework is not bundled in this build" }
         if let v = dlsym(h, "odcc_version") { version = String(cString: unsafeBitCast(v, to: VerFn.self)()!) }
+        if let sh = dlopen(sp, RTLD_NOW), let v = dlsym(sh, "odswift_version") { swiftVersion = String(cString: unsafeBitCast(v, to: VerFn.self)()!) }
     }
 
     var swiftAvailable: Bool { sw != nil }

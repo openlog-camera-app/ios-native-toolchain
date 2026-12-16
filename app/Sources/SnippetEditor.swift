@@ -54,6 +54,7 @@ struct SnippetEditorView: View {
             Form {
                 Section(header: Text("Toolchain")) {
                     Text("clang/lld: \(Toolchain.shared.available ? Toolchain.shared.version : (Toolchain.shared.loadError ?? "unavailable"))").font(.footnote)
+                    Text("swift: \(Toolchain.shared.swiftAvailable ? Toolchain.shared.swiftVersion : (Toolchain.shared.swiftError ?? "unavailable"))").font(.footnote)
                     Text("SDK: \(SDKManager.ready ? "ready (iOS \(SDKManager.sdkVersion))" : "unpacks on first build")").font(.footnote)
                 }
                 Section(header: Text("Project (zip or GitHub)")) {
