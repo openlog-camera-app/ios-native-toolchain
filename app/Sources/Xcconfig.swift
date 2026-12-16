@@ -28,7 +28,19 @@ enum Xcconfig {
                 continue
             }
             if t.hasPrefix("#") { continue }
-            guard let eq = t.firstIndex(of: "=") else { continue }
+            // The first '=' can be inside a condition: `KEY[config=Release] = value`. Find the assignment
+            // separator at bracket depth zero, or the condition itself is parsed as the key.
+            var depth = 0
+            var eqIndex: String.Index?
+            var i = t.startIndex
+            while i < t.endIndex {
+                let c = t[i]
+                if c == "[" { depth += 1 }
+                else if c == "]" { depth -= 1 }
+                else if c == "=" && depth == 0 { eqIndex = i; break }
+                i = t.index(after: i)
+            }
+            guard let eq = eqIndex else { continue }
             var key = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
             var condition: String?
             if let ob = key.firstIndex(of: "["), key.hasSuffix("]") {
