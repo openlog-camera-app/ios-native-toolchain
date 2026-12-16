@@ -128,7 +128,9 @@ sys.stdout.write("\n".join(out))')
 verify_stamp() { # $1 = module path, $2 = expected revision
   local M=$1 WANT=$2 GOT
   [ -f "$M" ] || return 0
-  GOT=$("$FRONT" -module-file-info "$M" 2>&1 | grep -m1 -i 'compiler version' | sed 's/.*compiler version: *//')
+  # -module-file-info does not print the revision in this frontend, so read the recorded strings out of the
+  # file itself: the tag the loader compares is written verbatim into the module.
+  GOT=$(strings -a "$M" 2>/dev/null | grep -m1 -E '^swift-[0-9][^ ]*-RELEASE$')
   if [ -z "$GOT" ]; then echo "stamp: could not read the revision of $(basename "$M")"; return 0; fi
   echo "stamp: $(basename "$(dirname "$M")") records '$GOT'"
   case "$GOT" in *"$WANT"*) ;; *) echo "FATAL $(basename "$M") records '$GOT', not '$WANT': the stamp did not take" >&2; return 1 ;; esac
