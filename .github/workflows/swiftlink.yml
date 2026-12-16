@@ -7,7 +7,10 @@ on:
         default: "48449354418"
       b_run:
         description: run id holding a swllvm-ios artifact (stage B). Empty = build stage B in this job, which without ccache is the long pole
-        default: ""
+        default: ''
+      swift_tag:
+        description: "Swift release whose sources the wrapper compiles against, e.g. swift-6.2.4-RELEASE. Empty = 6.1.2"
+        default: ''
 jobs:
   b:
     runs-on: macos-15-intel
@@ -15,9 +18,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
+        id: c
         with:
           path: ~/sw
-          key: swift-src-6.1.2
+          key: swift-src-${{ inputs.swift_tag || '6.1.2' }}
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} swift
+          cd swift
+          ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
