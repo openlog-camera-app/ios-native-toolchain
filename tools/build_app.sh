@@ -20,6 +20,8 @@ echo "== macOS self-test of zip/IPA writer"
 mkdir -p /tmp/zt
 swiftc -O Sources/ManifestBranches.swift Sources/PackageManifest.swift Tests/manifest/main.swift -o /tmp/zt/manifesttest
 /tmp/zt/manifesttest Tests/fixtures/deps
+swiftc -O Sources/ManifestBranches.swift Sources/PackageManifest.swift Tests/targetscan/main.swift -o /tmp/zt/targetscantest
+/tmp/zt/targetscantest
 swiftc -O Sources/Submodules.swift Sources/DependencyResolver.swift Sources/ManifestBranches.swift Sources/PackageManifest.swift Sources/ZipArchive.swift Tests/submodules/main.swift -o /tmp/zt/submoduletest
 /tmp/zt/submoduletest
 swiftc -O Sources/BinaryTargets.swift Sources/ZipArchive.swift Tests/binarytargets/main.swift -o /tmp/zt/binarytargettest

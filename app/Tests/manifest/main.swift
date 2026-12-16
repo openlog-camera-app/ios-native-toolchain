@@ -89,22 +89,24 @@ if let p = cscan.targets.first(where: { $0.name == "Plain" }), !p.urlIsLiteral |
 }
 // A conditional block that cannot be true for an iOS build must not contribute a dependency, and a block this
 // builder cannot evaluate must be kept rather than dropped.
+// The Darwin-only target is appended to the package's targets, the way a real manifest adds one: a declaration
+// that nothing appends is not part of the build graph, so the appended form is what has to be read.
 let conditional = """
 // swift-tools-version:5.9
 import PackageDescription
-var package = Package(
-    name: "Conditional",
-    products: [.library(name: "A", targets: ["A"])],
-    dependencies: [.package(url: "https://github.com/apple/swift-log.git", from: "1.5.4")],
-    targets: [.target(name: "A")]
-)
-#if os(Linux)
-package.dependencies.append(.package(url: "https://github.com/apple/swift-nio-zlib-support.git", from: "1.0.0"))
-#endif
 #if canImport(Darwin)
 let extra: [Target] = [.binaryTarget(name: "DarwinOnly", url: "https://example.invalid/D.xcframework.zip", checksum: String(repeating: "a", count: 64))]
 #else
 let extra: [Target] = []
+#endif
+var package = Package(
+    name: "Conditional",
+    products: [.library(name: "A", targets: ["A"])],
+    dependencies: [.package(url: "https://github.com/apple/swift-log.git", from: "1.5.4")],
+    targets: [.target(name: "A")] + extra
+)
+#if os(Linux)
+package.dependencies.append(.package(url: "https://github.com/apple/swift-nio-zlib-support.git", from: "1.0.0"))
 #endif
 """
 let condScan = PackageManifest.scan(text: conditional)

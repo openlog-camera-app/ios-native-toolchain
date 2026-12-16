@@ -163,8 +163,105 @@ enum PackageManifest {
 
     /// Reads the `products:` and `targets:` declarations. Same rule as the dependency scan: text only, and
     /// anything unreadable is reported rather than guessed at.
+    /// Which `.kind(` occurrences are target declarations rather than dependency references.
+    ///
+    /// `.target(name: "OpenSSL")` means two different things: a declaration when it sits in the package's
+    /// `targets:` array, and a dependency when it sits in another target's `dependencies:` list. swift-crypto
+    /// declares the same five C targets twice for exactly this reason, and a text scan that does not tell them
+    /// apart builds each one twice. A declaration is therefore: anything inside the `Package(` call, plus anything
+    /// in a top-level `[Target]` array that the `targets:` or `products:` expression appends
+    /// (`targets: [...] + openSSLBinaryTargets`), which is how a Darwin-only binary target is usually added.
+    private static func declarationIndices(_ toks: [Tok], kinds: Set<String>) -> Set<Int> {
+        var out = Set<Int>()
+        func isDeclaration(_ i: Int) -> Bool {
+            guard i + 2 < toks.count, case .punct(".", _) = toks[i], toks[i + 1].isIdent, toks[i + 2].text == "(" else {
+                return false
+            }
+            return kinds.contains(toks[i + 1].text)
+        }
+        // The Package( call, if this manifest has one.
+        var open = -1
+        var close = -1
+        for i in 0..<toks.count where toks[i].isIdent && toks[i].text == "Package" {
+            var j = i + 1
+            while j < toks.count && toks[j].text == " " { j += 1 }
+            guard j < toks.count, toks[j].text == "(" else { continue }
+            var depth = 0
+            var k = j
+            while k < toks.count {
+                if toks[k].isOpen { depth += 1 }
+                else if toks[k].isClose {
+                    depth -= 1
+                    if depth == 0 { open = j; close = k; break }
+                }
+                k += 1
+            }
+            if open >= 0 { break }
+        }
+        guard open >= 0 else {
+            // A manifest that assigns `package.targets = [...]` instead of building it in one call: read every
+            // declaration, which is what this scanner did before it could tell the two apart.
+            for i in 0..<toks.count where isDeclaration(i) { out.insert(i) }
+            return out
+        }
+        for i in open...close where isDeclaration(i) { out.insert(i) }
+        // Names the targets:/products: expressions append, so their declarations count too.
+        var referenced = Set<String>()
+        for i in open...close where toks[i].isIdent && (toks[i].text == "targets" || toks[i].text == "products") {
+            var j = i + 1
+            guard j < toks.count, toks[j].text == ":" else { continue }
+            j += 1
+            var depth = 0
+            while j <= close {
+                let t = toks[j]
+                if t.isOpen { depth += 1 }
+                else if t.isClose {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if t.isComma && depth == 0 {
+                    break
+                } else if t.isIdent && depth == 0 {
+                    referenced.insert(t.text)
+                }
+                j += 1
+            }
+        }
+        for name in referenced {
+            // `let name: [Target] = [ ... ]`, at the top level of the manifest.
+            var i = 0
+            while i + 3 < toks.count {
+                if toks[i].isIdent, toks[i].text == "let", toks[i + 1].isIdent, toks[i + 1].text == name {
+                    // Past the type annotation: `let name: [Target] = [ ... ]` starts at the bracket after "=".
+                    var j = i + 2
+                    while j < toks.count && toks[j].text != "=" { j += 1 }
+                    j += 1
+                    while j < toks.count && toks[j].text != "[" { j += 1 }
+                    guard j < toks.count, toks[j].text == "[" else { i += 1; continue }
+                    var depth = 0
+                    var k = j
+                    while k < toks.count {
+                        if toks[k].isOpen { depth += 1 }
+                        else if toks[k].isClose {
+                            depth -= 1
+                            if depth == 0 { break }
+                        }
+                        if isDeclaration(k) { out.insert(k) }
+                        k += 1
+                    }
+                    break
+                }
+                i += 1
+            }
+        }
+        return out
+    }
+
     static func scanTargets(text: String) -> TargetScan {
-        let toks = tokenize(text)
+        // The same `#if` filter the dependency scan uses. Without it a manifest that declares its targets twice
+        // under `#if canImport(Darwin)` / `#else` (swift-crypto does, ZIPFoundation does for Compression) comes
+        // back with two targets of the same name, and the second one carries dependencies for a platform this
+        // build is not on. Keeping the Darwin branch matches what a Mac reads.
+        let toks = activeTokens(tokenize(text)).tokens
         var out = TargetScan()
         // cxxLanguageStandard: .cxx17, at package level. Read before the targets so every C++ target gets it.
         for (idx, t) in toks.enumerated() where t.isIdent && t.text == "cxxLanguageStandard" {
@@ -182,6 +279,8 @@ enum PackageManifest {
                 }
             }
         }
+        let known: Set<String> = ["library", "executable", "target", "executableTarget", "testTarget", "binaryTarget", "plugin", "systemLibrary", "macro"]
+        let declarations = declarationIndices(toks, kinds: known)
         var i = 0
         while i < toks.count {
             guard case .punct(".", _) = toks[i], i + 2 < toks.count, toks[i + 1].isIdent, toks[i + 2].text == "(" else {
@@ -189,8 +288,9 @@ enum PackageManifest {
                 continue
             }
             let kind = toks[i + 1].text
-            let known = ["library", "executable", "target", "executableTarget", "testTarget", "binaryTarget", "plugin", "systemLibrary", "macro"]
-            guard known.contains(kind) else { i += 1; continue }
+            // `.target(name:)` in another target's dependencies is a reference to a target, not a declaration of
+            // one. Reading it as a declaration builds the same sources twice.
+            guard known.contains(kind), declarations.contains(i) else { i += 1; continue }
             var depth = 0
             var j = i + 2
             var inner: [Tok] = []
