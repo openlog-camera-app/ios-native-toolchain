@@ -28,16 +28,22 @@ jobs:
         id: c
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
-      - name: fetch sources if cache missing
+          key: swift-src-b-${{ inputs.tag }}
+      - name: fetch llvm-project if cache missing
         if: steps.c.outputs.cache-hit != 'true'
+        # Stage B builds one repository. update-checkout clones about fifty (swift, swiftpm, sourcekit-lsp,
+        # swift-corelibs-*, and so on), which is what turned this step into hours on a hosted runner: it has
+        # now been running for 2h50m on run 49800789278 with the build not started. Stages C and stdlib need
+        # the full set and keep update-checkout.
+        timeout-minutes: 60
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
-          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
-          cd swift
-          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+          git clone --depth 1 --branch "${{ inputs.tag }}" https://github.com/swiftlang/llvm-project.git llvm-project
+          git -C llvm-project log -1 --oneline
+          test -f llvm-project/llvm/CMakeLists.txt || { echo "no llvm/CMakeLists.txt in the checkout"; exit 1; }
+          test -f llvm-project/clang/CMakeLists.txt || { echo "no clang/CMakeLists.txt in the checkout"; exit 1; }
       # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
       # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
       # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
@@ -46,7 +52,7 @@ jobs:
         if: always() && steps.c.outputs.cache-hit != 'true'
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
+          key: swift-src-b-${{ inputs.tag }}
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
@@ -82,6 +88,8 @@ jobs:
           key: swift-src-${{ inputs.tag }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
+        # Bounded: an unbounded fetch can consume the whole 360-minute job budget before the build starts.
+        timeout-minutes: 150
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
@@ -138,6 +146,8 @@ jobs:
           key: swift-src-${{ inputs.tag }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
+        # Bounded: an unbounded fetch can consume the whole 360-minute job budget before the build starts.
+        timeout-minutes: 150
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
