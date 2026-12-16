@@ -86,7 +86,7 @@ emit() { # $1 = interface path
   EXTRA=()
   [ "$MODNAME" = "Swift" ] && EXTRA=(-parse-stdlib)
   if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
-       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "${EXTRA[@]}" >>"$LOG" 2>&1; then
+       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$LOG" 2>&1; then
     return 0
   fi
   # Fallback for a frontend without -compile-module-from-interface. Only that class of failure may reach
@@ -118,7 +118,20 @@ sys.stdout.write("\n".join(out))')
   FBLOG="${LOG%.log}-fallback-$(basename "$(dirname "$IF")" .swiftmodule).log"
   "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" "${FARGS[@]}" \
     -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" \
-    "${EXTRA[@]}" "$IF" >>"$FBLOG" 2>&1
+    ${EXTRA[@]+"${EXTRA[@]}"} "$IF" >>"$FBLOG" 2>&1
+}
+
+# What the emitted module says about the compiler that built it. The whole point of the tag is that a
+# different compiler accepts the module, so read the revision back out of the file rather than trusting the
+# environment variable: an unknown variable is only a warning, and a module stamped with the wrong revision is
+# refused by the phone with no hint that the stamp was the reason.
+verify_stamp() { # $1 = module path, $2 = expected revision
+  local M=$1 WANT=$2 GOT
+  [ -f "$M" ] || return 0
+  GOT=$("$FRONT" -module-file-info "$M" 2>&1 | grep -m1 -i 'compiler version' | sed 's/.*compiler version: *//')
+  if [ -z "$GOT" ]; then echo "stamp: could not read the revision of $(basename "$M")"; return 0; fi
+  echo "stamp: $(basename "$(dirname "$M")") records '$GOT'"
+  case "$GOT" in *"$WANT"*) ;; *) echo "FATAL $(basename "$M") records '$GOT', not '$WANT': the stamp did not take" >&2; return 1 ;; esac
 }
 
 ok=0
@@ -127,6 +140,14 @@ while IFS= read -r IF; do
   if [ -z "$IF" ]; then continue; fi
   if emit "$IF"; then ok=$((ok+1)); else FAILED="$FAILED$IF"$'\n'; fi
 done <<< "$IFACES"
+
+STAMP_BAD=0
+if [ -n "${SWIFT_SERIALIZATION_TAG:-}" ]; then
+  while IFS= read -r IF; do
+    [ -z "$IF" ] && continue
+    verify_stamp "${IF%.swiftinterface}.swiftmodule" "$SWIFT_SERIALIZATION_TAG" || STAMP_BAD=$((STAMP_BAD+1))
+  done <<< "$IFACES"
+fi
 
 # second pass: a module can fail only because a dependency had not been emitted yet
 nfail=0
@@ -152,4 +173,6 @@ SDKSZ=$(du -sh "$SDK" 2>/dev/null | cut -f1)
 echo "binary modules in sdk: $NBIN of $N"
 echo "sdk size now: $SDKSZ"
 if [ "$nfail" -ne 0 ]; then exit 1; fi
+# A module that records a different compiler than the tag was asked for is not the module the phone needs.
+if [ "${STAMP_BAD:-0}" -ne 0 ]; then echo "FATAL $STAMP_BAD module(s) did not record $SWIFT_SERIALIZATION_TAG"; exit 1; fi
 exit 0
