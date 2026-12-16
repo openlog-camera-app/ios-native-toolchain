@@ -85,15 +85,25 @@ enum ResourceBundles {
             guard let en = fm.enumerator(at: src, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
             for case let f as URL in en {
                 if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
-                if ["xcassets", "storyboard", "xib", "xcstickers"].contains(f.pathExtension.lowercased()) {
-                    skipped.append(f.lastPathComponent)
-                    continue
-                }
                 guard var sub = relativePath(of: f, under: src) else {
                     log("dep-resources: \(package)/\(target): \(f.lastPathComponent) is not under \(src.lastPathComponent); skipped by name")
                     continue
                 }
-                if r.rule != "copy", let r0 = sub.range(of: ".lproj/") { sub = String(sub[r0.lowerBound...]) }
+                var parts = sub.split(separator: "/").map(String.init)
+                // An asset catalog, storyboard or .xib is a directory or a file that needs actool/ibtool. Check
+                // every component: an .xcassets is a directory, so its Contents.json has a .json extension and
+                // testing the file's own extension copied the whole catalog uncompiled.
+                if parts.contains(where: { ["xcassets", "storyboard", "xib", "xcstickers"].contains(($0 as NSString).pathExtension.lowercased()) }) {
+                    skipped.append(f.lastPathComponent)
+                    continue
+                }
+                // .process flattens a directory into the bundle root, but a localized .lproj directory has to
+                // survive with its language component: dropping up to the ".lproj/" dot left ".lproj/x.strings",
+                // which is a directory name no bundle lookup uses.
+                if r.rule != "copy", let i = parts.firstIndex(where: { $0.hasSuffix(".lproj") }) {
+                    parts = Array(parts[i...])
+                }
+                sub = parts.joined(separator: "/")
                 let rel = r.rule == "copy" ? "\(src.lastPathComponent)/\(sub)" : sub
                 let dest = bundle.appendingPathComponent(rel)
                 try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
