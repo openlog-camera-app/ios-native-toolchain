@@ -42,6 +42,7 @@ enum Entitlements {
         "application-identifier": "the signing team",
         "com.apple.developer.team-identifier": "the signing team",
         "beta-reports-active": "TestFlight",
+        "com.apple.developer.kernel.increased-memory-limit": "an increased memory limit (enable it on the App ID and regenerate the profile)",
     ]
 
     /// Build-setting references Xcode substitutes into an entitlements plist.

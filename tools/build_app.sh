@@ -37,6 +37,8 @@ swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/main.swift -o
 (cd /tmp/zt/work && unzip -tq "Test App.ipa" && unzip -Z "Test App.ipa" | head -8 && plutil -lint extracted/Payload/*/Info.plist)
 cp "/tmp/zt/work/Test App.ipa" $ROOT/outapp/ziptest-sample.ipa
 cp project.base.yml project.yml
+echo "== the app's own entitlements (declared for the signer; CODE_SIGNING_ALLOWED=NO means this build signs nothing)"
+grep -A4 'entitlements:' project.yml | head -8
 if [ -f $ROOT/out-ios/libodcc.dylib ]; then
   echo "== bundling toolchain"
   FW=Frameworks/odcc.framework; mkdir -p $FW

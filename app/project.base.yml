@@ -24,6 +24,13 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    entitlements:
+      path: NativeIPA.entitlements
+      properties:
+        # The builder app itself, not the projects it compiles: building the Swift stdlib module in-process needs
+        # more memory than the default app limit gives. This is declared here so the signer can apply it; with
+        # CODE_SIGNING_ALLOWED=NO this build produces no signature at all, so it is a declaration, not an effect.
+        com.apple.developer.kernel.increased-memory-limit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.nativeipa.app
