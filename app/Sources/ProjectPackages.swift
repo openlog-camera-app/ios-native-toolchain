@@ -52,6 +52,25 @@ enum ProjectPackages {
         for (id, obj) in pbx.objs where (obj["isa"] as? String) == "XCSwiftPackageProductDependency" {
             if let package = obj["package"] as? String { productToPackage[id] = package }
         }
+        // Xcode 16 writes a product dependency for a *local* package without the `package` back-pointer
+        // (SideStore's Minimuxer is one: the project declares XCLocalSwiftPackageReference "Dependencies/minimuxer"
+        // and the product object only carries productName). Match such a product to a package reference by name:
+        // the local path's last component, or the identity. Exactly one match is used and said out loud; no match
+        // or several stay reported rather than guessed.
+        for (id, obj) in pbx.objs where (obj["isa"] as? String) == "XCSwiftPackageProductDependency" {
+            if productToPackage[id] != nil { continue }
+            guard let name = obj["productName"] as? String else { continue }
+            let matches = references.filter { (_, e) in
+                if let path = e.path {
+                    return path.split(separator: "/").last.map { $0.caseInsensitiveCompare(name) == .orderedSame } ?? false
+                }
+                return e.identity.caseInsensitiveCompare(name) == .orderedSame
+            }
+            if matches.count == 1, let only = matches.first {
+                productToPackage[id] = only.key
+                out.notes.append("product \(name) names no package reference; matched to \(only.value.path ?? only.value.identity) by name")
+            }
+        }
 
         guard let target = pbx.objs[targetID] else {
             out.notes.append("target \(targetID) is not in the project")

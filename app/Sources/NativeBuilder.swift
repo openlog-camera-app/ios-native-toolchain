@@ -79,6 +79,9 @@ enum NativeBuilder {
         let tc = Toolchain.shared
         guard tc.available else { throw ZipError("Toolchain unavailable: \(tc.loadError ?? "unknown")") }
         try SDKManager.ensure(log: log)
+        // A project imported as a file carries its .gitmodules but not the commits its submodules are pinned to.
+        // Name them here, before a local package inside one of them fails as "not there".
+        try Submodules.requirePresent(dir: dir, log: log)
         let plan = ProjectScanner.scan(dir)
         PackageManifest.report(projectRoot: plan.root, log: log)
         // No gate here on resolved packages. ProjectBuilder resolves the graph itself, builds every resolved

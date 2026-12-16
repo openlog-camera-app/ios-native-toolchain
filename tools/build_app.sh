@@ -30,6 +30,8 @@ swiftc -O Sources/AppExtensions.swift Sources/IPAPackager.swift Sources/ZipArchi
 /tmp/zt/exttest /tmp/zt/ext
 swiftc -O Sources/Entitlements.swift Tests/entitlements/main.swift -o /tmp/zt/enttest
 /tmp/zt/enttest /tmp/zt/ent
+swiftc -O Sources/Xcconfig.swift Tests/xcconfig/main.swift -o /tmp/zt/xctest
+/tmp/zt/xctest /tmp/zt/xc
 swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/main.swift -o /tmp/zt/ziptest
 /tmp/zt/ziptest /tmp/zt/work | tail -12
 (cd /tmp/zt/work && unzip -tq "Test App.ipa" && unzip -Z "Test App.ipa" | head -8 && plutil -lint extracted/Payload/*/Info.plist)

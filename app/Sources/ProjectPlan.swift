@@ -178,8 +178,19 @@ enum ProjectScanner {
         func xcconfig(_ o: [String: Any]) -> [String: String] {
             guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
             let pick = cfgs.first { (objs[$0]?["name"] as? String) == "Release" } ?? cfgs.first
-            guard let pick, let ref = objs[pick]?["baseConfigurationReference"] as? String, let url = resolve(ref) else { return [:] }
-            return ProjectScanner.parseXcconfig(url)
+            guard let pick, let cfg = objs[pick] else { return [:] }
+            // Two spellings: an object reference, and Xcode 16's anchor plus relative path (a group plus the file
+            // inside it). SideStore uses the second, so reading only the first found no xcconfig at all and the
+            // bundle identifier chain collapsed into a self-reference.
+            if let ref = cfg["baseConfigurationReference"] as? String, let url = resolve(ref) {
+                return ProjectScanner.parseXcconfig(url)
+            }
+            if let anchor = cfg["baseConfigurationReferenceAnchor"] as? String,
+               let rel = cfg["baseConfigurationReferenceRelativePath"] as? String,
+               let dir = resolve(anchor) {
+                return ProjectScanner.parseXcconfig(dir.appendingPathComponent(rel))
+            }
+            return [:]
         }
         func configSettings(_ o: [String: Any]) -> [String: Any] {
             guard let cl = o["buildConfigurationList"] as? String, let l = objs[cl], let cfgs = l["buildConfigurations"] as? [String] else { return [:] }
@@ -265,17 +276,9 @@ enum ProjectScanner {
     /// KEY = VALUE lines, which is all an xcconfig is. Includes are not followed: a value that depends on one
     /// resolves to nothing here and is reported instead of guessed.
     static func parseXcconfig(_ url: URL) -> [String: String] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
-        var out: [String: String] = [:]
-        for line in text.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty || t.hasPrefix("//") || t.hasPrefix(";") || t.hasPrefix("#") { continue }
-            guard let eq = t.firstIndex(of: "=") else { continue }
-            let k = String(t[..<eq]).trimmingCharacters(in: .whitespaces)
-            let v = String(t[t.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-            if !k.isEmpty { out[k] = v }
-        }
-        return out
+        // The real work is in Xcconfig: includes and [config=...] conditionals, which is where a project like
+        // SideStore keeps the value the project file only points at.
+        Xcconfig.parse(url)
     }
 
     static func strOf(_ v: Any?) -> String? { if let s = v as? String { return s }; if let a = v as? [String] { return a.joined(separator: " ") }; return nil }
@@ -333,9 +336,18 @@ enum ProjectScanner {
             if key == "RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET" { return SDKManager.recommendedDeploymentTarget }
             if key == "SRCROOT" || key == "PROJECT_DIR" { return projDir.path }
             if key == "PRODUCT_NAME" { return p.name }
-            if let v = str(setting(key)) { return v }
-            if let v = targetConfig[key] { return v }
-            if let v = projConfig[key] { return v }
+            // `PRODUCT_BUNDLE_IDENTIFIER = $(PRODUCT_BUNDLE_IDENTIFIER)` is a deliberate indirection: the target
+            // says "whatever the xcconfig says". Resolving it against the target's own settings is a cycle, so a
+            // value that is only this setting's own reference falls through to the xcconfig and project levels.
+            let selfRef = ["$(\(key))", "${\(key)}"]
+            func isSelfRef(_ v: String?) -> Bool {
+                guard let v else { return false }
+                let t = v.trimmingCharacters(in: .whitespaces)
+                return selfRef.contains(t)
+            }
+            if let v = str(setting(key)), !isSelfRef(v) { return v }
+            if let v = targetConfig[key], !isSelfRef(v) { return v }
+            if let v = projConfig[key], !isSelfRef(v) { return v }
             return nil
         }
         let expander = ProjectScanner.SettingExpander(sdkVersion: SDKManager.sdkVersion, value: lookup)

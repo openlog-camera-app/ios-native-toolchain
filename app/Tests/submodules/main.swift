@@ -62,6 +62,51 @@ if let d = Submodules.repository(from: "https://github.com/SideStore/minimuxer",
 check(Submodules.repository(from: "https://gitlab.com/x/y.git", superproject: sup) == nil, "a non-GitHub url is refused rather than guessed")
 check(Submodules.repository(from: "", superproject: sup) == nil, "an empty url is refused")
 
+// Discovery: a GitHub source archive unpacks into one wrapper directory, so .gitmodules is one level down.
+// Looking for it at the extraction root found nothing and a project with submodules was treated as a project
+// without them.
+let disc = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("subdisc-\(UUID().uuidString.prefix(6))")
+let fm2 = FileManager.default
+let repoRoot = disc.appendingPathComponent("SideStore-develop")
+let nested = repoRoot.appendingPathComponent("Sub")
+try? fm2.createDirectory(at: nested, withIntermediateDirectories: true)
+try? """
+[submodule "Dependencies/SideSign"]
+	path = Dependencies/SideSign
+	url = https://github.com/SideStore/SideSign
+""".write(to: repoRoot.appendingPathComponent(".gitmodules"), atomically: true, encoding: .utf8)
+try? """
+[submodule "libs/inner"]
+	path = libs/inner
+	url = https://github.com/SideStore/inner
+""".write(to: nested.appendingPathComponent(".gitmodules"), atomically: true, encoding: .utf8)
+let found = Submodules.discover(disc)
+check(found.count == 2, "discovery finds .gitmodules under the archive wrapper and in a nested directory, got \(found.count)")
+let rootProj = found.first { $0.repoPath.isEmpty }
+check(rootProj != nil, "the repository root is reported with an empty repo path, not the wrapper name")
+check(rootProj?.entries.first?.path == "Dependencies/SideSign", "the root entry's path is read")
+let nestedProj = found.first { $0.repoPath == "Sub" }
+check(nestedProj != nil, "a nested project keeps its repository-relative path, got \(found.map { $0.repoPath })")
+// A project imported as a file has the .gitmodules and nothing in the submodule directories.
+do {
+    try Submodules.requirePresent(dir: disc, log: { _ in })
+    check(false, "a missing submodule is named and stops the build")
+} catch {
+    let msg = "\(error)"
+    check(msg.contains("Dependencies/SideSign"), "the error names the missing submodule, got \(msg)")
+    check(msg.contains("import the project by its GitHub URL"), "and says what to do about it")
+}
+// Once the directory has content, it is present.
+try? fm2.createDirectory(at: repoRoot.appendingPathComponent("Dependencies/SideSign"), withIntermediateDirectories: true)
+try? Data("x".utf8).write(to: repoRoot.appendingPathComponent("Dependencies/SideSign/README.md"))
+do {
+    try Submodules.requirePresent(dir: disc, log: { _ in })
+    check(true, "a submodule that is present is not reported")
+} catch {
+    check(false, "a submodule that is present is not reported, got \(error)")
+}
+try? fm2.removeItem(at: disc)
+
 // The depth limit is a real number, not a suggestion.
 check(Submodules.maxDepth >= 1 && Submodules.maxDepth <= 8, "depth limit is sane (\(Submodules.maxDepth))")
 

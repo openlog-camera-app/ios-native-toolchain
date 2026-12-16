@@ -82,6 +82,79 @@ enum Submodules {
         return (owner, repo)
     }
 
+    // MARK: - discovery
+
+    /// One `.gitmodules` file found in the tree, with the repository-relative path of the directory it governs.
+    struct Superproject {
+        var dir: URL
+        /// Path inside the repository: "" at the root. A source archive adds one wrapper directory named
+        /// `<repo>-<ref>`, which is not part of the repository, so it is stripped here.
+        var repoPath: String
+        var entries: [Entry]
+    }
+
+    /// Every `.gitmodules` in the tree, at the root or in a nested project.
+    ///
+    /// Discovery has to happen here rather than at the extraction root: a GitHub source archive unpacks into one
+    /// wrapper directory, so looking for `.gitmodules` at the top found nothing and a project with submodules was
+    /// treated as a project without them.
+    static func discover(_ root: URL) -> [Superproject] {
+        let fm = FileManager.default
+        var out: [Superproject] = []
+        var wrapper = ""
+        if let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) {
+            let visible = items.filter { !$0.lastPathComponent.hasPrefix(".") }
+            let dirs = visible.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            if visible.count == 1, dirs.count == 1 { wrapper = dirs[0].lastPathComponent }
+        }
+        func relative(_ dir: URL) -> String {
+            let a = dir.resolvingSymlinksInPath().pathComponents
+            let b = root.resolvingSymlinksInPath().pathComponents
+            guard a.count > b.count, Array(a.prefix(b.count)) == b else { return "" }
+            return a.dropFirst(b.count).joined(separator: "/")
+        }
+        func stripWrapper(_ rel: String) -> String {
+            if wrapper.isEmpty { return rel }
+            if rel == wrapper { return "" }
+            if rel.hasPrefix(wrapper + "/") { return String(rel.dropFirst(wrapper.count + 1)) }
+            return rel
+        }
+        func scan(_ dir: URL, depth: Int) {
+            guard depth <= 3 else { return }
+            if let text = try? String(contentsOf: dir.appendingPathComponent(".gitmodules"), encoding: .utf8) {
+                let entries = parse(text)
+                if !entries.isEmpty { out.append(Superproject(dir: dir, repoPath: stripWrapper(relative(dir)), entries: entries)) }
+            }
+            let subs = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+            for sub in subs {
+                let n = sub.lastPathComponent
+                if n.hasPrefix(".") || ["Pods", "Carthage", "build", "DerivedData"].contains(n) { continue }
+                guard (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                scan(sub, depth: depth + 1)
+            }
+        }
+        scan(root, depth: 0)
+        return out
+    }
+
+    /// A project imported as a file carries its `.gitmodules` but not the commits its submodules are pinned to,
+    /// because those live in the repository's tree. Name the missing ones and stop, rather than letting dependency
+    /// resolution fail later with "a local package is not there".
+    static func requirePresent(dir: URL, log: (String) -> Void) throws {
+        let fm = FileManager.default
+        var missing: [String] = []
+        for proj in discover(dir) {
+            for e in proj.entries {
+                let dest = proj.dir.appendingPathComponent(e.path)
+                let items = (try? fm.contentsOfDirectory(atPath: dest.path)) ?? []
+                if items.isEmpty { missing.append(proj.repoPath.isEmpty ? e.path : proj.repoPath + "/" + e.path) }
+            }
+        }
+        if missing.isEmpty { return }
+        log("submodule: this copy of the project is missing \(missing.count) submodule(s): " + missing.joined(separator: ", "))
+        throw DependencyResolver.ResolveError.message("this project records \(missing.count) git submodule(s) that a source archive does not carry (" + missing.joined(separator: ", ") + "); the commit each is pinned to is recorded only in the repository, so import the project by its GitHub URL instead of as a file")
+    }
+
     // MARK: - materialize
 
     struct Report {
@@ -95,37 +168,40 @@ enum Submodules {
     static func materialize(dir: URL, owner: String, repo: String, ref: String, log: (String) -> Void) throws -> Report {
         var report = Report()
         var seen = Set<String>()
-        try walk(dir: dir, owner: owner, repo: repo, ref: ref, depth: 0, seen: &seen, report: &report, log: log)
+        let projects = discover(dir)
+        guard !projects.isEmpty else { return report }
+        let total = projects.reduce(0) { $0 + $1.entries.count }
+        log("submodule: \(owner)/\(repo) records \(total) submodule(s) in \(projects.count) .gitmodules file(s)")
+        for proj in projects {
+            fetchAll(proj, owner: owner, repo: repo, ref: ref, depth: 0, seen: &seen, report: &report, log: log)
+        }
         if !report.failures.isEmpty {
             throw DependencyResolver.ResolveError.message("submodule(s) could not be fetched: " + report.failures.joined(separator: "; "))
         }
         return report
     }
 
-    private static func walk(dir: URL, owner: String, repo: String, ref: String, depth: Int,
-                             seen: inout Set<String>, report: inout Report, log: (String) -> Void) throws {
+    private static func fetchAll(_ proj: Superproject, owner: String, repo: String, ref: String, depth: Int,
+                                 seen: inout Set<String>, report: inout Report, log: (String) -> Void) {
         let fm = FileManager.default
-        let gitmodules = dir.appendingPathComponent(".gitmodules")
-        guard let text = try? String(contentsOf: gitmodules, encoding: .utf8) else { return }
-        let entries = parse(text)
-        guard !entries.isEmpty else { return }
         if depth >= maxDepth {
-            let why = "\(owner)/\(repo): \(entries.count) submodule(s) at depth \(depth), past the limit of \(maxDepth)"
+            let why = "\(owner)/\(repo): \(proj.entries.count) submodule(s) at depth \(depth), past the limit of \(maxDepth)"
             report.failures.append(why)
             log("submodule: STOP \(why)")
             return
         }
-        log("submodule: \(owner)/\(repo) declares \(entries.count) submodule(s)")
-        for entry in entries {
+        for entry in proj.entries {
             guard let target = repository(from: entry.url, superproject: (owner, repo)) else {
                 let why = "\(owner)/\(repo) submodule \(entry.path): the url \(entry.url) is not a GitHub repository"
                 report.failures.append(why)
                 log("submodule: FAIL \(why)")
                 continue
             }
+            // The gitlink lives at the submodule's path inside the repository, not inside the archive wrapper.
+            let repoRelative = proj.repoPath.isEmpty ? entry.path : proj.repoPath + "/" + entry.path
             let commit: String
             do {
-                commit = try recordedCommit(owner: owner, repo: repo, path: entry.path, ref: ref)
+                commit = try recordedCommit(owner: owner, repo: repo, path: repoRelative, ref: ref)
             } catch {
                 let why = "\(owner)/\(repo) submodule \(entry.path): \(error.localizedDescription)"
                 report.failures.append(why)
@@ -133,7 +209,7 @@ enum Submodules {
                 continue
             }
             let key = "\(target.owner)/\(target.repo)@\(commit)"
-            let dest = dir.appendingPathComponent(entry.path)
+            let dest = proj.dir.appendingPathComponent(entry.path)
             if seen.contains(key) {
                 log("submodule: \(entry.path) @ \(String(commit.prefix(12))) (\(target.owner)/\(target.repo)) already fetched in this build; not fetching it twice")
                 continue
@@ -150,9 +226,15 @@ enum Submodules {
                 log("submodule: FAIL \(why)")
                 continue
             }
-            // A submodule can carry its own submodules.
-            try walk(dir: dest, owner: target.owner, repo: target.repo, ref: commit,
-                     depth: depth + 1, seen: &seen, report: &report, log: log)
+            // A submodule can carry its own submodules, at its own root.
+            if let text = try? String(contentsOf: dest.appendingPathComponent(".gitmodules"), encoding: .utf8) {
+                let childEntries = parse(text)
+                if !childEntries.isEmpty {
+                    fetchAll(Superproject(dir: dest, repoPath: "", entries: childEntries),
+                             owner: target.owner, repo: target.repo, ref: commit,
+                             depth: depth + 1, seen: &seen, report: &report, log: log)
+                }
+            }
         }
     }
 
