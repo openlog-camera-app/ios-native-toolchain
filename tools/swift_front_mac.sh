@@ -1,0 +1,85 @@
+#!/bin/bash
+# Native stage C: the Swift frontend for the build host, from the pinned tag, against the host LLVM/Clang.
+#
+# With STDLIB=1 the same build tree then builds the iOS standard library with that frontend, which is the thing
+# the phone actually needs: a Swift.swiftmodule built by 6.2.4 instead of a 6.1.2 module wearing a 6.2.4 stamp.
+# One configure, two targets, so the second build reuses everything the first compiled.
+set -uo pipefail
+ROOT=$PWD
+X=${XCODE_APP:-/Applications/Xcode_16.4.app}
+[ -d "$X" ] || X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+[ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
+sudo xcode-select -s "$X"; xcodebuild -version
+OUT=$ROOT/swllvm-mac; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
+SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
+[ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL host LLVM install missing at $OUT"; exit 1; }
+[ -d $SW ] || { echo "FATAL no swift checkout at $SW"; exit 1; }
+[ -d $CM ] || { echo "FATAL no cmark checkout at $CM"; exit 1; }
+mkdir -p $FRONT $STD
+NATIVE=$OUT/bin
+HOST_SWIFTC=$(xcrun -f swiftc)
+echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
+echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
+LAUNCH=""
+command -v ccache >/dev/null && LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+echo "=== cmark (host)"
+sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' $CM/CMakeLists.txt || true
+cmake -S $CM -B $W/b-cmark-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF \
+  -DCMAKE_INSTALL_PREFIX=$W/cmark-mac $LAUNCH 2>&1 | tail -8
+ninja -C $W/b-cmark-mac libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
+ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark build produced no archive"; exit 1; }
+echo "=== configure: host compiler, iOS stdlib"
+cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
+  -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm \
+  -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT \
+  -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
+  -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
+  -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
+  -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
+  -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
+  -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=ON \
+  -DSWIFT_BUILD_DYNAMIC_STDLIB=OFF -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
+  -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
+  -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
+  -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=X86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
+  -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=X86_64 -DSWIFT_SDKS=IOS \
+  -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
+  -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_Swift_COMPILER=$HOST_SWIFTC -DCMAKE_MACOSX_BUNDLE=OFF \
+  $LAUNCH 2>&1 | tail -60
+CONF_RC=${PIPESTATUS[0]}
+echo "CONFIGURE_RC=$CONF_RC"
+[ -f $W/b-macsw/build.ninja ] || { echo "FATAL no build.ninja"; exit 1; }
+echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
+echo "=== stage 2: build the host frontend"
+S2=$(date +%s)
+time ninja -C $W/b-macsw swift-frontend swiftc > $ROOT/macC.log 2>&1
+NINJA_RC=$?
+grep -A12 "FAILED:" $ROOT/macC.log | grep -v warning | head -60; tail -5 $ROOT/macC.log
+echo "NINJA_RC=$NINJA_RC"
+[ "$NINJA_RC" -eq 0 ] || { echo "FATAL stage 2 ninja failed"; exit 1; }
+S2_END=$(date +%s); echo "STAGE2_SECONDS=$((S2_END - S2))"
+FE=$W/b-macsw/bin/swift-frontend
+[ -x "$FE" ] || FE=$(find $W/b-macsw -name swift-frontend -type f -perm -u+x | head -1)
+[ -x "$FE" ] || { echo "FATAL no swift-frontend was produced"; exit 1; }
+echo "=== the host frontend runs: $("$FE" -version 2>&1 | head -3)"
+mkdir -p $FRONT/bin && cp "$FE" $FRONT/bin/ && { [ -x $W/b-macsw/bin/swiftc ] && cp $W/b-macsw/bin/swiftc $FRONT/bin/; }
+"$FRONT/bin/swift-frontend" -version 2>&1 | head -3 | tee $FRONT/version.txt
+if [ "${STDLIB:-0}" = "1" ]; then
+  echo "=== stage 3: the iOS stdlib, built by that frontend"
+  S3=$(date +%s)
+  time ninja -C $W/b-macsw swift-stdlib-iphoneos-arm64 > $ROOT/macStdlib.log 2>&1
+  S3_RC=$?
+  grep -A12 "FAILED:" $ROOT/macStdlib.log | grep -v warning | head -60; tail -5 $ROOT/macStdlib.log
+  echo "STDLIB_RC=$S3_RC"
+  [ "$S3_RC" -eq 0 ] || { echo "FATAL stage 3 ninja failed"; exit 1; }
+  S3_END=$(date +%s); echo "STAGE3_SECONDS=$((S3_END - S3))"
+  MOD=$(find $W/b-macsw -path '*iphoneos*' -name 'Swift.swiftmodule' -type d | head -3)
+  echo "=== stdlib modules found: ${MOD:-<none>}"
+  for d in $MOD; do ls -la "$d"; mkdir -p "$STD/$(dirname "${d#$W/b-macsw/}")"; cp -R "$d" "$STD/$(dirname "${d#$W/b-macsw/}")/" 2>/dev/null || true; done
+  find $STD -name '*.swiftmodule' | head -20
+  echo "=== revision recorded in the shipped Swift module:"
+  for m in $(find $STD -name 'arm64-apple-ios.swiftmodule' | head -2); do strings -a "$m" | grep -m1 -E '^swift-[0-9][^ ]*-RELEASE$'; done
+fi
+echo "=== install sizes"; du -sh $FRONT $STD 2>/dev/null
+command -v ccache >/dev/null && ccache -s | head -6 || true

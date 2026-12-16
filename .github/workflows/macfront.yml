@@ -94,7 +94,7 @@ jobs:
         timeout-minutes: 352
         shell: bash
         env:
-          SWIFT_HOST_TOOLS: ${{ inputs.b_run }}
+          STDLIB: '1'
         run: bash tools/swift_front_mac.sh 2>&1 | tee stageCmac.log
       - uses: actions/upload-artifact@v4
         if: always()
@@ -102,7 +102,10 @@ jobs:
           name: swfront-mac
           path: |
             swfront-mac
+            swios-stdlib
             stageCmac.log
+            macC.log
+            macStdlib.log
           retention-days: 30
   stdlib:
     if: ${{ inputs.stage == 'stdlib' }}
