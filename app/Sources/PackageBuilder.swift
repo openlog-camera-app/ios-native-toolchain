@@ -337,7 +337,12 @@ enum PackageBuilder {
                     skipped.append(f.lastPathComponent)
                     continue
                 }
-                let sub = String(f.path.dropFirst(src.path.count + 1))
+                var sub = String(f.path.dropFirst(src.path.count + 1))
+                // .process flattens, but a localized .lproj directory has to survive: flattening it would leave
+                // the .strings files at the root, where nothing looks for them.
+                if r.rule != "copy", let r0 = sub.range(of: ".lproj/") {
+                    sub = String(sub[r0.lowerBound...])
+                }
                 let rel = r.rule == "copy" ? "\(src.lastPathComponent)/\(sub)" : sub
                 let dest = bundle.appendingPathComponent(rel)
                 try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
