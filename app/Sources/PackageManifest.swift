@@ -39,6 +39,8 @@ enum PackageManifest {
             }
         }
         var isString: Bool { if case .str = self { return true }; return false }
+        /// The string's value, or nil for an interpolated one: `"\(name)"` is not a path the builder can read.
+        var strValue: String? { if case .str(let s, _, let interpolated) = self, !interpolated { return s }; return nil }
         var isIdent: Bool { if case .ident = self { return true }; return false }
     }
 
@@ -245,16 +247,18 @@ enum PackageManifest {
         return out
     }
 
-    /// `.process("Resources")`, `.copy("x.bin")`, or a bare "file.txt" (an older manifest spelling).
+    /// `.process("Resources")`, `.copy("x.bin")`, or a bare "file.txt" (an older manifest spelling). The rule
+    /// tokenizes as `. process ( "Resources" )`, so the rule is the identifier and the path is the first string in
+    /// the element; a bare string is `process`.
     private static func resourceRules(_ toks: [Tok]) -> [ResourceRule] {
         var out: [ResourceRule] = []
         for el in arrayElements(toks) {
             if let s = singleString(el) { out.append(ResourceRule(rule: "process", path: s)); continue }
             var e = el
             if e.first?.text == "." { e.removeFirst() }
-            guard let rule = e.first, rule.isIdent else { continue }
-            let rest = Array(e.dropFirst())
-            if let p = singleString(rest) { out.append(ResourceRule(rule: rule.text, path: p)) }
+            guard let rule = e.first, rule.isIdent, let path = e.first(where: { $0.strValue != nil })?.strValue
+            else { continue }
+            out.append(ResourceRule(rule: rule.text, path: path))
         }
         return out
     }

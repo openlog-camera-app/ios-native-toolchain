@@ -99,7 +99,10 @@ check(logLines.contains { $0.contains("actool/ibtool") }, "the log says why it w
 let accessor = work.appendingPathComponent("resource_bundle_accessor.swift")
 try ResourceBundles.accessorSource(bundleName: bundle.lastPathComponent)
     .write(to: accessor, atomically: true, encoding: .utf8)
-let driver = work.appendingPathComponent("driver.swift")
+// Top-level expressions are only allowed in a file called main.swift, so the driver gets its own directory.
+let driverDir = work.appendingPathComponent("driver")
+try fm.createDirectory(at: driverDir, withIntermediateDirectories: true)
+let driver = driverDir.appendingPathComponent("main.swift")
 try """
 import Foundation
 let text = try String(contentsOf: Bundle.module.url(forResource: "greeting", withExtension: "txt")!, encoding: .utf8)
