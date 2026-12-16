@@ -85,18 +85,35 @@ jobs:
         id: c
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
+          key: swift-src-c-${{ inputs.tag }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
-        # Bounded: an unbounded fetch can consume the whole 360-minute job budget before the build starts.
-        timeout-minutes: 150
+        # The five repositories these stages actually open, cloned directly at the release tag. update-checkout
+        # clones about fifty, and on a hosted runner that ran for over four hours without reaching the build
+        # (run 49800789278), so it is not used here. Bounded, and each checkout is checked for a file the build
+        # opens, so a wrong tree fails here instead of at cmake time.
+        timeout-minutes: 90
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
-          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
-          cd swift
-          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+          clone() {
+            url=$1; dir=$2
+            if [ -d "$dir" ]; then echo "$dir is already here"; return 0; fi
+            git clone --depth 1 --branch "${{ inputs.tag }}" "$url" "$dir" || { echo "could not clone $dir from $url"; return 1; }
+            echo "$dir at $(git -C "$dir" log -1 --oneline)"
+          }
+          clone https://github.com/swiftlang/swift.git swift
+          clone https://github.com/swiftlang/llvm-project.git llvm-project
+          clone https://github.com/swiftlang/swift-cmark.git cmark
+          clone https://github.com/swiftlang/swift-corelibs-libdispatch.git swift-corelibs-libdispatch
+          clone https://github.com/swiftlang/swift-syntax.git swift-syntax
+          test -f swift/CMakeLists.txt || { echo "no swift/CMakeLists.txt"; exit 1; }
+          test -f llvm-project/llvm/CMakeLists.txt || { echo "no llvm-project/llvm/CMakeLists.txt"; exit 1; }
+          test -f cmark/src/cmark.h || { echo "no cmark/src/cmark.h"; exit 1; }
+          test -d swift-corelibs-libdispatch/src || { echo "no swift-corelibs-libdispatch/src"; exit 1; }
+          test -d swift-syntax/Sources || { echo "no swift-syntax/Sources"; exit 1; }
+          du -sh ~/sw
       # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
       # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
       # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
@@ -105,7 +122,7 @@ jobs:
         if: always() && steps.c.outputs.cache-hit != 'true'
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
+          key: swift-src-c-${{ inputs.tag }}
       - name: download host LLVM/Clang
         uses: actions/download-artifact@v4
         with:
@@ -143,18 +160,35 @@ jobs:
         id: c
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
+          key: swift-src-c-${{ inputs.tag }}
       - name: fetch sources if cache missing
         if: steps.c.outputs.cache-hit != 'true'
-        # Bounded: an unbounded fetch can consume the whole 360-minute job budget before the build starts.
-        timeout-minutes: 150
+        # The five repositories these stages actually open, cloned directly at the release tag. update-checkout
+        # clones about fifty, and on a hosted runner that ran for over four hours without reaching the build
+        # (run 49800789278), so it is not used here. Bounded, and each checkout is checked for a file the build
+        # opens, so a wrong tree fails here instead of at cmake time.
+        timeout-minutes: 90
         shell: bash
         run: |
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
           mkdir -p ~/sw && cd ~/sw
-          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
-          cd swift
-          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+          clone() {
+            url=$1; dir=$2
+            if [ -d "$dir" ]; then echo "$dir is already here"; return 0; fi
+            git clone --depth 1 --branch "${{ inputs.tag }}" "$url" "$dir" || { echo "could not clone $dir from $url"; return 1; }
+            echo "$dir at $(git -C "$dir" log -1 --oneline)"
+          }
+          clone https://github.com/swiftlang/swift.git swift
+          clone https://github.com/swiftlang/llvm-project.git llvm-project
+          clone https://github.com/swiftlang/swift-cmark.git cmark
+          clone https://github.com/swiftlang/swift-corelibs-libdispatch.git swift-corelibs-libdispatch
+          clone https://github.com/swiftlang/swift-syntax.git swift-syntax
+          test -f swift/CMakeLists.txt || { echo "no swift/CMakeLists.txt"; exit 1; }
+          test -f llvm-project/llvm/CMakeLists.txt || { echo "no llvm-project/llvm/CMakeLists.txt"; exit 1; }
+          test -f cmark/src/cmark.h || { echo "no cmark/src/cmark.h"; exit 1; }
+          test -d swift-corelibs-libdispatch/src || { echo "no swift-corelibs-libdispatch/src"; exit 1; }
+          test -d swift-syntax/Sources || { echo "no swift-syntax/Sources"; exit 1; }
+          du -sh ~/sw
       # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
       # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
       # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
@@ -163,7 +197,7 @@ jobs:
         if: always() && steps.c.outputs.cache-hit != 'true'
         with:
           path: ~/sw
-          key: swift-src-${{ inputs.tag }}
+          key: swift-src-c-${{ inputs.tag }}
       - name: download host LLVM/Clang
         uses: actions/download-artifact@v4
         with:
