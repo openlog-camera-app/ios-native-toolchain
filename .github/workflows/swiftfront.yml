@@ -48,6 +48,8 @@ jobs:
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
       - name: save the source tree so the next attempt does not clone it again
+        # A 6.3 GB cache can fail on the repo's 10 GB budget; that must not fail the build.
+        continue-on-error: true
         if: steps.c.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -111,6 +113,8 @@ jobs:
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
       - name: save the source tree so the next attempt does not clone it again
+        # A 6.3 GB cache can fail on the repo's 10 GB budget; that must not fail the build.
+        continue-on-error: true
         if: steps.c.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
