@@ -1,0 +1,155 @@
+name: macfront
+# The macOS-hosted Swift 6.2.4 chain: a host LLVM/Clang, a host Swift frontend, and the iOS stdlib built by that
+# frontend. Three separate jobs so each stage can be re-run on its own and its cost measured on its own.
+# The iOS stage B/C pipeline (swiftfront.yml) and the shipping 6.1.2 toolchain are not touched by this.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "b = host LLVM/Clang only; c = host Swift frontend, needs b_run; stdlib = iOS stdlib, needs c_run"
+        default: b
+      tag:
+        description: Swift release tag
+        default: swift-6.2.4-RELEASE
+      b_run:
+        description: run id whose swllvm-mac artifact holds the host LLVM/Clang install
+        default: ''
+      c_run:
+        description: run id whose swfront-mac artifact holds the host Swift frontend
+        default: ''
+jobs:
+  b:
+    if: ${{ inputs.stage == 'b' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
+          cd swift
+          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/ccache-sw
+          key: ccache-mac-${{ github.run_id }}
+          restore-keys: ccache-mac-
+      - name: build host LLVM and Clang
+        timeout-minutes: 352
+        shell: bash
+        run: bash tools/swift_llvm_mac.sh 2>&1 | tee stageBmac.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/ccache-sw
+          key: ccache-mac-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swllvm-mac
+          path: |
+            swllvm-mac
+            stageBmac.log
+          retention-days: 30
+  c:
+    if: ${{ inputs.stage == 'c' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
+          cd swift
+          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      - name: download host LLVM/Clang
+        uses: actions/download-artifact@v4
+        with:
+          name: swllvm-mac
+          path: swllvm-mac
+          run-id: ${{ inputs.b_run }}
+          github-token: ${{ github.token }}
+      - name: check the host LLVM install is here
+        shell: bash
+        run: test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in swllvm-mac"; exit 1; }
+      - name: build the host Swift frontend
+        timeout-minutes: 352
+        shell: bash
+        env:
+          STDLIB: '1'
+        run: bash tools/swift_front_mac.sh 2>&1 | tee stageCmac.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swfront-mac
+          path: |
+            swfront-mac
+            swios-stdlib
+            stageCmac.log
+            macC.log
+            macStdlib.log
+          retention-days: 30
+  stdlib:
+    if: ${{ inputs.stage == 'stdlib' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: c
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
+      - name: fetch sources if cache missing
+        if: steps.c.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle cmake ninja || true
+          mkdir -p ~/sw && cd ~/sw
+          git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
+          cd swift
+          ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      - name: download host LLVM/Clang
+        uses: actions/download-artifact@v4
+        with:
+          name: swllvm-mac
+          path: swllvm-mac
+          run-id: ${{ inputs.b_run }}
+          github-token: ${{ github.token }}
+      - name: download host Swift frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: swfront-mac
+          path: swfront-mac
+          run-id: ${{ inputs.c_run }}
+          github-token: ${{ github.token }}
+      - name: build the iOS stdlib with the host frontend
+        timeout-minutes: 352
+        shell: bash
+        run: bash tools/swift_stdlib_ios.sh 2>&1 | tee stdlibios.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: swios-stdlib
+          path: |
+            swios-stdlib
+            stdlibios.log
+          retention-days: 30
