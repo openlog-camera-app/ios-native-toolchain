@@ -110,6 +110,12 @@ jobs:
           git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} swift
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }} --skip-history 2>&1 | tail -5 || true
+      - name: save the source tree so the next attempt does not clone it again
+        if: steps.c.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.swift_tag || '6.1.2' }}
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
