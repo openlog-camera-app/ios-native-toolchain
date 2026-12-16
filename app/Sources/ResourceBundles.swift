@@ -48,6 +48,16 @@ enum ResourceBundles {
         """
     }
 
+    /// A file's path relative to a root, comparing resolved paths. A plain string prefix test is wrong as soon
+    /// as either side goes through a symlink (/tmp is /private/tmp on macOS), and the difference silently puts
+    /// every copied file at a mangled path.
+    static func relativePath(of file: URL, under root: URL) -> String? {
+        let f = file.resolvingSymlinksInPath().pathComponents
+        let r = root.resolvingSymlinksInPath().pathComponents
+        guard f.count > r.count, Array(f.prefix(r.count)) == r else { return nil }
+        return f.dropFirst(r.count).joined(separator: "/")
+    }
+
     /// Copies a target's declared resources into its bundle. `process` flattens a directory into the bundle root
     /// the way SwiftPM does, `copy` keeps the directory as declared. A `.lproj` directory survives `process`:
     /// flattening it would leave the .strings files at the root, where nothing looks for them.
@@ -79,7 +89,10 @@ enum ResourceBundles {
                     skipped.append(f.lastPathComponent)
                     continue
                 }
-                var sub = String(f.path.dropFirst(src.path.count + 1))
+                guard var sub = relativePath(of: f, under: src) else {
+                    log("dep-resources: \(package)/\(target): \(f.lastPathComponent) is not under \(src.lastPathComponent); skipped by name")
+                    continue
+                }
                 if r.rule != "copy", let r0 = sub.range(of: ".lproj/") { sub = String(sub[r0.lowerBound...]) }
                 let rel = r.rule == "copy" ? "\(src.lastPathComponent)/\(sub)" : sub
                 let dest = bundle.appendingPathComponent(rel)
@@ -113,8 +126,8 @@ enum ResourceBundles {
         var out: [(String, Data)] = []
         for case let f as URL in en {
             if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
-            let rel = bundle.lastPathComponent + "/" + String(f.path.dropFirst(bundle.path.count + 1))
-            if let d = try? Data(contentsOf: f) { out.append((rel, d)) }
+            guard let sub = relativePath(of: f, under: bundle) else { continue }
+            if let d = try? Data(contentsOf: f) { out.append((bundle.lastPathComponent + "/" + sub, d)) }
         }
         return out.sorted { $0.0 < $1.0 }
     }
