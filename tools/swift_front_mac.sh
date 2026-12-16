@@ -20,6 +20,13 @@ NATIVE=$OUT/bin
 HOST_SWIFTC=$(xcrun -f swiftc)
 echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
 echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
+# Run 49925361034 failed CMake's Swift try-compile with "unable to load standard library for target
+# x86_64-apple-macosx15.0", which is what a driver says when it cannot find the SDK for the target it picked.
+# Pin the SDK and the developer directory explicitly, and print both so a failure is readable rather than a guess.
+export DEVELOPER_DIR=$X/Contents/Developer
+SDKROOT_MACOS=$(xcrun --sdk macosx --show-sdk-path)
+echo "=== macOS: $(sw_vers -productVersion); SDK: $SDKROOT_MACOS"
+"$HOST_SWIFTC" -print-target-info 2>/dev/null | head -20 || true
 LAUNCH=""
 command -v ccache >/dev/null && LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
 echo "=== cmark (host)"
@@ -46,6 +53,7 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=X86_64 -DSWIFT_SDKS=IOS \
   -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
   -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_Swift_COMPILER=$HOST_SWIFTC -DCMAKE_MACOSX_BUNDLE=OFF \
+  -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
   $LAUNCH 2>&1 | tail -60
 CONF_RC=${PIPESTATUS[0]}
 echo "CONFIGURE_RC=$CONF_RC"
