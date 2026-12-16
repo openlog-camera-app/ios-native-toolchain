@@ -33,6 +33,9 @@ struct ProjectPlan {
     var storyboards: [URL] = []
     var xcassets: [URL] = []
     var infoPlist: URL?
+    /// `CODE_SIGN_ENTITLEMENTS` for the app target. Entitlements are applied by a signer, not by this builder,
+    /// so this is read to report what the app needs from the user's signing identity.
+    var entitlements: URL?
     var frameworks: [String] = []
     /// Frameworks the project marked -weak_framework. Linking them strong turns an optional dependency
     /// into a hard one, which fails at launch on a device that does not have it.
@@ -359,6 +362,7 @@ enum ProjectScanner {
             }
         }
         if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(expander.expand(ip).replacingOccurrences(of: projDir.path + "/", with: "")) }
+        if let ent = str(setting("CODE_SIGN_ENTITLEMENTS")) { p.entitlements = projDir.appendingPathComponent(expander.expand(ent).replacingOccurrences(of: projDir.path + "/", with: "")) }
         if let pn = str(setting("PRODUCT_NAME")), !pn.contains("$") { p.name = pn }
         if let pre = str(setting("GCC_PREFIX_HEADER")) { p.prefixHeader = projDir.appendingPathComponent(expander.expand(pre).replacingOccurrences(of: projDir.path + "/", with: "")) }
 

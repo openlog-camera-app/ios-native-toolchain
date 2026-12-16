@@ -525,6 +525,20 @@ enum ProjectBuilder {
         try w.finish().write(to: output)
         let sz = (try? fm.attributesOfItem(atPath: output.path)[.size] as? Int) ?? 0
         log("IPA written: \(output.lastPathComponent) (\(sz) bytes)")
+        // Entitlements: what each target declares, and what of that only a provisioning profile can authorise.
+        // The plist is written beside the IPA for the signer, because the IPA itself cannot carry entitlements:
+        // they live in the code signature, and this toolchain does not create one.
+        var declared: [Entitlements.Declared] = [Entitlements.read(plan.entitlements, target: plan.name, bundleID: resolvedID)]
+        for e in plan.extensions { declared.append(Entitlements.read(e.entitlements, target: e.name, bundleID: e.bundleID)) }
+        for d in declared {
+            Entitlements.report(d, log: log)
+            if let data = try? Entitlements.plist(d) {
+                let side = output.deletingLastPathComponent().appendingPathComponent("entitlements-" + IPAPackager.safeName(d.target).replacingOccurrences(of: " ", with: "") + ".plist")
+                if (try? data.write(to: side)) != nil {
+                    log("entitlements: wrote \(side.lastPathComponent) beside the IPA for the signer")
+                }
+            }
+        }
         return output
     }
 }
