@@ -56,6 +56,29 @@ mkdir -p $OUT/bin
 for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang; do
   [ -e $W/b-mac/bin/$f ] && cp $W/b-mac/bin/$f $OUT/bin/$f
 done
+# The install exports imported targets for every tool LLVM's cmake config names, and find_package(LLVM) refuses
+# the whole config if one of those files is missing: stage C died on exactly that with
+#   The imported target "cache-build-session" references the file ".../swllvm-mac/bin/cache-build-session"
+#   but this file does not exist.
+# So: read the binaries the export file names, build the ones this install does not have, copy them in, and fail
+# here if any is still missing. A toolchain artifact that cannot be found by find_package is not an artifact.
+echo "=== binaries the LLVM export file expects"
+EXPECTED=$(grep -oE '\$\{_IMPORT_PREFIX\}/bin/[A-Za-z0-9_.+-]+' $OUT/lib/cmake/llvm/LLVMExports.cmake 2>/dev/null | sed 's#.*/bin/##' | sort -u)
+echo "$EXPECTED" | tr '\n' ' '; echo
+MISSING=""
+for f in $EXPECTED; do [ -e $OUT/bin/$f ] || MISSING="$MISSING $f"; done
+if [ -n "$MISSING" ]; then
+  echo "=== building the exported tools this install is missing:$MISSING"
+  ninja -C $W/b-mac $MISSING > $ROOT/macB-tools.log 2>&1 || { tail -20 $ROOT/macB-tools.log; echo "FATAL could not build:$MISSING"; exit 1; }
+  for f in $MISSING; do
+    [ -e $W/b-mac/bin/$f ] || { echo "FATAL $f was built but is not in $W/b-mac/bin"; exit 1; }
+    cp $W/b-mac/bin/$f $OUT/bin/$f; echo "copied $f"
+  done
+fi
+for f in $EXPECTED; do
+  [ -e $OUT/bin/$f ] || { echo "FATAL the export file names $f and it is not in $OUT/bin"; exit 1; }
+done
+echo "=== every binary the export file names is present"
 ls $OUT/bin
 echo "=== install size"; du -sh $OUT; ls $OUT/lib | wc -l; du -sh $OUT/lib
 command -v ccache >/dev/null && ccache -s | head -6 || true
