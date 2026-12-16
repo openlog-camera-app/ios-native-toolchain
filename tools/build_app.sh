@@ -22,9 +22,9 @@ swiftc -O Sources/ManifestBranches.swift Sources/PackageManifest.swift Tests/man
 /tmp/zt/manifesttest Tests/fixtures/deps
 swiftc -O Sources/ManifestBranches.swift Sources/PackageManifest.swift Tests/targetscan/main.swift -o /tmp/zt/targetscantest
 /tmp/zt/targetscantest
-swiftc -O Sources/Submodules.swift Sources/DependencyResolver.swift Sources/ManifestBranches.swift Sources/PackageManifest.swift Sources/ZipArchive.swift Tests/submodules/main.swift -o /tmp/zt/submoduletest
+swiftc -O Sources/Submodules.swift Sources/Retry.swift Sources/DependencyResolver.swift Sources/ManifestBranches.swift Sources/PackageManifest.swift Sources/ZipArchive.swift Tests/submodules/main.swift -o /tmp/zt/submoduletest
 /tmp/zt/submoduletest
-swiftc -O Sources/BinaryTargets.swift Sources/ZipArchive.swift Tests/binarytargets/main.swift -o /tmp/zt/binarytargettest
+swiftc -O Sources/Retry.swift Sources/BinaryTargets.swift Sources/ZipArchive.swift Tests/binarytargets/main.swift -o /tmp/zt/binarytargettest
 /tmp/zt/binarytargettest /tmp/zt/bt | tail -22
 swiftc -O Sources/ManifestBranches.swift Sources/PackageManifest.swift Sources/ResourceBundles.swift Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/resources/main.swift -o /tmp/zt/resourcetest
 /tmp/zt/resourcetest /tmp/zt/res

@@ -1,0 +1,128 @@
+# The builder IPA on Codemagic, as close to .github/workflows/app.yml as the platform allows.
+#
+# Why this exists: GitHub's macOS hosted pool has been refusing every job (macos-15-intel and macos-15
+# both: "The job was not acquired by Runner of type hosted"), while Linux runners are fine. This runs the
+# same build on a machine we can actually get, with the same Xcode build (16.4, 16F6) the green GitHub run
+# used, so the Swift modules it emits are the same ones.
+#
+# What it does, in the same order app.yml does it:
+#   1. clone the public source at SRC_REF (the private repo holds this file and the toolchain input, not the source)
+#   2. stage the iOS toolchain into out-ios/ (the llvm-ios artifact of LLVM_RUN_ID, committed as inputs/llvm-ios.zip
+#      because a GitHub artifact download needs a token and this build should need no secret at all)
+#   3. download the public odswift framework and check its sha256
+#   4. run tools/build_app.sh with the same four variables app.yml sets
+#   5. keep outapp/NativeIPA.ipa and build-app.log
+#
+# Every precondition is its own short step that dies with a named error, so a mistake costs seconds rather
+# than the whole build: the free tier is 500 macOS minutes and one careless run can eat a large part of it.
+
+workflows:
+  builder-ipa:
+    name: Builder IPA (deps-resources-2, Xcode 16.4)
+    instance_type: mac_mini_m2
+    # A full build takes about 15 minutes on a comparable GitHub runner. 40 is headroom for a slow clone or a
+    # slow Homebrew install, and it caps the damage if something hangs.
+    max_build_duration: 40
+    environment:
+      # 16.4 (16F6) is the build the last green app run used, so the module emitter is identical. Do not
+      # raise this without re-checking what it does to the modules in sdk.zip.
+      xcode: 16.4
+      vars:
+        SRC_URL: "https://github.com/openlog-camera-app/ios-native-toolchain.git"
+        SRC_REF: deps-resources-2
+        LLVM_RUN_ID: "48100523088"
+        TOOLCHAIN_ZIP: inputs/llvm-ios.zip
+        TOOLCHAIN_SHA256: f728ba727856131d376c5df5b0fb49d8470f68ce63cb0186a9375f3270591ee3
+        FRAMEWORK_URL: "https://github.com/openlog-camera-app/ios-native-toolchain/releases/download/toolchain-framework-v0.7.18/odswift-6.2.framework.zip"
+        FRAMEWORK_SHA256: 197bfac7e18b2f3b45eb0957645b1067c955509446771119defaa89993021af6
+        MODULE_LIST: tools/module-list-core.txt
+        SWIFT_SERIALIZATION_TAG: swift-6.2.4-RELEASE
+        # build_app.sh looks for /Applications/Xcode_16.4.app (underscore); Codemagic installs the hyphenated
+        # name, so the pin is passed through the variable the script already honours.
+        XCODE_APP: /Applications/Xcode-16.4.app
+    scripts:
+      - name: Preconditions (seconds, not minutes)
+        script: |
+          set -euo pipefail
+          echo "== machine"; sw_vers; uname -m
+          echo "== xcode"
+          ls -d /Applications/Xcode*.app || true
+          test -d "$XCODE_APP" || { echo "FAIL: $XCODE_APP is not installed on this image"; exit 1; }
+          "$XCODE_APP/Contents/Developer/usr/bin/xcodebuild" -version
+          echo "== sudo (build_app.sh selects the Xcode with it)"
+          sudo -n true || { echo "FAIL: no passwordless sudo, build_app.sh cannot run xcode-select"; exit 1; }
+          echo "== xcodegen"
+          if ! command -v xcodegen >/dev/null; then
+            echo "installing xcodegen"
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install xcodegen
+          fi
+          xcodegen --version
+          echo "== the toolchain input"
+          test -f "$TOOLCHAIN_ZIP" || { echo "FAIL: $TOOLCHAIN_ZIP is not in this repo checkout"; exit 1; }
+          echo "$TOOLCHAIN_SHA256  $TOOLCHAIN_ZIP" | shasum -a 256 -c - \
+            || { echo "FAIL: $TOOLCHAIN_ZIP does not hash to the committed checksum"; exit 1; }
+          unzip -tq "$TOOLCHAIN_ZIP" >/dev/null || { echo "FAIL: $TOOLCHAIN_ZIP is not a readable zip"; exit 1; }
+          unzip -l "$TOOLCHAIN_ZIP" | grep -q libodcc.dylib \
+            || { echo "FAIL: the toolchain zip has no libodcc.dylib, so the app would ship with no compiler"; exit 1; }
+          echo "== the source ref"
+          git ls-remote --exit-code --heads "$SRC_URL" "$SRC_REF" >/dev/null \
+            || { echo "FAIL: $SRC_REF does not exist in $SRC_URL"; exit 1; }
+          echo "preconditions ok"
+
+      - name: Clone the source at the pinned ref
+        script: |
+          set -euo pipefail
+          rm -rf src
+          git clone --depth 1 --branch "$SRC_REF" "$SRC_URL" src
+          cd src
+          git log -1 --format='%H %s'
+          test -f tools/build_app.sh || { echo "FAIL: tools/build_app.sh is missing at $SRC_REF"; exit 1; }
+          test -f "$MODULE_LIST" || { echo "FAIL: $MODULE_LIST is missing at $SRC_REF"; exit 1; }
+
+      - name: Stage the iOS toolchain
+        script: |
+          set -euo pipefail
+          mkdir -p src/out-ios
+          unzip -q "$TOOLCHAIN_ZIP" -d src/out-ios
+          test -f src/out-ios/libodcc.dylib || { echo "FAIL: out-ios/libodcc.dylib did not appear"; exit 1; }
+          test -d src/out-ios/clang-resource/include || { echo "FAIL: out-ios/clang-resource/include did not appear"; exit 1; }
+          echo "toolchain staged: $(find src/out-ios -type f | wc -l | tr -d ' ') files, $(du -sh src/out-ios | cut -f1)"
+
+      - name: Download and verify the Swift compiler framework
+        script: |
+          set -euo pipefail
+          mkdir -p src/out-swift/lt_out
+          curl -fsSL --retry 3 --retry-delay 5 "$FRAMEWORK_URL" -o src/out-swift/lt_out/odswift.framework.zip \
+            || { echo "FAIL: could not download $FRAMEWORK_URL"; exit 1; }
+          echo "$FRAMEWORK_SHA256  src/out-swift/lt_out/odswift.framework.zip" | shasum -a 256 -c - \
+            || { echo "FAIL: the framework does not hash to the expected sha256"; exit 1; }
+          unzip -tq src/out-swift/lt_out/odswift.framework.zip >/dev/null \
+            || { echo "FAIL: the framework zip is not readable"; exit 1; }
+          ls -la src/out-swift/lt_out
+
+      - name: Build (same script, same variables as app.yml)
+        script: |
+          set -euo pipefail
+          cd src
+          export MODULE_LIST NO_MODULES="" SWIFT_SERIALIZATION_TAG SWIFT_EXPECTED=1
+          echo "MODULE_LIST=$MODULE_LIST NO_MODULES='' SWIFT_SERIALIZATION_TAG=$SWIFT_SERIALIZATION_TAG SWIFT_EXPECTED=1"
+          bash tools/build_app.sh 2>&1 | tee build-app.log
+          test -f outapp/NativeIPA.ipa || { echo "FAIL: build_app.sh finished but outapp/NativeIPA.ipa is not there"; exit 1; }
+
+      - name: Report what was built
+        script: |
+          set -euo pipefail
+          cd src
+          echo "== self-tests"
+          grep -E "^(manifesttest|TARGETSCANTEST|BRANCHTEST|RETRYTEST|RETRYTEST OK)" build-app.log || true
+          grep -c "^ok  " build-app.log || true
+          echo "== the compiler and the modules"
+          grep -E "== bundling odswift.framework|== module emitter|swiftmodule|FATAL" build-app.log | head -20 || true
+          echo "== the IPA"
+          ls -la outapp/
+          shasum -a 256 outapp/NativeIPA.ipa
+          /usr/bin/file outapp/NativeIPA.ipa
+          if grep -q "FATAL" build-app.log; then echo "FAIL: build-app.log contains FATAL"; exit 1; fi
+    artifacts:
+      - src/outapp/NativeIPA.ipa
+      - src/build-app.log
