@@ -26,6 +26,9 @@ on:
       ref:
         description: branch or commit to build (default main), so a feature branch can be compile-checked
         default: ''
+      serialization_tag:
+        description: SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION for the binary modules emitted into sdk.zip (empty = build_modules.sh default)
+        default: ''
       hostfront_run_id:
         description: run id of a successful swift-hostmod swiftllvm run (artifact swhost with a macOS swift-frontend). Empty = sdk.zip ships interfaces only
         default: ''
@@ -84,6 +87,7 @@ jobs:
         env:
           MODULE_LIST: ${{ inputs.module_list }}
           NO_MODULES: ${{ inputs.no_modules }}
+          SWIFT_SERIALIZATION_TAG: ${{ inputs.serialization_tag }}
           SWIFT_EXPECTED: ${{ (inputs.swift_run_id != '' || inputs.framework_url != '') && '1' || '0' }}
         run: bash tools/build_app.sh 2>&1 | tee build-app.log
       # The artifact service dropped the connection once ("Failed to CreateArtifact: ECONNRESET") on a build that
