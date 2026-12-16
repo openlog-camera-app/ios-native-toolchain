@@ -449,11 +449,8 @@ enum ProjectBuilder {
         // Resource bundles from package targets: each goes into the .app root under its own name, which is where
         // the generated Bundle.module accessor looks for it.
         for b in depBundles {
-            guard let en = fm.enumerator(at: b, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
-            for case let f as URL in en {
-                if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
-                let rel = b.lastPathComponent + "/" + String(f.path.dropFirst(b.path.count + 1))
-                if copied.insert(rel).inserted, let d = try? Data(contentsOf: f) { w.addFile("\(app)/\(rel)", data: d) }
+            for (rel, d) in ResourceBundles.entries(of: b) where copied.insert(rel).inserted {
+                w.addFile("\(app)/\(rel)", data: d)
             }
         }
         for r in plan.resources {
