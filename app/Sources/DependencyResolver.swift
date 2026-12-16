@@ -387,6 +387,13 @@ enum DependencyResolver {
 
     /// One GET. The token, when there is one, only ever goes into the request headers.
     static func get(_ url: URL, log: (String) -> Void) throws -> (Data, HTTPURLResponse) {
+        // A phone's network drops and comes back; one lost connection must not fail a build.
+        return try Retry.run("GET \(url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent)", log: log) { _ in
+            try getOnce(url, log: log)
+        }
+    }
+
+    private static func getOnce(_ url: URL, log: (String) -> Void) throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -414,6 +421,14 @@ enum DependencyResolver {
     }
 
     static func download(_ url: URL, log: (String) -> Void) throws -> Data {
+        // Named by the archive, so a retry line says which package it was fetching.
+        let name = url.pathComponents.last ?? url.absoluteString
+        return try Retry.run("download \(name)", log: log) { _ in
+            try downloadOnce(url, log: log)
+        }
+    }
+
+    private static func downloadOnce(_ url: URL, log: (String) -> Void) throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
         request.setValue("NativeIPA", forHTTPHeaderField: "User-Agent")

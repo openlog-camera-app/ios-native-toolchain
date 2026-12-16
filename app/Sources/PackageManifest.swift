@@ -48,28 +48,40 @@ enum PackageManifest {
         var dependencies: [Dependency] = []
         var problems: [(line: Int, reason: String)] = []
         var unsupported: [(name: String, line: Int)] = []
+        /// Runtime environment conditionals this build decided, one line each, so the log shows the choice.
+        var branchDecisions: [String] = []
         var remoteCount: Int { dependencies.filter { $0.url != nil }.count }
         var localCount: Int { dependencies.filter { $0.path != nil }.count }
     }
 
     /// Reads a manifest from text. Nothing is executed: `.package(...)` calls are parsed as arguments.
-    static func scan(text: String) -> Scan {
-        let toks = activeTokens(tokenize(text)).tokens
+    static func scan(text: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Scan {
         var deps: [Dependency] = []
         var problems: [(Int, String)] = []
-        // swift-crypto chooses between a remote and a local dependency from an environment variable:
-        //   if ProcessInfo.processInfo.environment["SWIFTCI_USE_LOCAL_DEPS"] == nil { remote } else { local }
-        // Both branches are in the text, so resolving them both would resolve a package that is not there. This
-        // is a named failure rather than a guess.
-        if text.contains("ProcessInfo.processInfo.environment") && text.contains("package.dependencies") {
-            problems.append((1, "this manifest chooses its dependencies at runtime from an environment variable (ProcessInfo.processInfo.environment), which this builder cannot evaluate; a dependency set chosen at build time has to be declared unconditionally"))
+        // A manifest can pick its dependency set at runtime from the environment (swift-crypto does). Reading both
+        // branches would resolve a package that is not there, and the condition is not ambiguous: the variable is
+        // either in this build's environment or it is not. Select the branch that runs; report only what cannot be
+        // decided. Nothing is executed either way: this edits the text before it is read as tokens.
+        var text = text
+        var branchDecisions: [String] = []
+        if text.contains("ProcessInfo.processInfo.environment") {
+            let branch = ManifestBranches.select(text, environment: environment)
+            text = branch.text
+            branchDecisions = branch.decided
+            for u in branch.undecided {
+                problems.append((1, "this manifest chooses its dependencies at runtime from an environment variable and this build cannot decide which branch runs (\(u)); a dependency set chosen at build time has to be declared unconditionally"))
+            }
         }
+        let toks = activeTokens(tokenize(text)).tokens
         var unsupported: [(String, Int)] = []
         var i = 0
         while i < toks.count {
             if case .punct(".", _) = toks[i], i + 2 < toks.count, toks[i + 1].isIdent, toks[i + 2].text == "(" {
                 let name = toks[i + 1].text
-                if name == "binaryTarget" || name == "systemLibrary" || name == "plugin" || name == "macro" {
+                // A package-level binaryTarget is downloaded, checksum-verified, unpacked and linked by
+                // PackageBuilder/BinaryTargets, so it is not an unsupported construct. The others are: nothing in
+                // this builder reads a system library's module map, runs a plugin, or expands a macro.
+                if name == "systemLibrary" || name == "plugin" || name == "macro" {
                     unsupported.append((name, toks[i].line))
                 }
                 if name == "package" {
@@ -102,6 +114,7 @@ enum PackageManifest {
         scan.dependencies = deps
         scan.problems = problems.map { (line: $0.0, reason: $0.1) }
         scan.unsupported = unsupported.map { (name: $0.0, line: $0.1) }
+        scan.branchDecisions = branchDecisions
         return scan
     }
 
@@ -328,6 +341,7 @@ enum PackageManifest {
         let remote = scan.remoteCount
         let local = scan.localCount
         log("deps: Package.swift declares \(remote) remote package(s), \(local) local, \(problems.count) unreadable declaration(s)")
+        for n in scan.branchDecisions { log("deps: " + n) }
         for n in PackageManifest.conditionalNotes(text: text) { log("deps: " + n) }
         let pins = readResolved(projectRoot: projectRoot, log: log)
         for d in deps {

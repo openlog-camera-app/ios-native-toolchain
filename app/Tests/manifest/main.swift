@@ -16,7 +16,7 @@ var failures: [String] = []
 // 6 literal remote declarations: from, exact, range, upToNextMajor, upToNextMinor, revision.
 if remote != 7 { failures.append("expected 7 readable dependencies (6 remote + 1 local), got \(remote)") }
 if unreadable != 1 { failures.append("expected exactly 1 unreadable declaration (the url in a variable), got \(unreadable)") }
-if unsupported != 1 { failures.append("expected 1 unsupported construct (binaryTarget), got \(unsupported)") }
+if unsupported != 0 { failures.append("expected 0 unsupported constructs (a package-level binaryTarget is downloaded, checksum-verified and linked, not refused), got \(unsupported)") }
 if resolved != remote { failures.append("every dependency line should report a resolved state") }
 if !lines.contains(where: { $0.contains("requirement=from 1.2.3") }) { failures.append("missing from: requirement") }
 if !lines.contains(where: { $0.contains("requirement=range 2.60.0..<3.0.0") }) { failures.append("missing range requirement") }

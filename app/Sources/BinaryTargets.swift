@@ -137,7 +137,12 @@ enum BinaryTargets {
             log("dep-binary: \(spec.package)/\(spec.name): downloading \(url.lastPathComponent)")
             try fm.createDirectory(at: cache, withIntermediateDirectories: true)
             let partial = cache.appendingPathComponent("\(expected).zip.partial-\(UUID().uuidString)")
-            try download(url, to: partial)
+            // One retry, not three: each attempt has a 15-minute deadline, and a host that hangs rather than
+            // refusing would otherwise hold the build for three quarters of an hour. A dropped connection fails
+            // in a second, and that is the case this covers.
+            try Retry.run("download \(url.lastPathComponent)", attempts: 2, log: log) { _ in
+                try download(url, to: partial)
+            }
             let actual = try SHA256Hash.hex(fileAt: partial)
             guard actual == expected else {
                 try? fm.removeItem(at: partial)
