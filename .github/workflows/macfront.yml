@@ -130,12 +130,20 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: swllvm-mac
-          path: swllvm-mac
+          path: art-b
           run-id: ${{ inputs.b_run }}
           github-token: ${{ github.token }}
-      - name: check the host LLVM install is here
+      # The artifact is a zip whose entries already start with swllvm-mac/, so extracting it into a directory of
+      # that name nests it one level too deep and the check below fails on a download that worked (run
+      # 49921571622). Unpack to a scratch directory, then place the tree where the build script looks for it,
+      # whichever shape the archive has, and print what is there when it is wrong.
+      - name: place the host LLVM install
         shell: bash
-        run: test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in swllvm-mac"; exit 1; }
+        run: |
+          set -euo pipefail
+          if [ -d art-b/swllvm-mac ]; then mv art-b/swllvm-mac .; else cp -R art-b/. .; fi
+          test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in swllvm-mac"; ls -la swllvm-mac | head; exit 1; }
+          test -f swllvm-mac/lib/cmake/clang/ClangConfig.cmake || { echo "no ClangConfig.cmake in swllvm-mac"; exit 1; }
       - name: build the host Swift frontend
         timeout-minutes: 352
         shell: bash
@@ -208,16 +216,24 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: swllvm-mac
-          path: swllvm-mac
+          path: art-b
           run-id: ${{ inputs.b_run }}
           github-token: ${{ github.token }}
       - name: download host Swift frontend
         uses: actions/download-artifact@v4
         with:
           name: swfront-mac
-          path: swfront-mac
+          path: art-front
           run-id: ${{ inputs.c_run }}
           github-token: ${{ github.token }}
+      - name: place both installs where the build expects them
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d art-b/swllvm-mac ]; then mv art-b/swllvm-mac .; else cp -R art-b/. .; fi
+          if [ -d art-front/swfront-mac ]; then mv art-front/swfront-mac .; else cp -R art-front/. .; fi
+          test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in swllvm-mac"; exit 1; }
+          test -d swfront-mac || { echo "no swfront-mac"; exit 1; }
       - name: build the iOS stdlib with the host frontend
         timeout-minutes: 352
         shell: bash
