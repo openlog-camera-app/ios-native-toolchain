@@ -41,7 +41,7 @@ enum ResourceBundles {
                 for dir in [main, main.appendingPathComponent("Frameworks")] {
                     if let b = Bundle(path: dir.appendingPathComponent(name).path) { return b }
                 }
-                fatalError("unable to find resource bundle \(name)")
+                fatalError("unable to find resource bundle \\(name)")
             }()
         }
 
