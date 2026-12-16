@@ -39,6 +39,30 @@ fi
 if [ -f $OUT/bin/llvm-tblgen ]; then NATIVE=$OUT/bin; chmod +x $OUT/bin/* 2>/dev/null || true; echo "native table generators: $OUT/bin ($(ls $OUT/bin | tr '\n' ' '))"; else echo "FATAL no llvm-tblgen in $OUT/bin or $OUT/native"; ls -la $OUT/native $OUT/bin 2>/dev/null | head -20; exit 1; fi
 for f in $(grep -rhoE "/bin/[A-Za-z0-9_.+-]+" $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang 2>/dev/null | sed "s#.*/bin/##" | sort -u); do [ -e $OUT/bin/$f ] || { printf "#!/bin/sh\nexit 0\n" > $OUT/bin/$f; chmod +x $OUT/bin/$f; }; done
 ls $OUT/bin | head -20
+# Swift includes "llvm/Config/config.h", which LLVM marks private and never installs, so it exists only in an LLVM
+# build tree. In a one-run pipeline it came from $W/b-ios; when stage B ran in an earlier run there is no build tree,
+# and the frontend then dies on "'llvm/Config/config.h' file not found" (seen on the first 6.2.4 attempt, 2026-12-16).
+# Configuring LLVM generates the Config headers without building anything, so regenerate them and copy them in.
+if [ ! -e $OUT/include/llvm/Config/config.h ]; then
+  echo "=== stage B install has no llvm/Config/config.h; configuring LLVM to generate the Config headers"
+  cmake -S $HOME/sw/llvm-project/llvm -B $W/b-cfg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_TARGETS_TO_BUILD=AArch64 -DLLVM_ENABLE_PROJECTS=clang -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+    -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+    -DLLVM_ENABLE_LIBEDIT=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_ENABLE_BACKTRACES=OFF \
+    -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DCLANG_ENABLE_ARCMT=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANGD_BUILD_XPC=OFF \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DLLVM_TABLEGEN=$OUT/bin/llvm-tblgen -DCLANG_TABLEGEN=$OUT/bin/clang-tblgen \
+    -DLLVM_NATIVE_TOOL_DIR=$OUT/bin -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DCMAKE_MACOSX_BUNDLE=OFF 2>&1 | tail -20
+  for d in llvm clang; do
+    mkdir -p $OUT/include/$d/Config
+    for h in $W/b-cfg/include/$d/Config/*.h; do
+      [ -e "$h" ] || continue
+      [ -e $OUT/include/$d/Config/$(basename "$h") ] || cp "$h" $OUT/include/$d/Config/
+    done
+  done
+  ls $OUT/include/llvm/Config 2>/dev/null | head -10
+  [ -e $OUT/include/llvm/Config/config.h ] || { echo "FATAL still no llvm/Config/config.h after configuring LLVM"; exit 1; }
+fi
 echo "=== swift configure (iOS arm64, standalone)"
 SDKP0=$(xcrun --sdk iphoneos --show-sdk-path)
 SWOPTS=(
