@@ -1,0 +1,179 @@
+name: verify-packages
+# Compiles the packages SideStore's project declares, for the same target and with the same flags the on-device
+# builder uses, and prints which modules land in the directory the app's compile step searches. This is a check
+# of the packages, not of the builder: it answers "does this code build for arm64 iOS 15 at all".
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "branch whose manifest scanner to test"
+        required: false
+        default: main
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Fetch the packages at the pinned versions
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/p && cd /tmp/p
+          get() { curl -sL -o "$1.zip" "$2" && mkdir -p "$1" && unzip -qo "$1.zip" -d "$1"; }
+          get swift-asn1 https://codeload.github.com/apple/swift-asn1/zip/refs/tags/1.6.0
+          get swift-crypto https://codeload.github.com/apple/swift-crypto/zip/refs/tags/4.3.1
+          get CodeSignKit https://codeload.github.com/mahee96/CodeSignKit/zip/refs/heads/main
+          get KeychainAccess https://codeload.github.com/kishikawakatsumi/KeychainAccess/zip/refs/heads/master
+          get MarkdownKit https://codeload.github.com/bmoliveira/MarkdownKit/zip/refs/tags/1.7.3
+          get Nuke https://codeload.github.com/kean/Nuke/zip/refs/tags/13.2.0
+          get SemanticVersion https://codeload.github.com/SwiftPackageIndex/SemanticVersion/zip/refs/tags/0.4.0
+          get Starscream https://codeload.github.com/daltoniam/Starscream/zip/refs/tags/4.0.8
+          ls
+      - name: Run the builder's own manifest scanner against these packages
+        run: |
+          set -euo pipefail
+          cat > /tmp/main.swift <<'SWIFT'
+          import Foundation
+          let paths = CommandLine.arguments.dropFirst()
+          var bad = 0
+          for p in paths {
+              guard let text = try? String(contentsOfFile: p, encoding: .utf8) else { print("  \(p): unreadable"); bad += 1; continue }
+              let scan = PackageManifest.scan(text: text)
+              let names = scan.dependencies.map { ($0.identity ?? "?") + " [" + ($0.requirement.isEmpty ? "local" : $0.requirement) + "]" }
+              print("  \(p): \(names.count) package(s): " + names.joined(separator: ", "))
+              // swift-crypto picks its dependency set from an environment variable at build time; the builder must
+              // refuse that by name rather than resolve both branches, so for that one file a problem is expected.
+              if p.contains("swift-crypto") {
+                  if scan.problems.isEmpty {
+                      print("    FAIL swift-crypto's runtime dependency choice was not reported")
+                      bad += 1
+                  } else if !scan.problems.contains(where: { $0.reason.contains("environment variable") }) {
+                      print("    FAIL unexpected problem: \(scan.problems.map { $0.reason })")
+                      bad += 1
+                  } else {
+                      print("    OK   the runtime dependency choice is a named failure")
+                  }
+              } else if scan.problems.isEmpty == false {
+                  print("    \(scan.problems.count) unreadable declaration(s)")
+                  bad += 1
+              }
+              if p.contains("Starscream") && names.contains(where: { $0.contains("zlib-support") }) {
+                  print("    FAIL a Linux-only dependency reached the graph")
+                  bad += 1
+              }
+          }
+          exit(bad == 0 ? 0 : 1)
+          SWIFT
+          # Compile the scanner from the ref under test, with a driver, and run it over the real manifests.
+          swiftc -O app/Sources/PackageManifest.swift /tmp/main.swift -o /tmp/scanner
+          /tmp/scanner /tmp/p/Starscream/Starscream-4.0.8/Package.swift \
+                       /tmp/p/Nuke/Nuke-13.2.0/Package.swift \
+                       /tmp/p/CodeSignKit/CodeSignKit-main/Package.swift \
+                       /tmp/p/MarkdownKit/MarkdownKit-1.7.3/Package.swift \
+                       /tmp/p/KeychainAccess/KeychainAccess-master/Package.swift \
+                       /tmp/p/SemanticVersion/SemanticVersion-0.4.0/Package.swift \
+                       /tmp/p/swift-crypto/swift-crypto-4.3.1/Package.swift
+      - name: Build swift-crypto's C++ and assembly with the builder's C flags
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          SRC=/tmp/p/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL
+          O=/tmp/bssl; rm -rf $O; mkdir -p $O
+          # The flags the builder now uses for a C++ target: the manifest's cxxLanguageStandard (.cxx17), the
+          # C++ standard library, and the include paths the target's modulemap implies.
+          compile() {
+            local f=$1
+            local out=$O/$(echo "$f" | sed 's|/|_|g').o
+            case "$f" in
+              *.cc|*.cpp|*.cxx) FLAGS="-std=c++17 -stdlib=libc++" ;;
+              *) FLAGS="" ;;
+            esac
+            xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+              $FLAGS -I "$SRC" -I "$SRC/include" -c "$f" -o "$out" > "$out.log" 2>&1 \
+              && echo "OK $f" || echo "FAIL $f $(grep -m1 -E 'error:' "$out.log" | tr -d '\n')"
+          }
+          export -f compile; export O SRC SDK
+          find $SRC -name '*.cc' -o -name '*.S' | sort > /tmp/files.txt
+          echo "files: $(wc -l < /tmp/files.txt | tr -d ' ') ($(grep -c '\.cc$' /tmp/files.txt) C++, $(grep -c '\.S$' /tmp/files.txt) assembly)"
+          # shellcheck disable=SC2016
+          cat /tmp/files.txt | xargs -P 8 -I{} bash -c 'compile "$@"' _ {} > /tmp/bssl.log 2>&1 || true
+          echo "compiled: $(grep -c '^OK' /tmp/bssl.log)  failed: $(grep -c '^FAIL' /tmp/bssl.log)"
+          grep '^FAIL' /tmp/bssl.log | head -8 || echo "(no failures)"
+          echo "object files: $(ls $O/*.o 2>/dev/null | wc -l | tr -d ' ')"
+          if ls $O/*.o >/dev/null 2>&1; then
+            ar rcs $O/libCCryptoBoringSSL.a $O/*.o && ls -l $O/libCCryptoBoringSSL.a || echo "ar failed"
+            echo "defined text symbols: $(nm -g --defined-only $O/libCCryptoBoringSSL.a 2>/dev/null | grep -c ' T ' || true)"
+          fi
+      - name: Compile each target for arm64 iOS 15 with the builder's flags
+        run: |
+          set -uo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          M=/tmp/modules; O=/tmp/objs; mkdir -p $M $O /tmp/mc
+          echo "SDK $SDK"; xcodebuild -version | head -2
+          build() { # name dir extra-flags
+            local name=$1 dir=$2; shift 2
+            # An array, not a string: a package can have a path with a space in it, and word splitting silently
+            # turned one of them into "unexpected input file".
+            local -a srcs=()
+            while IFS= read -r f; do srcs+=("$f"); done < <(find "$dir" -name '*.swift' | sort)
+            local n=${#srcs[@]}
+            local od=/tmp/objs/$name; rm -rf "$od"; mkdir -p "$od"
+            echo "--- $name: $n Swift file(s) from $dir"
+            if ( cd "$od" && xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK" \
+                   -module-name "$name" -swift-version 5 -runtime-compatibility-version none \
+                   -module-cache-path /tmp/mc -I $M -Xcc -isysroot -Xcc "$SDK" "$@" \
+                   -parse-as-library -emit-module -emit-module-path "$M/$name.swiftmodule" \
+                   -c "${srcs[@]}" ) > /tmp/$name.log 2>&1; then
+              ar rcs "$O/lib$name.a" "$od"/*.o 2>/dev/null || true
+              echo "    OK   module $M/$name.swiftmodule ($(stat -f%z "$M/$name.swiftmodule") bytes), $(ls "$od" | grep -c '\.o$') object(s), archive $(stat -f%z "$O/lib$name.a" 2>/dev/null) bytes"
+            else
+              echo "    FAIL $(grep -m3 -E 'error:' /tmp/$name.log | tr '\n' ' ')"
+            fi
+          }
+          P=/tmp/p
+          build SwiftASN1 $P/swift-asn1/swift-asn1-1.6.0/Sources/SwiftASN1
+          build MarkdownKit $P/MarkdownKit/MarkdownKit-1.7.3/MarkdownKit/Sources
+          build SemanticVersion $P/SemanticVersion/SemanticVersion-0.4.0/Sources/SemanticVersion
+          build Starscream $P/Starscream/Starscream-4.0.8/Sources
+          build KeychainAccess $P/KeychainAccess/KeychainAccess-master/Lib/KeychainAccess
+          # Nuke 13.2.0 uses `isolated deinit`, which needs a frontend flag the builder does not pass.
+          build Nuke $P/Nuke/Nuke-13.2.0/Sources/Nuke
+          echo "--- Nuke again, with the frontend flag it asks for"
+          build NukeFlagged $P/Nuke/Nuke-13.2.0/Sources/Nuke -enable-experimental-feature IsolatedDeinit
+          build NukeUI $P/Nuke/Nuke-13.2.0/Sources/NukeUI
+          build NukeVideo $P/Nuke/Nuke-13.2.0/Sources/NukeVideo
+          build NukeExtensions $P/Nuke/Nuke-13.2.0/Sources/NukeExtensions
+          build CodeSignKit $P/CodeSignKit/CodeSignKit-main/Sources
+          echo "--- Nuke with -swift-version 6, in case the package's tools-version is the deciding factor"
+          build NukeV6 $P/Nuke/Nuke-13.2.0/Sources/Nuke -swift-version 6
+          echo "--- swift-crypto's C/C++ side, which CodeSignKit needs through Crypto"
+          echo "    .cc files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' | wc -l | tr -d ' '), .S files: $(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' | wc -l | tr -d ' ')"
+          ONE=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.cc' -print -quit)
+          echo "    trying one C++ file with the builder's C flags: $ONE"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+               -I "$(dirname "$ONE")" -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" \
+               -c "$ONE" -o /tmp/one.o > /tmp/one.log 2>&1; then
+            echo "    one .cc compiled"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/one.log | tr '\n' ' ')"
+          fi
+          echo "--- the same C++ file, with the flags C++ actually needs"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" -O1 -Wno-everything \
+               -std=c++17 -stdlib=libc++ -I "$(dirname "$ONE")" \
+               -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" \
+               -c "$ONE" -o /tmp/one17.o > /tmp/one17.log 2>&1; then
+            echo "    one .cc compiled with -std=c++17 -stdlib=libc++"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/one17.log | tr '\n' ' ')"
+          fi
+          ASM=$(find $P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL -name '*.S' -print -quit)
+          echo "    one assembly file: $(basename "$ASM")"
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK" \
+               -I "$P/swift-crypto/swift-crypto-4.3.1/Sources/CCryptoBoringSSL/include" -c "$ASM" -o /tmp/oneasm.o > /tmp/oneasm.log 2>&1; then
+            echo "    one .S assembled"
+          else
+            echo "    FAIL $(grep -m2 -E 'error:' /tmp/oneasm.log | tr '\n' ' ')"
+          fi
+          echo "--- modules in $M:"; ls -l $M
