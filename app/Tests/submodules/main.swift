@@ -96,9 +96,11 @@ do {
     check(msg.contains("Dependencies/SideSign"), "the error names the missing submodule, got \(msg)")
     check(msg.contains("import the project by its GitHub URL"), "and says what to do about it")
 }
-// Once the directory has content, it is present.
+// Once both directories have content, nothing is missing: the nested project's submodule counts too.
 try? fm2.createDirectory(at: repoRoot.appendingPathComponent("Dependencies/SideSign"), withIntermediateDirectories: true)
 try? Data("x".utf8).write(to: repoRoot.appendingPathComponent("Dependencies/SideSign/README.md"))
+try? fm2.createDirectory(at: repoRoot.appendingPathComponent("Sub/libs/inner"), withIntermediateDirectories: true)
+try? Data("x".utf8).write(to: repoRoot.appendingPathComponent("Sub/libs/inner/README.md"))
 do {
     try Submodules.requirePresent(dir: disc, log: { _ in })
     check(true, "a submodule that is present is not reported")
