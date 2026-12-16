@@ -373,8 +373,14 @@ enum ProjectScanner {
                 p.notes.append("IPHONEOS_DEPLOYMENT_TARGET \(d) could not be resolved (got \(resolved)); using \(p.minOS)")
             }
         }
-        if let ip = str(setting("INFOPLIST_FILE")) { p.infoPlist = projDir.appendingPathComponent(expander.expand(ip).replacingOccurrences(of: projDir.path + "/", with: "")) }
-        if let ent = str(setting("CODE_SIGN_ENTITLEMENTS")) { p.entitlements = projDir.appendingPathComponent(expander.expand(ent).replacingOccurrences(of: projDir.path + "/", with: "")) }
+        if let ip = str(setting("INFOPLIST_FILE")) ?? targetConfig["INFOPLIST_FILE"] ?? projConfig["INFOPLIST_FILE"] {
+            p.infoPlist = projDir.appendingPathComponent(expander.expand(ip).replacingOccurrences(of: projDir.path + "/", with: ""))
+        }
+        // A project can put these in its xcconfig rather than in the target (SideStore sets
+        // CODE_SIGN_ENTITLEMENTS in Build.xcconfig), so the target's own settings are only the first place to look.
+        if let ent = str(setting("CODE_SIGN_ENTITLEMENTS")) ?? targetConfig["CODE_SIGN_ENTITLEMENTS"] ?? projConfig["CODE_SIGN_ENTITLEMENTS"] {
+            p.entitlements = projDir.appendingPathComponent(expander.expand(ent).replacingOccurrences(of: projDir.path + "/", with: "").replacingOccurrences(of: "./", with: ""))
+        }
         if let pn = str(setting("PRODUCT_NAME")), !pn.contains("$") { p.name = pn }
         if let pre = str(setting("GCC_PREFIX_HEADER")) { p.prefixHeader = projDir.appendingPathComponent(expander.expand(pre).replacingOccurrences(of: projDir.path + "/", with: "")) }
 
