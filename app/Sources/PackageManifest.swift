@@ -98,12 +98,21 @@ enum PackageManifest {
 
     // MARK: - targets and products
 
+    /// One entry of a target's `resources:` list: `.process("X")` or `.copy("X")`. SwiftPM applies platform
+    /// rules to `process` (compile asset catalogs and storyboards); this builder cannot, so it treats the two
+    /// rules as "flatten into the bundle root" and "keep the directory as it is" and names what it skips.
+    struct ResourceRule {
+        var rule: String
+        var path: String
+    }
+
     struct TargetInfo {
         var name: String
         var kind: String
         var line: Int
         var path: String?
         var sources: [String] = []
+        var resources: [ResourceRule] = []
         /// Target names in the same package, or "product:NAME" for a product of another package.
         var deps: [String] = []
     }
@@ -169,10 +178,25 @@ enum PackageManifest {
                 var t = TargetInfo(name: name, kind: kind, line: toks[i].line)
                 t.path = label("path").flatMap { singleString($0) }
                 t.sources = label("sources").map { arrayStrings($0) } ?? []
+                t.resources = label("resources").map { resourceRules($0) } ?? []
                 t.deps = label("dependencies").map { dependencyNames($0) } ?? []
                 out.targets.append(t)
             }
             i = j + 1
+        }
+        return out
+    }
+
+    /// `.process("Resources")`, `.copy("x.bin")`, or a bare "file.txt" (an older manifest spelling).
+    private static func resourceRules(_ toks: [Tok]) -> [ResourceRule] {
+        var out: [ResourceRule] = []
+        for el in arrayElements(toks) {
+            if let s = singleString(el) { out.append(ResourceRule(rule: "process", path: s)); continue }
+            var e = el
+            if e.first?.text == "." { e.removeFirst() }
+            guard let rule = e.first, rule.isIdent else { continue }
+            let rest = Array(e.dropFirst())
+            if let p = singleString(rest) { out.append(ResourceRule(rule: rule.text, path: p)) }
         }
         return out
     }

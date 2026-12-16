@@ -23,6 +23,9 @@ on:
       framework_url:
         description: URL of a public odswift.framework.zip release asset. Empty = take the framework from the lt artifact of swift_run_id
         default: ''
+      ref:
+        description: branch or commit to build (default main), so a feature branch can be compile-checked
+        default: ''
       hostfront_run_id:
         description: run id of a successful swift-hostmod swiftllvm run (artifact swhost with a macOS swift-frontend). Empty = sdk.zip ships interfaces only
         default: ''
@@ -32,6 +35,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: Download toolchain artifact
         if: ${{ inputs.llvm_run_id != '' }}
         uses: actions/download-artifact@v4

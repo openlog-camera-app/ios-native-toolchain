@@ -103,6 +103,7 @@ enum ProjectBuilder {
         }
         var depModulesDir: URL? = nil
         var depObjects: [URL] = []
+        var depBundles: [URL] = []
         if !plan.swiftSources.isEmpty, let sw = t.sw {
             let t1 = Date()
             // #Preview only registers a preview, so the whole declaration can go before compiling. Strip it
@@ -160,6 +161,7 @@ enum ProjectBuilder {
                 let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, log: log)
                 depModulesDir = builtDeps.modulesDir
                 depObjects = builtDeps.objects
+                depBundles = builtDeps.bundles
             }
             // Self-check every shipped binary module, one probe per module, once per unpacked SDK (bounded
             // to three rounds). Two rules matter here: a module the loader refuses is dropped on its own,
@@ -410,6 +412,16 @@ enum ProjectBuilder {
                     if copied.insert("\(rel)/\(sub)").inserted, let d = try? Data(contentsOf: f) { w.addFile("\(app)/\(rel)/\(sub)", data: d) }
                 }
             } else if copied.insert(rel).inserted, let d = try? Data(contentsOf: u) { w.addFile("\(app)/\(rel)", data: d) }
+        }
+        // Resource bundles from package targets: each goes into the .app root under its own name, which is where
+        // the generated Bundle.module accessor looks for it.
+        for b in depBundles {
+            guard let en = fm.enumerator(at: b, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
+            for case let f as URL in en {
+                if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { continue }
+                let rel = b.lastPathComponent + "/" + String(f.path.dropFirst(b.path.count + 1))
+                if copied.insert(rel).inserted, let d = try? Data(contentsOf: f) { w.addFile("\(app)/\(rel)", data: d) }
+            }
         }
         for r in plan.resources {
             if r.lastPathComponent == "Info.plist" { continue }
