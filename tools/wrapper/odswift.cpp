@@ -11,6 +11,13 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>
+// Which Swift release this framework was built from. The app shows it so a device test cannot be mistaken for a
+// run on a different compiler. ODSWIFT_SWIFT_TAG is passed by the build that links the framework.
+#ifndef ODSWIFT_SWIFT_TAG
+#define ODSWIFT_SWIFT_TAG "unknown"
+#endif
+extern "C" const char *odswift_version(void) { return ODSWIFT_SWIFT_TAG; }
+
 extern "C" int odswift_main(int argc, const char **argv) {
   llvm::SmallVector<const char *, 64> args(argv + 1, argv + argc);
   return swift::performFrontend(args, argv[0], (void *)&odswift_main, nullptr);

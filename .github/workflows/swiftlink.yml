@@ -53,6 +53,7 @@ jobs:
       - name: link
         shell: bash
         env:
+          SWIFT_TAG: ${{ inputs.swift_tag || 'swift-6.1.2-RELEASE' }}
           # link_test.sh rebuilds LLVM unless it is told the install is already here. With a swllvm-ios artifact
           # there is nothing to build; without one, this job pays for stage B itself.
           SKIP_STAGE_B: ${{ inputs.b_run != '' && '1' || '0' }}
