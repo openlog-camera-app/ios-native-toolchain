@@ -42,7 +42,6 @@ jobs:
               let scan = PackageManifest.scan(text: text)
               let names = scan.dependencies.map { ($0.identity ?? "?") + " [" + ($0.requirement.isEmpty ? "local" : $0.requirement) + "]" }
               print("  \(p): \(names.count) package(s): " + names.joined(separator: ", "))
-              for n in PackageManifest.conditionalNotes(text: text) { print("    note: \(n)") }
               // swift-crypto picks its dependency set from an environment variable at build time; the builder must
               // refuse that by name rather than resolve both branches, so for that one file a problem is expected.
               if p.contains("swift-crypto") {
