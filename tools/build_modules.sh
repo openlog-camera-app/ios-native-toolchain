@@ -80,8 +80,13 @@ emit() { # $1 = interface path
   # Emit at the deployment target the phone compiles for, not the SDK's own (ios18.5). Both load, so this
   # is not a correctness fix, it just removes a variable from the comparison.
   TGT=${MODULE_TARGET:-arm64-apple-ios15.0}
+  # The stdlib's own module needs -parse-stdlib, or the frontend refuses with
+  # 'module name "Swift" is reserved for the standard library' and the one module that matters most is the
+  # one that fails.
+  EXTRA=()
+  [ "$MODNAME" = "Swift" ] && EXTRA=(-parse-stdlib)
   if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
-       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" >>"$LOG" 2>&1; then
+       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "${EXTRA[@]}" >>"$LOG" 2>&1; then
     return 0
   fi
   # Fallback for a frontend without -compile-module-from-interface. Only that class of failure may reach
@@ -112,7 +117,8 @@ while i < len(toks):
 sys.stdout.write("\n".join(out))')
   FBLOG="${LOG%.log}-fallback-$(basename "$(dirname "$IF")" .swiftmodule).log"
   "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" "${FARGS[@]}" \
-    -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" "$IF" >>"$FBLOG" 2>&1
+    -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" \
+    "${EXTRA[@]}" "$IF" >>"$FBLOG" 2>&1
 }
 
 ok=0
