@@ -453,6 +453,37 @@ enum ProjectBuilder {
                 w.addFile("\(app)/\(rel)", data: d)
             }
         }
+        // App extension targets: each is built into its own executable and embedded as PlugIns/<name>.appex with
+        // its own Info.plist and resources. Xcode fails a build whose extension cannot be built, so this does too,
+        // and the log names the extension and the exact error rather than shipping an app missing a piece of itself.
+        for e in plan.extensions {
+            for n in e.notes { log("appex \(e.name): " + n) }
+            if e.sources.isEmpty && e.swiftSources.isEmpty { throw ZipError("app extension \(e.name) has no sources in the project file; nothing to build") }
+            let appex = AppExtensions.plugInPath(name: e.name)
+            let exeName = IPAPackager.safeName(e.name).replacingOccurrences(of: " ", with: "")
+            let exe = try AppExtensionBuilder.build(e, tools: t, target: target, common: common, work: work,
+                                                    depModulesDir: depModulesDir, depObjects: depObjects,
+                                                    depFrameworks: depFrameworks, log: log)
+            var srcInfo: Data? = nil
+            if let ip = e.infoPlist { srcInfo = try? Data(contentsOf: ip) }
+            let (infoData, infoNotes) = try AppExtensions.infoPlist(source: srcInfo, name: e.name, bundleID: e.bundleID,
+                                                                    executable: exeName, minOS: e.minOS,
+                                                                    productType: e.productType, sdkName: t.sdkVersion)
+            for n in infoNotes { log("appex \(e.name): " + n) }
+            var res: [(String, Data)] = []
+            for r in e.resources {
+                let parent = r.deletingLastPathComponent().lastPathComponent
+                let rel = parent.hasSuffix(".lproj") ? "\(parent)/\(r.lastPathComponent)" : r.lastPathComponent
+                if let d = try? Data(contentsOf: r) { res.append((rel, d)) }
+            }
+            if !e.storyboards.isEmpty { log("appex \(e.name): \(e.storyboards.count) storyboard/xib file(s) skipped: no nib compiler on device") }
+            if !e.xcassets.isEmpty { log("appex \(e.name): \(e.xcassets.count) asset catalog(s) skipped: no actool on device") }
+            if e.entitlements != nil { log("appex \(e.name): the target declares entitlements; this toolchain has no codesign step, so they are left to the installer") }
+            for (path, data, mode) in try AppExtensions.entries(appex: appex, executableName: exeName, executable: exe, infoPlist: infoData, extra: res) where copied.insert(path).inserted {
+                w.addFile("\(app)/\(path)", data: data, mode: mode)
+            }
+            log("appex \(e.name): embedded at \(app)/\(appex)")
+        }
         for r in plan.resources {
             if r.lastPathComponent == "Info.plist" { continue }
             // keep .lproj parent so localized strings land in the right place

@@ -26,6 +26,8 @@ swiftc -O Sources/BinaryTargets.swift Sources/ZipArchive.swift Tests/binarytarge
 /tmp/zt/binarytargettest /tmp/zt/bt | tail -22
 swiftc -O Sources/PackageManifest.swift Sources/ResourceBundles.swift Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/resources/main.swift -o /tmp/zt/resourcetest
 /tmp/zt/resourcetest /tmp/zt/res
+swiftc -O Sources/AppExtensions.swift Sources/IPAPackager.swift Sources/ZipArchive.swift Tests/extensions/main.swift -o /tmp/zt/exttest
+/tmp/zt/exttest /tmp/zt/ext
 swiftc -O Sources/ZipArchive.swift Sources/IPAPackager.swift Tests/main.swift -o /tmp/zt/ziptest
 /tmp/zt/ziptest /tmp/zt/work | tail -12
 (cd /tmp/zt/work && unzip -tq "Test App.ipa" && unzip -Z "Test App.ipa" | head -8 && plutil -lint extracted/Payload/*/Info.plist)

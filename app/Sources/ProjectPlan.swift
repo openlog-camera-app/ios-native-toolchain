@@ -41,6 +41,9 @@ struct ProjectPlan {
     var defines: [String] = []
     var prefixHeader: URL?
     var notes: [String] = []
+    /// App extension targets: each is its own bundle inside the app's PlugIns/, with its own executable and
+    /// Info.plist, so it is planned separately rather than merged into the app's sources.
+    var extensions: [ExtensionPlan] = []
     var kind = "fallback"
     var arc: Bool? = nil            // nil = unknown
     var fileFlags: [String: [String]] = [:]
@@ -527,6 +530,113 @@ enum ProjectScanner {
         p.ldFlags = Array(NSOrderedSet(array: ldflags)) as? [String] ?? ldflags
         p.notes += notes
         if !libs.isEmpty { p.notes.append("static library targets: " + libs.map { "\($0.name) (\($0.sources.count) files)" }.joined(separator: ", ")) }
+
+        // App extension targets. Each one is a separate bundle with its own executable, module name, bundle
+        // identifier and Info.plist; merging its sources into the app would put a second entry point in one
+        // binary. Its frameworks and flags are read from its own build settings, not the app's.
+        for etid in main.targets where AppExtensions.isExtension(main.objs[etid]?["productType"] as? String) {
+            guard let et = main.objs[etid] else { continue }
+            let ets = main.configSettings(et); let eps = main.configSettings(main.proj)
+            func eget(_ k: String) -> Any? { ets[k] ?? eps[k] }
+            var e = ExtensionPlan()
+            e.productType = (et["productType"] as? String) ?? ""
+            e.name = (et["productName"] as? String) ?? (et["name"] as? String) ?? "Extension"
+            let elookup: (String) -> String? = { key in
+                if key == "PRODUCT_NAME" { return e.name }
+                if key == "SRCROOT" || key == "PROJECT_DIR" { return projDir.path }
+                if let v = str(eget(key)) { return v }
+                return nil
+            }
+            let eexp = ProjectScanner.SettingExpander(sdkVersion: SDKManager.sdkVersion, value: elookup)
+            if let b = str(eget("PRODUCT_BUNDLE_IDENTIFIER")) { e.bundleID = eexp.expand(b) }
+            if e.bundleID.isEmpty || ProjectScanner.isUnresolved(e.bundleID) {
+                e.bundleID = p.resolvedBundleID + "." + ProjectPlan.rfc1034(e.name)
+                e.notes.append("no usable PRODUCT_BUNDLE_IDENTIFIER; using \(e.bundleID)")
+            }
+            if let ip = str(eget("INFOPLIST_FILE")) { e.infoPlist = projDir.appendingPathComponent(eexp.expand(ip).replacingOccurrences(of: projDir.path + "/", with: "")) }
+            if let ent = str(eget("CODE_SIGN_ENTITLEMENTS")) { e.entitlements = projDir.appendingPathComponent(eexp.expand(ent)) }
+            if let v = str(eget("IPHONEOS_DEPLOYMENT_TARGET")) {
+                let rv = eexp.expand(v).trimmingCharacters(in: .whitespaces)
+                if ProjectScanner.SettingExpander.isVersion(rv) { e.minOS = rv }
+            } else { e.minOS = p.minOS }
+            if let v = str(eget("CLANG_ENABLE_OBJC_ARC")) { e.arc = (v.uppercased() == "YES") }
+            if let defs = eget("GCC_PREPROCESSOR_DEFINITIONS") { e.defines = listOf(defs).filter { !$0.contains("$(") } }
+            if let o = eget("OTHER_CFLAGS") {
+                let raw = listOf(o).map { $0.replacingOccurrences(of: "\"", with: "") }
+                e.otherFlags = ProjectScanner.withoutUnresolved(raw, label: "OTHER_CFLAGS(\(e.name))", notes: &e.notes)
+            }
+            var efw = Set<String>()
+            if let lf = eget("OTHER_LDFLAGS") {
+                let raw = listOf(lf).map { $0.replacingOccurrences(of: "\"", with: "") }
+                let a = ProjectScanner.withoutUnresolved(raw, label: "OTHER_LDFLAGS(\(e.name))", notes: &e.notes)
+                var i = 0
+                while i < a.count {
+                    let t = a[i]
+                    if t == "-framework", i + 1 < a.count { efw.insert(a[i + 1]); i += 2; continue }
+                    if t == "-weak_framework", i + 1 < a.count { efw.insert(a[i + 1]); i += 2; continue }
+                    if t.hasPrefix("-l") || t.hasPrefix("-L") || t.hasPrefix("-F") { e.ldFlags.append(t) }
+                    i += 1
+                }
+            }
+            for ph in (et["buildPhases"] as? [String]) ?? [] {
+                guard let phase = main.objs[ph], let isa = phase["isa"] as? String, let files = phase["files"] as? [String] else { continue }
+                if isa == "PBXFrameworksBuildPhase" {
+                    for bf in files {
+                        guard let ref = main.objs[bf]?["fileRef"] as? String, let fo = main.objs[ref] else { continue }
+                        let n = (fo["name"] as? String) ?? (fo["path"] as? String) ?? ""
+                        if n.hasSuffix(".framework") { efw.insert(String(n.dropLast(10))) }
+                    }
+                    continue
+                }
+                if isa == "PBXSourcesBuildPhase" {
+                    for g in (et["fileSystemSynchronizedGroups"] as? [String]) ?? [] {
+                        guard let grp = main.objs[g], let rel = grp["path"] as? String else { continue }
+                        for f in ProjectScanner.walk(main.projDir.appendingPathComponent(rel).standardized) {
+                            if (try? f.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                                if f.pathExtension == "xcassets" { e.xcassets.append(f) }
+                                continue
+                            }
+                            let fe = f.pathExtension.lowercased()
+                            if srcExt.contains(fe) { e.sources.append(f); e.headerDirs.append(f.deletingLastPathComponent()) }
+                            else if fe == "swift" { e.swiftSources.append(f) }
+                            else if fe == "storyboard" || fe == "xib" { e.storyboards.append(f) }
+                        }
+                    }
+                    for bf in files {
+                        guard let ref = main.objs[bf]?["fileRef"] as? String, let fo = main.objs[ref], let url = main.resolve(ref) else { continue }
+                        let cflags = ((main.objs[bf]?["settings"] as? [String: Any])?["COMPILER_FLAGS"] as? String)?.split(separator: " ").map(String.init) ?? []
+                        let fe = url.pathExtension.lowercased()
+                        if srcExt.contains(fe) {
+                            e.sources.append(url); e.headerDirs.append(url.deletingLastPathComponent())
+                            if !cflags.isEmpty { e.fileFlags[url.path] = cflags }
+                        } else if fe == "swift" { e.swiftSources.append(url) }
+                        else if fe == "storyboard" || fe == "xib" { e.storyboards.append(url) }
+                        else if fe == "xcassets" { e.xcassets.append(url) }
+                        else if fo["isa"] as? String != "PBXVariantGroup" { e.resources.append(url) }
+                    }
+                    continue
+                }
+                if isa == "PBXResourcesBuildPhase" {
+                    for bf in files {
+                        guard let ref = main.objs[bf]?["fileRef"] as? String, let fo = main.objs[ref] else { continue }
+                        if fo["isa"] as? String == "PBXVariantGroup" {
+                            for c in (fo["children"] as? [String]) ?? [] { if let u = main.resolve(c) { e.resources.append(u) } }
+                            continue
+                        }
+                        guard let u = main.resolve(ref) else { continue }
+                        let fe = u.pathExtension.lowercased()
+                        if fe == "storyboard" || fe == "xib" { e.storyboards.append(u) }
+                        else if fe == "xcassets" { e.xcassets.append(u) }
+                        else { e.resources.append(u) }
+                    }
+                }
+            }
+            e.frameworks = efw.sorted()
+            for d in walk(root) where ["h", "hpp"].contains(d.pathExtension.lowercased()) { e.headerDirs.append(d.deletingLastPathComponent()) }
+            if let n = AppExtensions.bundleIDNote(extension: e.bundleID, app: p.resolvedBundleID) { e.notes.append(n) }
+            p.extensions.append(e)
+            p.notes.append("app extension target \(e.name) (\(e.productType)): \(e.sources.count + e.swiftSources.count) source file(s), \(e.resources.count) resource(s), bundle id \(e.bundleID)")
+        }
         if p.sources.isEmpty && p.swiftSources.isEmpty { return nil }
         return p
     }
