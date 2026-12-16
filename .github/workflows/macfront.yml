@@ -38,6 +38,15 @@ jobs:
           git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
+      # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
+      # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
+      # saved on toolchain-6.2, which is why stage B paid for a full clone.
+      - uses: actions/cache/save@v4
+        if: always() && steps.c.outputs.cache-hit != 'true'
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
       - uses: actions/cache/restore@v4
         with:
           path: ~/ccache-sw
@@ -80,6 +89,15 @@ jobs:
           git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
+      # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
+      # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
+      # saved on toolchain-6.2, which is why stage B paid for a full clone.
+      - uses: actions/cache/save@v4
+        if: always() && steps.c.outputs.cache-hit != 'true'
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
       - name: download host LLVM/Clang
         uses: actions/download-artifact@v4
         with:
@@ -127,6 +145,15 @@ jobs:
           git clone --depth 1 https://github.com/swiftlang/swift.git -b ${{ inputs.tag }} swift
           cd swift
           ./utils/update-checkout --clone --tag ${{ inputs.tag }} --skip-history 2>&1 | tail -5 || true
+      # The source tree is about 6 GB and takes hours to fetch on a hosted runner, so it is cached the moment it
+      # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
+      # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
+      # saved on toolchain-6.2, which is why stage B paid for a full clone.
+      - uses: actions/cache/save@v4
+        if: always() && steps.c.outputs.cache-hit != 'true'
+        with:
+          path: ~/sw
+          key: swift-src-${{ inputs.tag }}
       - name: download host LLVM/Clang
         uses: actions/download-artifact@v4
         with:
