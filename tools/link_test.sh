@@ -39,7 +39,7 @@ clang++ -std=c++17 -target arm64-apple-ios15.0 -isysroot $SDKP -fno-rtti -includ
   -I$SW/include -I$OUT/include -I$HOME/sw/llvm-project/clang/include -I$HOME/sw/cmark/src -c $ROOT/tools/wrapper/odswift.cpp -o odswift_lib.o 2>&1 | grep error | head
 mkdir -p odswift.framework
 clang++ -target arm64-apple-ios15.0 -isysroot $SDKP -dynamiclib -install_name @rpath/odswift.framework/odswift odswift_lib.o $FRONT/lib/*.a $OUT/lib/libclang*.a $OUT/lib/libLLVM*.a \
-  -lz -lncurses -lc++ -framework Foundation -Wl,-exported_symbol,_odswift_main -Wl,-exported_symbol,_odswift_run -Wl,-dead_strip $([ "${KEEP_SYMBOLS:-0}" = 1 ] || echo -Wl,-x) -Wl,-map=$ROOT/lt_out/odswift.map -o odswift.framework/odswift > dylink.log 2>&1
+  -lz -lncurses -lc++ -framework Foundation -Wl,-exported_symbol,_odswift_main -Wl,-exported_symbol,_odswift_run -Wl,-dead_strip $([ "${KEEP_SYMBOLS:-0}" = 1 ] || echo -Wl,-x) -Wl,-map,$ROOT/lt_out/odswift.map -o odswift.framework/odswift > dylink.log 2>&1
 DYLIB_RC=$?
 echo "DYLIB_RC=$DYLIB_RC"; head -5 dylink.log
 if [ "$DYLIB_RC" -ne 0 ]; then echo "FATAL dylib link failed"; exit 1; fi
