@@ -329,7 +329,7 @@ enum PackageManifest {
                 t.path = label("path").flatMap { singleString($0) }
                 t.sources = label("sources").map { arrayStrings($0) } ?? []
                 t.resources = label("resources").map { resourceRules($0) } ?? []
-                t.deps = label("dependencies").map { dependencyNames($0) } ?? []
+                t.deps = label("dependencies").map { dependencyNames($0, all: toks) } ?? []
                 t.excludes = label("exclude").map { arrayStrings($0) } ?? []
                 if let settings = label("cSettings") {
                     // .define("NAME") and .define("NAME", to: "1"); anything conditional is left to the platform
@@ -425,6 +425,76 @@ enum PackageManifest {
             if let n = name { out.append(isProduct ? "product:" + n : n) }
         }
         return out
+    }
+
+    /// The tokens of a top-level `let NAME ... = [ ... ]` array, without the brackets.
+    private static func topLevelArray(named name: String, in toks: [Tok]) -> [Tok]? {
+        var i = 0
+        while i + 2 < toks.count {
+            if toks[i].isIdent, toks[i].text == "let" || toks[i].text == "var",
+               toks[i + 1].isIdent, toks[i + 1].text == name {
+                var j = i + 2
+                while j < toks.count && toks[j].text != "=" { j += 1 }
+                j += 1
+                while j < toks.count && toks[j].text != "[" { j += 1 }
+                guard j < toks.count else { return nil }
+                var depth = 0
+                var inner: [Tok] = []
+                var k = j
+                while k < toks.count {
+                    if toks[k].isOpen { depth += 1 }
+                    else if toks[k].isClose {
+                        depth -= 1
+                        if depth == 0 { break }
+                    }
+                    if depth >= 1 && k > j { inner.append(toks[k]) }
+                    k += 1
+                }
+                return inner
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// A `dependencies:` value, following the arrays a manifest holds them in: AnisetteKit writes
+    /// `dependencies: unicornCoreDependencies`, and reading only the literal would lose the dependency on its
+    /// Unicorn binary entirely.
+    private static func dependencyNames(_ toks: [Tok], all: [Tok]) -> [String] {
+        // `["A"] + extra`: each side of the plus is read on its own.
+        var parts: [[Tok]] = []
+        var current: [Tok] = []
+        var splitDepth = 0
+        for t in toks {
+            if t.isOpen { splitDepth += 1 }
+            else if t.isClose { splitDepth -= 1 }
+            if splitDepth == 0 && t.text == "+" {
+                parts.append(current)
+                current = []
+                continue
+            }
+            current.append(t)
+        }
+        parts.append(current)
+        if parts.count > 1 {
+            var names: [String] = []
+            for part in parts {
+                for n in dependencyNames(part, all: all) where !names.contains(n) { names.append(n) }
+            }
+            return names
+        }
+        var names = dependencyNames(toks)
+        // Names used at the top level of the expression: `unicornCoreDependencies`, or `["A"] + extra`.
+        var depth = 0
+        for t in toks {
+            if t.isOpen { depth += 1; continue }
+            if t.isClose { depth -= 1; continue }
+            guard depth == 0, t.isIdent else { continue }
+            if t.text == "product" || t.text == "target" || t.text == "name" || t.text == "condition" { continue }
+            guard let arr = topLevelArray(named: t.text, in: all) else { continue }
+            for n in dependencyNames(arr) where !names.contains(n) { names.append(n) }
+        }
+        return names
     }
 
     // MARK: - entry point

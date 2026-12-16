@@ -142,6 +142,40 @@ let t = PackageManifest.scanTargets(text: testOnly)
 check(!t.targets.contains { $0.name == "OpenSSL" },
       "a target name that only a test target depends on is not read as a declaration, got \(t.targets.map { $0.name })")
 
+// Dependencies held in a variable: AnisetteKit writes `dependencies: unicornCoreDependencies`, and losing them
+// loses the dependency on its Unicorn binary.
+let variableDeps = """
+let unicornCoreDependencies: [Target.Dependency] = [
+    "Unicorn"
+]
+let package = Package(
+    name: "AnisetteKit",
+    targets: [
+        .target(name: "anisette_core", dependencies: unicornCoreDependencies, path: "Native"),
+        .target(name: "AnisetteKit", dependencies: ["anisette_core"], path: ".")
+    ] + unicornBinaryTargets
+)
+let unicornBinaryTargets: [Target] = [
+    .binaryTarget(name: "Unicorn", url: "https://example.com/Unicorn.xcframework.zip", checksum: "52e4ac9e2d704c4941adc2c381df8706aabf673dc843611a90b33ad349d562db")
+]
+"""
+let v = PackageManifest.scanTargets(text: variableDeps)
+check(v.targets.first { $0.name == "anisette_core" }?.deps == ["Unicorn"],
+      "a dependencies: array held in a variable is followed, got \(v.targets.first { $0.name == "anisette_core" }?.deps ?? [])")
+check(v.targets.filter { $0.kind == "binaryTarget" }.count == 1, "and the binary target appended from a variable is read")
+
+// The same for an array plus a variable.
+let mixed = """
+let extra: [Target.Dependency] = ["B"]
+let package = Package(
+    name: "p",
+    targets: [.target(name: "A", dependencies: ["C"] + extra)]
+)
+"""
+let m = PackageManifest.scanTargets(text: mixed)
+check(m.targets.first { $0.name == "A" }?.deps.sorted() == ["B", "C"],
+      "an array plus a variable in dependencies: reads both, got \(m.targets.first { $0.name == "A" }?.deps ?? [])")
+
 if failures.isEmpty {
     print("TARGETSCANTEST OK")
 } else {
