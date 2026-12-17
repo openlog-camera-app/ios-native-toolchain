@@ -48,11 +48,15 @@ NINJA_RC=$?
 grep -A12 "FAILED:" $ROOT/macB.log | grep -v warning | head -60; tail -5 $ROOT/macB.log
 echo "NINJA_RC=$NINJA_RC"
 [ "$NINJA_RC" -eq 0 ] || { echo "FATAL ninja failed"; exit 1; }
-echo "=== install headers, cmake exports and libraries"
-time ninja -C $W/b-mac install-llvm-libraries install-clang-libraries install-llvm-headers install-clang-headers \
-  install-cmake-exports install-clang-cmake-exports 2>&1 | tail -10
+echo "=== install everything the LLVM/Clang build installs"
+# The targeted install list kept leaving files out, one 2-hour stage C cycle at a time: first the binaries the
+# export files name, and then share/clang/features.json, which stage C needs ("needed by share/swift/features.json,
+# missing and no known rule to make it", run 49978073959). A complete install is what any other consumer of this
+# toolchain expects, so run the project's own install target instead of enumerating components.
+time ninja -C $W/b-mac install 2>&1 | tail -15
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL LLVMConfig.cmake was not installed"; exit 1; }
 [ -f $OUT/lib/cmake/clang/ClangConfig.cmake ] || { echo "FATAL ClangConfig.cmake was not installed"; exit 1; }
+[ -f $OUT/share/clang/features.json ] || { echo "FATAL share/clang/features.json was not installed; stage C needs it"; exit 1; }
 # The Swift build needs the table generators and llvm-config from the same tree it links against.
 mkdir -p $OUT/bin
 for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang; do
