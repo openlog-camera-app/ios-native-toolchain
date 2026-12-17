@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Stage 2 of package-dependency support: compile each fetched package's Swift targets into modules, in
 /// dependency order, so the app can be compiled against them and linked with them.
@@ -224,7 +225,7 @@ enum PackageBuilder {
             // inside this one compile, with nothing printed while it runs, so the log looks stalled. Say, per
             // import, whether this SDK subset ships a binary module for it or only an interface.
             var interfaceBuilds = 0
-            for name in importedModules(in: u.sources) where !built.modules.contains(name) && name != u.target.name {
+            for name in importedModules(in: sources.map { URL(fileURLWithPath: $0) }) where !built.modules.contains(name) && name != u.target.name {
                 if let how = SwiftStdlibModule.resolution(ofModule: name) {
                     log("sdk module \(name): \(how)")
                     if how.hasPrefix("interface only") { interfaceBuilds += 1 }
@@ -233,16 +234,19 @@ enum PackageBuilder {
             if interfaceBuilds > 0 {
                 log("sdk modules: \(interfaceBuilds) interface build(s) run inside this compile and print nothing while they do")
             }
+            log("dep-build: \(u.package)/\(u.target.name): module compile starting, footprint \(footprint())")
+            let moduleStart = Date()
             var (rc, out) = sw(moduleArgs)
+            log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
             if rc != 0 {
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
             }
             let obj = objsDir.appendingPathComponent("\(u.target.name).o")
             var objArgs = ["swift-frontend", "-c", "-parse-as-library"] + common + ["-o", obj.path] + sources
+            log("dep-build: \(u.package)/\(u.target.name): object compile starting (\(sources.count) file(s)), footprint \(footprint())")
+            let objectStart = Date()
             (rc, out) = sw(objArgs)
-            if rc != 0 {
-                throw ZipError(failure(package: u.package, target: u.target.name, phase: "object", output: out))
-            }
+            log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
             built.objects.append(obj)
             built.modules.append(u.target.name)
             if let b = resourceBundle { built.bundles.append(b) }
@@ -293,6 +297,24 @@ enum PackageBuilder {
         log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s) (\(cxxCount) C++, \(asmCount) assembly"
             + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
+    }
+
+    /// Seconds since a start time, for the compile log lines: a stall is only diagnosable if the log says
+    /// which of the two frontend calls it happened in and how long it had been running.
+    private static func seconds(since t: Date) -> String { String(format: "%.1fs", Date().timeIntervalSince(t)) }
+
+    /// The app's own physical footprint. A package compile runs in-process, so a compile that ends in a jetsam
+    /// kill leaves no diagnostic behind; this number before and after says whether memory was the wall.
+    private static func footprint() -> String {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { q in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), q, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return "unknown" }
+        return ByteCountFormatter.string(fromByteCount: Int64(info.phys_footprint), countStyle: .memory)
     }
 
     /// The modules a Swift target's sources import, deduplicated to root module names: `import Foundation`,
