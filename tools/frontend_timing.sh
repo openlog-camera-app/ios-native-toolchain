@@ -61,6 +61,8 @@ else
 fi
 chmod +x "$FRONT" 2>/dev/null || { echo "FATAL no host frontend in the artifact"; exit 1; }
 "$FRONT" -version
+echo "-- binary modules the frontend can see in the subset: $(find $ROOT/timing/sdk -name 'arm64-apple-ios.swiftmodule' -type f | wc -l | tr -d ' ')"
+echo "-- Foundation binary module: $(find $ROOT/timing/sdk -name 'Foundation.swiftmodule' -maxdepth 9 -type d | head -1)"
 SDK=$ROOT/timing/sdk/iPhoneOS.sdk
 RES=$ROOT/timing/sdk/swiftres
 [ -d "$SDK" ] || { echo "FATAL no iPhoneOS.sdk in the sdk.zip"; exit 1; }
@@ -91,6 +93,7 @@ run() {
   rc=$?
   t1=$(date +%s)
   echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
+  echo "-- module cache entries after $label: $(ls "$CACHE" 2>/dev/null | tr '\n' ' ')"
   echo "-- module cache after $label: $(ls "$CACHE" 2>/dev/null | wc -l | tr -d ' ') entr(ies); swiftmodule: $(ls "$CACHE" 2>/dev/null | grep -c swiftmodule || true); pcm: $(ls "$CACHE" 2>/dev/null | grep -c '\.pcm' || true)"
   echo "-- last lines of /tmp/front-$label.log:"
   tail -25 "/tmp/front-$label.log"
