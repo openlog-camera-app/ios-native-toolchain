@@ -409,9 +409,11 @@ enum PackageBuilder {
         return a
     }
 
-    /// A one-line fingerprint of the clang module cache: how many .pcm files it holds, their total size and the
-    /// newest mtime. A duration cannot tell "read from disk" from "rebuilt"; this can. Unchanged count and mtime
-    /// across a compile means the modules were read, a fresh mtime means they were built again.
+    /// A one-line fingerprint of the clang module cache: how many .pcm files it holds, their total size, the
+    /// newest mtime, and the hash-named subdirectory clang builds them in. A duration cannot tell "read from
+    /// disk" from "rebuilt"; this can. Unchanged count, mtime and subdirectory across a compile means the modules
+    /// were read. A *different* subdirectory means clang treated the inputs as new and rebuilt every PCM from
+    /// scratch, which is the difference between a one-time cost and a cost paid on every build.
     private static func cacheSnapshot(_ dir: URL) -> String {
         let fm = FileManager.default
         guard let en = fm.enumerator(atPath: dir.path) else { return "unreadable" }
@@ -423,8 +425,11 @@ enum PackageBuilder {
             bytes += (a[.size] as? NSNumber)?.intValue ?? 0
             if let m = a[.modificationDate] as? Date, m > newest { newest = m }
         }
+        let subs = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { !$0.hasPrefix(".") }.sorted()
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        return "\(n) pcm, \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), newest \(n > 0 ? f.string(from: newest) : "none")"
+        let where_ = subs.isEmpty ? "no subdir" : subs.joined(separator: "+")
+        return "\(n) pcm in \(where_), \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), newest \(n > 0 ? f.string(from: newest) : "none")"
     }
 
     /// User+system CPU seconds for the whole process. Paired with the wall clock in the heartbeat it separates
