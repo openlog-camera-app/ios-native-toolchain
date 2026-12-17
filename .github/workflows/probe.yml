@@ -1,13 +1,47 @@
 name: probe
-on: workflow_dispatch
+
+# Scratch probe workflow. Exists on the default branch, so it can be dispatched against any branch: dispatch
+# with ref=<branch> and it runs that branch's version of this file and of the scripts.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (macos-15-intel or macos-15)
+        default: macos-15-intel
+      mode:
+        description: survey (tools/probe.sh) or lift (tools/lift_swift62.sh)
+        default: survey
+      xcode:
+        description: Xcode to lift from, for mode=lift
+        default: /Applications/Xcode_26.3.app
 jobs:
   probe:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
-      - name: probe
+      - name: survey
+        if: ${{ inputs.mode != 'lift' }}
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
+      - name: lift
+        if: ${{ inputs.mode == 'lift' }}
+        shell: bash
+        env:
+          MODULE_LIST: tools/module-list-min.txt
+        run: |
+          set -uo pipefail
+          ls -d /Applications/Xcode*.app
+          bash tools/lift_swift62.sh "${{ inputs.xcode }}" "$PWD/sdk-lift62.zip" 2>&1 | tee lift62.log
+          RC=${PIPESTATUS[0]}
+          echo "LIFT_RC=$RC"
+          exit $RC
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: probe, path: probe.log }
+        with:
+          name: probe-out
+          path: |
+            probe.log
+            lift62.log
+            sdk-lift62.zip
+          retention-days: 7
