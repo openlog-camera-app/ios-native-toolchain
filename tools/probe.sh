@@ -1,43 +1,19 @@
 set +e
-# Survey of the Xcodes on this image and the Swift version their iPhoneOS SDK modules were built by.
-# Read-only: nothing here builds or installs anything.
-echo "== host"; sw_vers -productVersion; uname -m; ls -d /Applications/Xcode*.app
-
-echo "== swift version per Xcode"
-for X in /Applications/Xcode*.app; do
-  echo "---- $X"
-  DEVELOPER_DIR=$X/Contents/Developer xcrun swiftc --version 2>&1 | head -2
-done
-
-echo "== iPhoneOS SDK modules per Xcode"
-for X in /Applications/Xcode*.app; do
-  echo "======== $(basename $X)"
+# Two questions for the lift: where UIUtilities/UIDefines.h lives in the SDK (module emission failed on it), and
+# the exact frontend and SDK-stamp strings for Xcode 26.2, whose Swift 6.2.3 family matches the 26.2 SDK.
+for X in /Applications/Xcode_26.2.app /Applications/Xcode_26.3.app; do
   export DEVELOPER_DIR=$X/Contents/Developer
-  SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || { echo "no iphoneos SDK"; continue; }
-  echo "sdk: $SDK"
-  echo "-- usr/lib/swift:"; ls "$SDK/usr/lib/swift" 2>/dev/null | head -6
-  echo "-- Swift.swiftmodule:"; ls "$SDK/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | head -8
-  F=$(ls "$SDK"/usr/lib/swift/Swift.swiftmodule/*.swiftinterface 2>/dev/null | head -1)
-  if [ -z "$F" ]; then
-    TC=$X/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift
-    echo "-- toolchain stdlib dirs:"; ls "$TC" 2>/dev/null | head -6
-    F=$(ls "$TC"/iphoneos/*.swiftinterface 2>/dev/null | head -1)
-  fi
-  echo "-- swiftinterface: ${F:-<none found>}"
-  [ -n "$F" ] && grep -m3 -E "swift-compiler-version|swift-module-flags|swift-ide-test" "$F"
-  echo "-- stdlib binaries:"; ls "$SDK/usr/lib/swift/iphoneos" 2>/dev/null | head -4
-  ls "$X"/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos 2>/dev/null | head -4
-done
-
-echo "== the Swift version the arm64 iOS module in each SDK claims"
-for X in /Applications/Xcode*.app; do
-  export DEVELOPER_DIR=$X/Contents/Developer
-  SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || continue
-  for F in "$SDK"/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface \
-           "$X"/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/arm64-apple-ios.swiftinterface; do
-    [ -f "$F" ] || continue
-    echo "---- $(basename $X): $F"
-    grep -m2 -E "swift-compiler-version|swift-module-flags" "$F"
-  done
+  echo "======== $X"
+  SDK=$(xcrun --sdk iphoneos --show-sdk-path); echo "== sdk: $SDK"
+  echo "== frontend: $(xcrun swiftc --version 2>&1 | head -1)"
+  echo "== SDK Swift stamp: $(grep -m1 'swift-compiler-version' "$SDK/usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios.swiftinterface" 2>/dev/null)"
+  echo "== UIKit stamp: $(grep -m1 'swift-compiler-version' "$SDK/System/Library/Frameworks/UIKit.framework/Modules/UIKit.swiftmodule/arm64e-apple-ios.swiftinterface" 2>/dev/null)"
+  echo "== UIKit headers top:"; ls "$SDK/System/Library/Frameworks/UIKit.framework/Headers" 2>/dev/null | head -8
+  echo "== UIKit headers subdirs: $(find "$SDK/System/Library/Frameworks/UIKit.framework/Headers" -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')"
+  echo "== UIUtilities anywhere in the SDK:"; find "$SDK" -type d -name UIUtilities 2>/dev/null | head -5
+  echo "== UIDefines.h anywhere in the SDK:"; find "$SDK" -name 'UIDefines.h' 2>/dev/null | head -5
+  echo "== UIKitDefines.h include line:"; grep -n 'include' "$SDK/System/Library/Frameworks/UIKit.framework/Headers/UIKitDefines.h" 2>/dev/null | head -5
+  echo "== private headers dirs: $(ls -d "$SDK/System/Library/Frameworks/UIKit.framework/PrivateHeaders" 2>/dev/null)"
+  echo "== framework header dirs count: $(find "$SDK/System/Library/Frameworks" -maxdepth 2 -name Headers -type d 2>/dev/null | wc -l | tr -d ' ')"
 done
 echo "== done"
