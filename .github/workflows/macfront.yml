@@ -100,8 +100,19 @@ jobs:
           clone() {
             url=$1; dir=$2
             if [ -d "$dir" ]; then echo "$dir is already here"; return 0; fi
-            git clone --depth 1 --branch "${{ inputs.tag }}" "$url" "$dir" || { echo "could not clone $dir from $url"; return 1; }
-            echo "$dir at $(git -C "$dir" log -1 --oneline)"
+            # A hosted runner's first connection to github.com can time out: run 49970012200 died on
+            # "Failed to connect to github.com port 443 after 75006 ms" while cloning llvm-project, after the
+            # swift clone had already worked. Retry instead of losing the whole stage to one connection.
+            n=0
+            while [ $n -lt 3 ]; do
+              n=$((n+1))
+              if git clone --depth 1 --branch "${{ inputs.tag }}" "$url" "$dir"; then
+                echo "$dir at $(git -C "$dir" log -1 --oneline)"; return 0
+              fi
+              echo "clone attempt $n for $dir failed; clearing and retrying"
+              rm -rf "$dir"; sleep 15
+            done
+            echo "could not clone $dir from $url after 3 attempts"; return 1
           }
           clone https://github.com/swiftlang/swift.git swift
           clone https://github.com/swiftlang/llvm-project.git llvm-project
@@ -121,8 +132,11 @@ jobs:
       # exists rather than at the end of the job: a build that runs out of time would otherwise throw it away.
       # GitHub scopes a cache to the branch that saved it, so a run on deps-resources-2 cannot restore a cache
       # saved on toolchain-6.2, which is why stage B paid for a full clone.
+      # Save only a complete source tree. An always() save on a failed fetch would cache the repositories that
+      # did clone, and the next run would restore that partial tree as a hit and skip the rest - a poisoned
+      # cache is worse than no cache.
       - uses: actions/cache/save@v4
-        if: always() && steps.c.outputs.cache-hit != 'true'
+        if: success() && steps.c.outputs.cache-hit != 'true'
         with:
           path: ~/sw
           key: swift-src-c-${{ inputs.tag }}
