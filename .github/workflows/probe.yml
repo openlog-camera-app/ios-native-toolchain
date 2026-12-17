@@ -26,6 +26,10 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - name: iface-src
+        if: ${{ inputs.mode == 'iface-src' }}
+        shell: bash
+        run: bash tools/probe_iface_src.sh 2>&1 | tee iface_src.log
       - name: interfaces
         if: ${{ inputs.mode == 'iface' }}
         shell: bash
@@ -53,6 +57,7 @@ jobs:
           name: probe-out
           path: |
             probe.log
+            iface_src.log
             iface.log
             lift62.log
             sdk-lift62.zip
