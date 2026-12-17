@@ -17,6 +17,15 @@ SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
 [ -d $CM ] || { echo "FATAL no cmark checkout at $CM"; exit 1; }
 mkdir -p $FRONT $STD
 NATIVE=$OUT/bin
+# The host install names its compiler clang-19 (that is what LLVM's export file installs); Swift's build looks
+# for plain "clang" under SWIFT_NATIVE_CLANG_TOOLS_PATH. Provide the unversioned names here rather than making a
+# reader wonder why a complete LLVM install has no clang.
+for t in clang clang++; do
+  if [ ! -e $NATIVE/$t ]; then
+    src=$(ls $NATIVE/clang-[0-9]* 2>/dev/null | head -1)
+    [ -n "$src" ] && { ln -sf "$src" $NATIVE/$t; echo "=== linked $NATIVE/$t -> $(basename "$src")"; }
+  fi
+done
 HOST_SWIFTC=$(xcrun -f swiftc)
 echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
 echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
