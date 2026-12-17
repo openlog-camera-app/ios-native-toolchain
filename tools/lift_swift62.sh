@@ -23,8 +23,15 @@ FRONTVER=$("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')
 echo "=== frontend version: $FRONTVER"
 
 # The modules the device will actually deserialize live in the SDK, next to their interfaces.
+# Xcode 26 ships arm64e interfaces only (the probe found 59 arm64e and zero arm64 in the 26.2 SDK), so read
+# whichever one the SDK has rather than requiring the arm64 name.
 IFACE=$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
-[ -f "$IFACE" ] || { echo "FATAL no arm64-apple-ios.swiftinterface in $SDK"; exit 1; }
+if [ ! -f "$IFACE" ]; then
+  IFACE=$SDK/usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios.swiftinterface
+  echo "=== no arm64 interface in this SDK; reading the arm64e one"
+fi
+[ -f "$IFACE" ] || { echo "FATAL no arm64 or arm64e Swift.swiftinterface in $SDK"; exit 1; }
+echo "=== interface: $IFACE"
 STAMP=$(grep -m1 'swift-compiler-version' "$IFACE" || true)
 echo "=== SDK module stamp: ${STAMP:-<none>}"
 VER=$(echo "$STAMP" | sed -E 's/.*Apple Swift version ([0-9]+\.[0-9]+).*/\1/')
@@ -79,6 +86,7 @@ strings -a "$T/LiftProbe.swiftmodule" | grep -m3 -E "^swift-|Apple Swift version
 
 # The SDK's own modules must still be inside the subset, and must still carry $VER.
 SHIPPED=$T/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface
+[ -f "$SHIPPED" ] || SHIPPED=$T/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios.swiftinterface
 if [ -f "$SHIPPED" ]; then
   echo "=== shipped Swift interface stamp: $(grep -m1 'swift-compiler-version' "$SHIPPED")"
 else
