@@ -179,11 +179,6 @@ enum PackageBuilder {
                           "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
-            // `odswift_run` is the frontend, not the driver: everything on this line is a frontend option
-            // (-parse-as-library, -emit-module-path, -disable-autolinking-runtime-compatibility-*), and the
-            // driver-only `-Xfrontend` is an unknown argument here, which is rc=1 in zero seconds with no
-            // diagnostics. Pass the frontend flag itself.
-            if debugModuleLoading { common += ["-debug-module-loading"] }
             // A binary framework's Swift module (or module map) is found through -F, not -I.
             for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
             // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
@@ -247,7 +242,6 @@ enum PackageBuilder {
             let moduleStart = Date()
             var (rc, out) = sw(moduleArgs)
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
-            logModuleLoading(out, log: log)
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) module", args: moduleArgs, rc: rc, output: out, log: log)
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
@@ -258,7 +252,6 @@ enum PackageBuilder {
             let objectStart = Date()
             (rc, out) = sw(objArgs)
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
-            logModuleLoading(out, log: log)
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) object", args: objArgs, rc: rc, output: out, log: log)
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "object", output: out))
@@ -313,26 +306,6 @@ enum PackageBuilder {
         log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s) (\(cxxCount) C++, \(asmCount) assembly"
             + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
-    }
-
-    /// Diagnostic toggle. `-debug-module-loading` makes the frontend print every module it loads and where
-    /// from, which is the only way to see modules the sources never name (Swift is implicit, and a package's
-    /// imports pull in their own dependencies). It is verbose, so it is a switch and not a permanent flag:
-    /// on in a diagnostic build, off once the module set is settled.
-    static let debugModuleLoading = true
-
-    /// The frontend's own account of what it loaded, filtered to the lines that matter. Without this the
-    /// output of a successful compile is thrown away, and a module built from an interface stays invisible.
-    private static func logModuleLoading(_ output: String, log: (String) -> Void) {
-        guard debugModuleLoading else { return }
-        var n = 0
-        for line in output.split(separator: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.lowercased().contains("loading module") else { continue }
-            log("  " + t)
-            n += 1
-            if n >= 200 { log("  ... module loading lines truncated at 200"); break }
-        }
     }
 
     /// A failing frontend call used to leave nothing behind: its output was collected, only the first line that
