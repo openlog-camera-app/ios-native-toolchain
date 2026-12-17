@@ -37,11 +37,16 @@ fi
 echo "=== lifting Swift $VER modules from $SDK"
 
 # The tag stamped into every module must name the compiler that emits it, or the module is a claim about a
-# compiler that did not build it. build_modules.sh enforces the match; give it the right tag.
-case "$FRONTVER" in
-  *"$VER"*) SWIFT_SERIALIZATION_TAG="swift-$VER-RELEASE" ;;
-  *) echo "FATAL frontend reports '$FRONTVER', which does not carry the SDK's $VER"; exit 1 ;;
-esac
+# compiler that did not build it. Take the tag from the frontend, not from the SDK's interface stamp: Xcode
+# 26.3's SDK interfaces say 6.2 (swiftlang-6.2.3.3.2) while its frontend is 6.2.4, and the frontend is what
+# emits these modules. build_modules.sh enforces the match.
+FVER=$(echo "$FRONTVER" | sed -nE 's/.*Apple Swift version ([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p')
+[ -n "$FVER" ] || { echo "FATAL could not read a Swift version from '$FRONTVER'"; exit 1; }
+FMAJ=${FVER%%.*}; FREST=${FVER#*.}; FMIN=${FREST%%.*}
+if [ "$FMAJ" -lt 6 ] || { [ "$FMAJ" -eq 6 ] && [ "$FMIN" -lt 2 ]; }; then
+  echo "FATAL the frontend is Swift $FVER, older than 6.2"; exit 1
+fi
+SWIFT_SERIALIZATION_TAG="swift-$FVER-RELEASE"
 export SWIFT_SERIALIZATION_TAG
 echo "=== serialization tag: $SWIFT_SERIALIZATION_TAG"
 
