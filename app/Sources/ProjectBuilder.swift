@@ -206,7 +206,8 @@ enum ProjectBuilder {
                         if loaderRefusal {
                             SwiftStdlibModule.recordVerdict("\(name): REJECTED \(first)")
                             _ = SwiftStdlibModule.disableBinaryModule(at: path)
-                            log("module self-check: \(name) rejected by the loader (\(first)); removed that module only, it will build from its interface")
+                            log("module self-check: \(name) rejected by the loader (\(first)); removed that module only")
+                            log("sdk module \(name): " + (SwiftStdlibModule.resolution(ofModule: name) ?? "not in this SDK anymore"))
                         } else {
                             SwiftStdlibModule.recordVerdict("\(name): inconclusive \(first)")
                             log("module self-check: \(name) probe failed without a loader diagnostic (\(first)); keeping it, will retry")
@@ -217,6 +218,7 @@ enum ProjectBuilder {
                         try? Data().write(to: SwiftStdlibModule.selfCheckOK)
                         try? Data().write(to: SwiftStdlibModule.selfCheckDone)
                         log("module self-check: every shipped module was accepted")
+                        log("sdk module Swift: " + (SwiftStdlibModule.resolution(ofModule: "Swift") ?? "not in this SDK"))
                     } else {
                         log("module self-check: \(inconclusive) module(s) inconclusive, will retry on the next build")
                     }

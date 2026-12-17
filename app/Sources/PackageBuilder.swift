@@ -58,6 +58,10 @@ enum PackageBuilder {
             throw ZipError("the Swift compiler is not available, so package sources cannot be built")
         }
 
+        // `import Swift` is implicit, so the per-import preflight never mentions it and the module it comes
+        // from is the one that decides whether every package compile is cheap or type-checks the stdlib.
+        log("sdk module Swift: " + (SwiftStdlibModule.resolution(ofModule: "Swift") ?? "not in this SDK"))
+
         // Gather targets per package. Products map a product name to the targets that make it, so a dependency
         // on another package's product can be turned into the module names it provides.
         var perPackage: [(pin: DependencyResolver.Pin, dir: URL, scan: PackageManifest.TargetScan)] = []
@@ -175,6 +179,7 @@ enum PackageBuilder {
                           "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
+            if debugModuleLoading { common += ["-Xfrontend", "-debug-module-loading"] }
             // A binary framework's Swift module (or module map) is found through -F, not -I.
             for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
             // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
@@ -238,6 +243,7 @@ enum PackageBuilder {
             let moduleStart = Date()
             var (rc, out) = sw(moduleArgs)
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
+            logModuleLoading(out, log: log)
             if rc != 0 {
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
             }
@@ -247,6 +253,7 @@ enum PackageBuilder {
             let objectStart = Date()
             (rc, out) = sw(objArgs)
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
+            logModuleLoading(out, log: log)
             built.objects.append(obj)
             built.modules.append(u.target.name)
             if let b = resourceBundle { built.bundles.append(b) }
@@ -297,6 +304,26 @@ enum PackageBuilder {
         log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s) (\(cxxCount) C++, \(asmCount) assembly"
             + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
+    }
+
+    /// Diagnostic toggle. `-debug-module-loading` makes the frontend print every module it loads and where
+    /// from, which is the only way to see modules the sources never name (Swift is implicit, and a package's
+    /// imports pull in their own dependencies). It is verbose, so it is a switch and not a permanent flag:
+    /// on in a diagnostic build, off once the module set is settled.
+    static let debugModuleLoading = true
+
+    /// The frontend's own account of what it loaded, filtered to the lines that matter. Without this the
+    /// output of a successful compile is thrown away, and a module built from an interface stays invisible.
+    private static func logModuleLoading(_ output: String, log: (String) -> Void) {
+        guard debugModuleLoading else { return }
+        var n = 0
+        for line in output.split(separator: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.lowercased().contains("loading module") else { continue }
+            log("  " + t)
+            n += 1
+            if n >= 200 { log("  ... module loading lines truncated at 200"); break }
+        }
     }
 
     /// Seconds since a start time, for the compile log lines: a stall is only diagnosable if the log says
