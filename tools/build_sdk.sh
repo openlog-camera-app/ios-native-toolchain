@@ -45,7 +45,10 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S)
   [ -d $S/Headers ] || continue
   mkdir -p $D/System/Library/Frameworks/$f
-  cp -R $S/Headers $D/System/Library/Frameworks/$f/
+  # -L: in Xcode 26 some framework Headers directories are symlinks into the framework's real header tree,
+  # and a plain cp -R copies the link instead of what it points at. UIKit then failed to find
+  # UIUtilities/UIDefines.h during module emission (run 50049374775).
+  cp -RL $S/Headers $D/System/Library/Frameworks/$f/
 done
 # A framework the SDK ships without a .tbd (CoreAudioTypes is one: header-only, no library) still gets
 # autolinked by Swift, and ld64.lld fails the link with "auto-linked framework not found". Give every
@@ -81,10 +84,10 @@ TBD
 done
 echo "== $NSTUB empty framework stub(s) written"
 # Swift: stdlib + overlay modules and per-framework Modules dirs (swiftmodule/swiftinterface/modulemap)
-if [ -d $SDK/usr/lib/swift ]; then mkdir -p $D/usr/lib/swift && cp -R $SDK/usr/lib/swift/. $D/usr/lib/swift/; fi
+if [ -d $SDK/usr/lib/swift ]; then mkdir -p $D/usr/lib/swift && cp -RL $SDK/usr/lib/swift/. $D/usr/lib/swift/; fi
 for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S); [ -d $S/Modules ] || continue
-  mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
+  mkdir -p $D/System/Library/Frameworks/$f; cp -RL $S/Modules $D/System/Library/Frameworks/$f/
 done
 python3 $(dirname $0)/strip_macros.py "$D" 2>&1 | tee $T/strip.log | tail -25
 # Apple's own prebuilt binary modules, if the SDK has any, would be counted as ours and would mask a
