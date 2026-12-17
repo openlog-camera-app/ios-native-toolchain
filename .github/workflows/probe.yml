@@ -39,7 +39,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/frontend_config_probe.sh 2>&1 | tee probe.log
       - name: frontend timing (our own 6.2.4 frontend on the stalling package)
-        if: ${{ inputs.app_run != '' && inputs.emitter != 'config' }}
+        if: ${{ inputs.app_run != '' && (inputs.emitter == 'artifact' || inputs.emitter == 'apple') }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
