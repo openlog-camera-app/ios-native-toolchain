@@ -1,26 +1,43 @@
 set +e
-echo "== machine"; sysctl hw.ncpu hw.memsize; df -h / | tail -1; uname -m
-echo "== xcode"; ls -d /Applications/Xcode*
-X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1); sudo xcode-select -s "$X"; xcodebuild -version
-SDK=$(xcrun --sdk iphoneos --show-sdk-path); echo SDK=$SDK
-echo "== sdk size"; du -sh $SDK; du -sh $SDK/usr/include $SDK/usr/lib $SDK/System/Library/Frameworks 2>&1
-echo "== tbd count"; find $SDK -name '*.tbd' | wc -l; find $SDK/System/Library/Frameworks -maxdepth 1 -name '*.framework' | wc -l
-ls $SDK/usr/lib | head -30
-echo "== tools"; cmake --version | head -1; ninja --version; ccache --version | head -1; which brew
-echo "== availability"; grep -rn "define __IOS_PROHIBITED" $SDK/usr/include | head
-grep -n "fork" $SDK/usr/include/unistd.h | head -5
-echo "== clang"; clang --version; ls $(dirname $(xcrun -f clang))/../lib/clang/*/include | head -5
-echo "== probe fork prelude"
-cat > /tmp/p.c <<'EOC'
-#include <unistd.h>
-#include <stdlib.h>
-int main(){ pid_t p = fork(); int r = system("true"); return p+r; }
-EOC
-echo "-- plain:"; clang -target arm64-apple-ios15.0 -isysroot $SDK -c /tmp/p.c -o /tmp/p.o 2>&1 | head -6
-cat > /tmp/prelude.h <<'EOC'
-#include <Availability.h>
-#undef __IOS_PROHIBITED
-#define __IOS_PROHIBITED
-EOC
-echo "-- with prelude:"; clang -target arm64-apple-ios15.0 -isysroot $SDK -include /tmp/prelude.h -c /tmp/p.c -o /tmp/p.o 2>&1 | head -6; ls -la /tmp/p.o
-echo "== libSystem tbd"; ls $SDK/usr/lib/libSystem.tbd $SDK/usr/lib/libc++.tbd $SDK/usr/lib/libobjc.tbd; grep -c fork $SDK/usr/lib/libSystem.B.tbd
+# Survey of the Xcodes on this image and the Swift version their iPhoneOS SDK modules were built by.
+# Read-only: nothing here builds or installs anything.
+echo "== host"; sw_vers -productVersion; uname -m; ls -d /Applications/Xcode*.app
+
+echo "== swift version per Xcode"
+for X in /Applications/Xcode*.app; do
+  echo "---- $X"
+  DEVELOPER_DIR=$X/Contents/Developer xcrun swiftc --version 2>&1 | head -2
+done
+
+echo "== iPhoneOS SDK modules per Xcode"
+for X in /Applications/Xcode*.app; do
+  echo "======== $(basename $X)"
+  export DEVELOPER_DIR=$X/Contents/Developer
+  SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || { echo "no iphoneos SDK"; continue; }
+  echo "sdk: $SDK"
+  echo "-- usr/lib/swift:"; ls "$SDK/usr/lib/swift" 2>/dev/null | head -6
+  echo "-- Swift.swiftmodule:"; ls "$SDK/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | head -8
+  F=$(ls "$SDK"/usr/lib/swift/Swift.swiftmodule/*.swiftinterface 2>/dev/null | head -1)
+  if [ -z "$F" ]; then
+    TC=$X/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift
+    echo "-- toolchain stdlib dirs:"; ls "$TC" 2>/dev/null | head -6
+    F=$(ls "$TC"/iphoneos/*.swiftinterface 2>/dev/null | head -1)
+  fi
+  echo "-- swiftinterface: ${F:-<none found>}"
+  [ -n "$F" ] && grep -m3 -E "swift-compiler-version|swift-module-flags|swift-ide-test" "$F"
+  echo "-- stdlib binaries:"; ls "$SDK/usr/lib/swift/iphoneos" 2>/dev/null | head -4
+  ls "$X"/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos 2>/dev/null | head -4
+done
+
+echo "== the Swift version the arm64 iOS module in each SDK claims"
+for X in /Applications/Xcode*.app; do
+  export DEVELOPER_DIR=$X/Contents/Developer
+  SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || continue
+  for F in "$SDK"/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface \
+           "$X"/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/arm64-apple-ios.swiftinterface; do
+    [ -f "$F" ] || continue
+    echo "---- $(basename $X): $F"
+    grep -m2 -E "swift-compiler-version|swift-module-flags" "$F"
+  done
+done
+echo "== done"
