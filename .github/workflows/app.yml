@@ -110,6 +110,7 @@ jobs:
           path: |
             outapp
             build-app.log
+            app/sdk.zip
       - uses: actions/upload-artifact@v4
         if: steps.upload1.outcome == 'failure'
         with:

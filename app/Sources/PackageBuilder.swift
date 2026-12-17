@@ -170,6 +170,23 @@ enum PackageBuilder {
             return empty
         }
 
+        // One compile whose only job is `import Foundation`. The cost of it is the clang importer building the
+        // SDK's C/ObjC modules (Darwin, ObjectiveC, CoreFoundation, ...) into the module cache that every later
+        // compile reuses, and until now that cost was hidden inside the first package target with nothing
+        // printed. As a step of its own it is visible, timed, and it warms the cache for what follows.
+        let warmSource = work.appendingPathComponent("sdk-warmup.swift")
+        try? "import Foundation\n".write(to: warmSource, atomically: true, encoding: .utf8)
+        let warmArgs = ["swift-frontend", "-c", "-module-cache-path", cache.path, "-target", "arm64-apple-ios15.0",
+                        "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir, "-module-name", "OdWarmup", "-Onone",
+                        "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
+                        "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
+                        warmSource.path, "-o", work.appendingPathComponent("sdk-warmup.o").path]
+        let warmCPU = cpuSeconds()
+        let warmStart = Date()
+        let (warmRC, warmOut) = sw(warmArgs)
+        log("sdk warmup: import Foundation rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
+        if warmRC != 0 { logCompilerFailure("sdk warmup", args: warmArgs, rc: warmRC, output: warmOut, log: log) }
+
         var built = Built(modulesDir: modulesDir)
         built.frameworks = binaries
         built.hasCXX = units.contains { u in u.sources.contains { PackageBuilder.cxxExtensions.contains($0.pathExtension) } }
@@ -329,6 +346,7 @@ enum PackageBuilder {
         private let label: String
         private let log: (String) -> Void
         private let start = Date()
+        private let cpuAtStart = PackageBuilder.cpuSeconds()
         private var running = true
         private let lock = NSLock()
         init(label: String, log: @escaping (String) -> Void) {
@@ -340,7 +358,8 @@ enum PackageBuilder {
                     Thread.sleep(forTimeInterval: 10)
                     if !self.alive { break }
                     let secs = Int(Date().timeIntervalSince(self.start))
-                    self.log("dep-build: \(self.label): still compiling, \(secs)s elapsed, footprint \(PackageBuilder.footprint())")
+                    let cpu = PackageBuilder.cpuSeconds() - self.cpuAtStart
+                    self.log("dep-build: \(self.label): still compiling, \(secs)s elapsed, cpu +\(String(format: "%.0f", cpu))s, footprint \(PackageBuilder.footprint())")
                 }
             }
             t.name = "compile-heartbeat"
@@ -369,6 +388,16 @@ enum PackageBuilder {
         if lines.isEmpty { log("  (the frontend printed nothing)") }
         for line in lines.prefix(600) { log("  " + line) }
         if lines.count > 600 { log("  ... \(lines.count - 600) more line(s) not shown") }
+    }
+
+    /// User+system CPU seconds for the whole process. Paired with the wall clock in the heartbeat it separates
+    /// "the compiler is computing" (cpu ≈ wall) from "the compiler is blocked" (cpu much less than wall), which
+    /// the footprint alone cannot do: a flat-ish footprint looks the same either way.
+    private static func cpuSeconds() -> Double {
+        var ru = rusage()
+        guard getrusage(RUSAGE_SELF, &ru) == 0 else { return -1 }
+        return Double(ru.ru_utime.tv_sec) + Double(ru.ru_utime.tv_usec) / 1e6
+            + Double(ru.ru_stime.tv_sec) + Double(ru.ru_stime.tv_usec) / 1e6
     }
 
     /// Seconds since a start time, for the compile log lines: a stall is only diagnosable if the log says
