@@ -15,7 +15,7 @@ on:
         description: seconds allowed per frontend call
         default: '900'
       emitter:
-        description: "artifact = our swfront-mac frontend; apple = Xcode 26.3's swift-frontend"
+        description: "artifact = our swfront-mac frontend; apple = Xcode 26.3's swift-frontend; config = configure the iOS frontend and print cache values and compile lines without building"
         default: artifact 
 jobs:
   probe:
@@ -26,8 +26,14 @@ jobs:
         if: ${{ inputs.app_run == '' }}
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
+      - name: frontend build configuration (no build)
+        if: ${{ inputs.emitter == 'config' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/frontend_config_probe.sh 2>&1 | tee probe.log
       - name: frontend timing (our own 6.2.4 frontend on the stalling package)
-        if: ${{ inputs.app_run != '' }}
+        if: ${{ inputs.app_run != '' && inputs.emitter != 'config' }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
