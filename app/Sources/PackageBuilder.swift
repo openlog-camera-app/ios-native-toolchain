@@ -46,7 +46,7 @@ enum PackageBuilder {
 
     /// Compiles every buildable target of every fetched package. Throws on the first target that fails, naming
     /// the package, the target and the first line of the compiler's own error.
-    static func build(pins: [DependencyResolver.Pin], work: URL, tools t: ToolRunner, cache: URL, log: (String) -> Void) throws -> Built {
+    static func build(pins: [DependencyResolver.Pin], work: URL, tools t: ToolRunner, cache: URL, log: @escaping (String) -> Void) throws -> Built {
         let fm = FileManager.default
         let modulesDir = work.appendingPathComponent("dep-modules", isDirectory: true)
         let objsDir = work.appendingPathComponent("dep-objs", isDirectory: true)
