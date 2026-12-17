@@ -7,6 +7,7 @@ set -uo pipefail
 APP_RUN=${1:?app run id holding the app-out artifact}
 FRONT_RUN=${2:?run id holding the swfront-mac artifact}
 LIMIT=${3:-900}
+EMITTER=${4:-artifact}
 ROOT=$PWD
 mkdir -p timing && cd timing
 echo "== fetch app-out (sdk.zip lives inside the IPA) and the host frontend"
@@ -51,7 +52,13 @@ SRC=$(ls -d asn1/*/Sources/SwiftASN1)
 FILES=()
 while IFS= read -r f; do FILES+=("$f"); done < <(find "$SRC" -name '*.swift' | sort)
 echo "source files: ${#FILES[@]}"
-FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend
+if [ "$EMITTER" = "apple" ]; then
+  FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
+  echo "frontend: Apple's Xcode 26.3 swift-frontend"
+else
+  FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend
+  echo "frontend: our swfront-mac build"
+fi
 chmod +x "$FRONT" 2>/dev/null || { echo "FATAL no host frontend in the artifact"; exit 1; }
 "$FRONT" -version
 SDK=$ROOT/timing/sdk/iPhoneOS.sdk
@@ -84,6 +91,7 @@ run() {
   rc=$?
   t1=$(date +%s)
   echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
+  echo "-- module cache after $label: $(ls "$CACHE" 2>/dev/null | wc -l | tr -d ' ') entr(ies); swiftmodule: $(ls "$CACHE" 2>/dev/null | grep -c swiftmodule || true); pcm: $(ls "$CACHE" 2>/dev/null | grep -c '\.pcm' || true)"
   echo "-- last lines of /tmp/front-$label.log:"
   tail -25 "/tmp/front-$label.log"
 }
