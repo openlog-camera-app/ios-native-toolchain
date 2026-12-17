@@ -176,11 +176,9 @@ enum PackageBuilder {
         // printed. As a step of its own it is visible, timed, and it warms the cache for what follows.
         let warmSource = work.appendingPathComponent("sdk-warmup.swift")
         try? "import Foundation\n".write(to: warmSource, atomically: true, encoding: .utf8)
-        let warmArgs = ["swift-frontend", "-c", "-module-cache-path", cache.path, "-target", "arm64-apple-ios15.0",
-                        "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir, "-module-name", "OdWarmup", "-Onone",
-                        "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
-                        "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-v", "-Xcc", "-isysroot", "-Xcc", t.sdk,
-                        warmSource.path, "-o", work.appendingPathComponent("sdk-warmup.o").path]
+        let warmArgs = ["swift-frontend", "-emit-module", "-parse-as-library"]
+            + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
+            + ["-emit-module-path", work.appendingPathComponent("OdWarmup.swiftmodule").path, warmSource.path]
         log("sdk warmup: module cache before: " + cacheSnapshot(cache))
         let warmCPU = cpuSeconds()
         let warmStart = Date()
@@ -198,22 +196,7 @@ enum PackageBuilder {
         var cModules: [String: BuiltC] = [:]
         for u in units {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
-            var common = ["-target", "arm64-apple-ios15.0", "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
-                          "-module-name", u.target.name, "-swift-version", "5", "-enable-objc-interop",
-                          // Same runtime assumption as the app: without this the object autolinks
-                          // swiftCompatibility56 and swiftCompatibilityPacks, which only Xcode's driver supplies.
-                          "-runtime-compatibility-version", "none",
-                          "-module-cache-path", cache.path, "-I", modulesDir.path,
-                          "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
-                          // clang's builtin headers (stddef.h, stdarg.h, ...) ship inside sdk.zip under clang/include.
-                          // The app's own compile has always passed this; the package path did not, so clang fell
-                          // back to the resource dir baked in at build time, which does not exist on a device.
-                          "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
-            // A binary framework's Swift module (or module map) is found through -F, not -I.
-            for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
-            // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
-            // every target that depends on the binary, not only to Swift ones.
-            for f in binaries { if let h = f.headersDir { common += ["-I", h.path] } }
+            var common = commonArgs(moduleName: u.target.name, modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
             // Products this target depends on from other packages: their module names are already on -I.
             for d in u.target.deps where d.hasPrefix("product:") {
                 let product = String(d.dropFirst("product:".count))
@@ -399,6 +382,31 @@ enum PackageBuilder {
         if lines.isEmpty { log("  (the frontend printed nothing)") }
         for line in lines.prefix(600) { log("  " + line) }
         if lines.count > 600 { log("  ... \(lines.count - 600) more line(s) not shown") }
+    }
+
+    /// The one place the package compile's arguments are built. Every frontend call that compiles package code
+    /// uses it, so a flag added for one path cannot be missing from another. That drift is what made the warm-up
+    /// build clang PCMs under a different fingerprint than the real compile, so the cache was never warmed while
+    /// the log said it was.
+    private static func commonArgs(moduleName: String, modulesDir: URL, cache: URL, t: ToolRunner,
+                                   binaries: [BinaryTargets.Framework]) -> [String] {
+        var a = ["-target", "arm64-apple-ios15.0", "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
+                 "-module-name", moduleName, "-swift-version", "5", "-enable-objc-interop",
+                 // Same runtime assumption as the app: without this the object autolinks swiftCompatibility56
+                 // and swiftCompatibilityPacks, which only Xcode's driver supplies. The two -disable-autolinking
+                 // flags match the app compile so package objects link the same way it does.
+                 "-runtime-compatibility-version", "none",
+                 "-disable-autolinking-runtime-compatibility-dynamic-replacements",
+                 "-disable-autolinking-runtime-compatibility-concurrency",
+                 "-module-cache-path", cache.path, "-I", modulesDir.path,
+                 // Clang's PCM cache and its builtin headers, on every path: without the resource dir clang looks
+                 // for stddef.h where our clang was built, and without the cache path it writes PCMs somewhere
+                 // nobody reads, which is a cold importer on every single invocation.
+                 "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
+                 "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+        for f in binaries where f.frameworkDir != nil { a += ["-F", f.searchDir.path] }
+        for f in binaries { if let h = f.headersDir { a += ["-I", h.path] } }
+        return a
     }
 
     /// A one-line fingerprint of the clang module cache: how many .pcm files it holds, their total size and the

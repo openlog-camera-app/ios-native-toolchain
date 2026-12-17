@@ -191,9 +191,14 @@ enum ProjectBuilder {
                         let pf = work.appendingPathComponent("swiftmodprobe-\(name).swift")
                         try? "import \(name)\npublic func _odModuleProbe() {}\n".write(to: pf, atomically: true, encoding: .utf8)
                         let po = work.appendingPathComponent("swiftmodprobe-\(name).o").path
+                        // Same clang flags as a real compile. Without them each probe built the SDK's C modules in
+                        // clang's default cache, which the build never reads: up to 55 cold importer runs, invisible
+                        // in every timing, and nothing shared with the compile that follows.
                         let pargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk,
                                      "-resource-dir", t.swiftResourceDir, "-module-name", "OdModuleProbe\(name)", "-Onone",
                                      "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
+                                     "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
+                                     "-Xcc", "-resource-dir", "-Xcc", t.resourceDir,
                                      pf.path, "-o", po]
                         let (prc, pout) = sw(pargs)
                         if prc == 0 {
@@ -268,6 +273,7 @@ enum ProjectBuilder {
                 if cacheish.contains(where: { sout.localizedCaseInsensitiveContains($0) }) {
                     cacheCleared = true
                     log("swift: compile failed with a module-cache diagnostic, clearing the cache and retrying once")
+                    log("swift: this clears the clang PCM cache as well as the Swift modules (they are one directory), so the next build's package compiles will be cold")
                     try? fm.removeItem(at: cacheBase)
                     try? fm.createDirectory(at: cacheBase, withIntermediateDirectories: true)
                     (src, sout) = sw(sargs)

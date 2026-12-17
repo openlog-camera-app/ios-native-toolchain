@@ -40,8 +40,11 @@ enum SDKManager {
         return base
     }
     static var moduleCache: URL {
-        let key = bundledID.split(separator: "-").first.map(String.init) ?? "unkeyed"
-        return moduleCacheBase.appendingPathComponent("odmodcache-" + key, isDirectory: true)
+        let sdkKey = bundledID.split(separator: "-").first.map(String.init) ?? "unkeyed"
+        // The app version too: the frontend ships inside the app, and PCMs it rejects on its own fingerprint would
+        // otherwise sit in a cache named only for the SDK, costing a rebuild nobody can explain from the log.
+        let appVer = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+        return moduleCacheBase.appendingPathComponent("odmodcache-" + sdkKey + "-v" + appVer, isDirectory: true)
     }
 
     /// Every module-cache directory this app has ever created, so old ones can be swept. Checks both places:
