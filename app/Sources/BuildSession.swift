@@ -69,6 +69,28 @@ final class BuildSession: ObservableObject, Identifiable {
     @Published var ipaSize = 0
     @Published var elapsed: TimeInterval = 0
     var source: BuildSource?
+    /// The build log is also written to a file as it is produced. It used to live only in memory, so a run that
+    /// was cancelled or that crashed left nothing behind and a 20-minute device run's evidence was lost. The file
+    /// sits in Documents, which the app already exposes to the Files app (UIFileSharingEnabled and
+    /// LSSupportsOpeningDocumentsInPlace in project.base.yml).
+    let logFileURL: URL = {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("build-logs", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return dir.appendingPathComponent("build-\(f.string(from: Date())).log")
+    }()
+    private func appendToLogFile(_ line: String) {
+        let data = (line + "\n").data(using: .utf8) ?? Data()
+        if let h = try? FileHandle(forWritingTo: logFileURL) {
+            h.seekToEndOfFile()
+            try? h.write(contentsOf: data)
+            try? h.close()
+        } else {
+            try? data.write(to: logFileURL, options: .atomic)
+        }
+    }
     private var total = 0
     private var seen = Set<String>()
     private var t0 = Date()
@@ -81,6 +103,7 @@ final class BuildSession: ObservableObject, Identifiable {
 
     /// Maps pipeline log lines onto steps. Called on the main thread.
     func handle(_ line: String) {
+        appendToLogFile(line)
         log += line + "\n"
         if line.hasPrefix("download") { set(0, .active, "Downloading repository") ; progress = 0.05 }
         else if line.hasPrefix("extracted") { set(0, .done, line.replacingOccurrences(of: "extracted ", with: "Unpacked ")); set(1, .active); progress = 0.15 }

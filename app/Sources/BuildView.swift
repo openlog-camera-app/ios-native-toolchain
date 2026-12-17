@@ -4,6 +4,7 @@ struct BuildView: View {
     @ObservedObject var session: BuildSession
     var onClose: () -> Void
     @State private var showShare = false
+    @State private var showLogShare = false
     @State private var logOpen = false
     @State private var copied = false
 
@@ -29,6 +30,7 @@ struct BuildView: View {
         }
         .navigationViewStyle(.stack)
         .sheet(isPresented: $showShare) { if let u = session.ipaURL { ShareSheet(url: u) } }
+        .sheet(isPresented: $showLogShare) { ShareSheet(url: session.logFileURL) }
         .onAppear { if session.error != nil { logOpen = true } }
     }
 
@@ -108,6 +110,11 @@ struct BuildView: View {
                     .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
                     .background(Color.red.opacity(0.12)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }.buttonStyle(.plain)
+            Button { showLogShare = true } label: {
+                Label("Share log file", systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(Color.red.opacity(0.12)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.buttonStyle(.plain)
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.red.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -121,6 +128,7 @@ struct BuildView: View {
                     .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                 Button { UIPasteboard.general.string = session.log; copied = true } label: { Label("Copy log", systemImage: "doc.on.doc").font(.footnote) }.padding(.top, 6)
+                Button { showLogShare = true } label: { Label("Share log file", systemImage: "square.and.arrow.up").font(.footnote) }.padding(.top, 6)
             } label: { Label("Build log", systemImage: "text.alignleft").font(.headline) }
         }
     }
