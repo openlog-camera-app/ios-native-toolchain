@@ -27,11 +27,15 @@ echo "module target: ${MODULE_TARGET:-arm64-apple-ios15.0}"
 FRONTVER=$("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')
 echo "host frontend: $FRONTVER"
 # Every module is stamped with $SWIFT_SERIALIZATION_TAG below. If the frontend is not the compiler that
-# tag names, the stamp is a claim about a compiler that did not build the module.
-case "$FRONTVER" in
-  *6.1.2*) ;;
-  *) echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1 ;;
-esac
+# tag names, the stamp is a claim about a compiler that did not build the module. Compare the versions the
+# tag and the frontend actually report instead of hard-coding one release, so a 6.2 tag with a 6.2 frontend
+# passes and any mismatch still fails.
+TAGVER=$(echo "$SWIFT_SERIALIZATION_TAG" | sed -nE 's/^swift-([0-9]+\.[0-9]+).*/\1/p')
+FRONTV=$(echo "$FRONTVER" | sed -nE 's/.*Apple Swift version ([0-9]+\.[0-9]+).*/\1/p')
+echo "tag version: ${TAGVER:-<unparsed>}, frontend version: ${FRONTV:-<unparsed>}"
+if [ -z "$TAGVER" ] || [ "$TAGVER" != "$FRONTV" ]; then
+  echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
+fi
 echo "sdk: $SDK"
 echo "resource-dir: $RES"
 
