@@ -130,6 +130,31 @@ else
   echo "FATAL a translation unit that includes LLVM's config and Support headers does not compile against this install"
   exit 1
 fi
+echo "=== Swift's own C++ compiles against this install"
+# The header probe above proves one include works. This compiles a slice of the real consumer: the swiftBasic
+# sources whose include chain killed stage C in run 50024775273 (ParseableOutput.cpp -> TaskQueue.h ->
+# llvm/Config/config.h), plus two more that pull LLVM's Support and JSON headers. A stage B artifact that cannot
+# compile these is not ready for stage C, and finding that out here costs seconds instead of two hours.
+SW=$HOME/sw/swift
+if [ -d "$SW/lib/Basic" ]; then
+  SLICE="lib/Basic/ParseableOutput.cpp lib/Basic/JSONSerialization.cpp lib/Basic/FileSystem.cpp"
+  SLICE_RC=0
+  for src in $SLICE; do
+    [ -f "$SW/$src" ] || { echo "MISSING $SW/$src"; SLICE_RC=1; continue; }
+    if /usr/bin/c++ -std=c++17 -fno-rtti -fno-exceptions -DNDEBUG -DSWIFT_THREADING_DARWIN \
+        -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS \
+        -I$SW/lib/Basic -I$SW/stdlib/public/SwiftShims -I$SW/include -I$OUT/include \
+        -c "$SW/$src" -o "$ROOT/probe-$(basename $src).o" 2> "$ROOT/macB-slice-$(basename $src).log"; then
+      echo "compiled $src"
+    else
+      echo "FAILED $src"; head -15 "$ROOT/macB-slice-$(basename $src).log"; SLICE_RC=1
+    fi
+  done
+  echo "SWIFT_SLICE_RC=$SLICE_RC"
+  [ "$SLICE_RC" -eq 0 ] || { echo "FATAL Swift's own sources do not compile against this install"; exit 1; }
+else
+  echo "WARN no swift source checkout at $SW, so the Swift slice was not compiled"
+fi
 echo "=== find_package(LLVM) and find_package(Clang) against this install"
 # The same call stage C makes. If it fails here, the artifact is not shippable, and I find out in stage B
 # instead of two hours later.
