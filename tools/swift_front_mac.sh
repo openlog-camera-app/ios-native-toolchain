@@ -44,6 +44,14 @@ cmake -S $CM -B $W/b-cmark-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS
   -DCMAKE_INSTALL_PREFIX=$W/cmark-mac $LAUNCH 2>&1 | tail -8
 ninja -C $W/b-cmark-mac libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark build produced no archive"; exit 1; }
+# Run 50003124905 died in the first second of compiling on flags that came from two mistakes here:
+#   error: unknown target triple '13.0'
+#   /usr/bin/c++ ... -arch X86_64 -isysroot <SDK> ... -target 13.0 -isysroot -F/../../../Developer/Library/Frameworks
+# Swift names host architectures in lower case (x86_64, not X86_64), and it builds the isysroot and the -target
+# triple from SWIFT_SDK_<host sdk>_ARCH_<arch>_PATH, so listing only IOS in SWIFT_SDKS left the host OSX SDK
+# unconfigured and every C++ flag pointing at nothing. Ask for both SDKs: OSX for the host tools, IOS for the
+# stdlib we actually want.
+#
 # Run 49972539838 died at configure on my own flags: stdlib/CMakeLists.txt:139 rejects
 # SWIFT_BUILD_STATIC_STDLIB with a Darwin SDK in SWIFT_SDKS ("cannot build static standard library for Darwin
 # SDKs", a SEND_ERROR), which then left the build-types list empty and tripped
@@ -63,8 +71,8 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
   -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
-  -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=X86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
-  -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=X86_64 -DSWIFT_SDKS=IOS \
+  -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=x86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
+  -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=x86_64 -DSWIFT_SDKS="OSX;IOS" \
   -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
   -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_Swift_COMPILER=$HOST_SWIFTC -DCMAKE_MACOSX_BUNDLE=OFF \
   -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
