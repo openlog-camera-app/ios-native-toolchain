@@ -1,0 +1,64 @@
+name: xcode-probe
+
+# Read-only survey: which Xcodes are on this image, what Swift each ships, and whether the iPhoneOS SDK
+# carries Swift modules newer than the 6.1.2 in Xcode 16.4. Nothing here builds anything.
+on:
+  workflow_dispatch:
+
+jobs:
+  survey:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - name: list Xcodes and their Swift versions
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "=== host: $(sw_vers -productVersion) $(uname -m)"
+          ls -d /Applications/Xcode*.app
+          for X in /Applications/Xcode*.app; do
+            echo "---- $X"
+            DEVELOPER_DIR=$X/Contents/Developer xcrun --find swiftc 2>/dev/null | head -1
+            DEVELOPER_DIR=$X/Contents/Developer xcrun swiftc --version 2>&1 | head -2
+          done
+
+      - name: iPhoneOS SDK Swift modules per Xcode
+        shell: bash
+        run: |
+          set -uo pipefail
+          for X in /Applications/Xcode*.app; do
+            echo "======== $X"
+            export DEVELOPER_DIR=$X/Contents/Developer
+            SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || { echo "no iphoneos SDK"; continue; }
+            echo "sdk: $SDK"
+            ls "$SDK/usr/lib/swift" 2>/dev/null | head -5
+            echo "-- Swift.swiftmodule entries:"
+            ls "$SDK/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | head -10
+            IFACE="$SDK/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface"
+            if [ -f "$IFACE" ]; then
+              echo "-- interface header:"
+              head -6 "$IFACE"
+            else
+              echo "-- no arm64-apple-ios.swiftinterface in the SDK"
+            fi
+            echo "-- stdlib binaries:"
+            ls "$SDK/usr/lib/swift/iphoneos" 2>/dev/null | head -5
+            TC="$X/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift"
+            echo "-- toolchain stdlib dirs:"
+            ls "$TC" 2>/dev/null | head -5
+            TIFACE="$TC/iphoneos/arm64-apple-ios.swiftinterface"
+            [ -f "$TIFACE" ] && { echo "-- toolchain interface header:"; head -6 "$TIFACE"; }
+          done
+
+      - name: the Swift version each SDK's modules were built by
+        shell: bash
+        run: |
+          set -uo pipefail
+          for X in /Applications/Xcode*.app; do
+            export DEVELOPER_DIR=$X/Contents/Developer
+            SDK=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || continue
+            F=$(ls "$SDK"/usr/lib/swift/Swift.swiftmodule/*.swiftinterface 2>/dev/null | head -1)
+            [ -z "$F" ] && F=$(ls "$X"/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphoneos/*.swiftinterface 2>/dev/null | head -1)
+            echo "======== $(basename $X): ${F:-<no swiftinterface>}"
+            [ -n "${F:-}" ] && grep -m2 -E "swift-compiler-version|swift-module-flags" "$F"
+          done
