@@ -1,0 +1,68 @@
+#!/bin/bash
+# Times our own 6.2.4 frontend (the macOS build from stage C) on the same package the device stalls on, with the
+# same flags and the same SDK subset, twice: cold and warm. Answers two questions with one run and no phone -
+# does that -emit-module call hang or is it merely slow, and how much of the device's cost is the compiler itself.
+# usage: frontend_timing.sh <app-run-id-with-app-out> <run-id-with-swfront-mac> [timeout-seconds]
+set -uo pipefail
+APP_RUN=${1:?app run id holding the app-out artifact}
+FRONT_RUN=${2:?run id holding the swfront-mac artifact}
+LIMIT=${3:-900}
+ROOT=$PWD
+mkdir -p timing && cd timing
+echo "== fetch app-out (sdk.zip lives inside the IPA) and the host frontend"
+curl -sSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+  "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts" > /dev/null 2>&1 || true
+python3 - "$APP_RUN" "$FRONT_RUN" <<'PY'
+import json, os, subprocess, sys
+app_run, front_run = sys.argv[1], sys.argv[2]
+tok = os.environ.get("GITHUB_TOKEN", "")
+repo = os.environ["GITHUB_REPOSITORY"]
+def artifacts(run):
+    out = subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
+                          "https://api.github.com/repos/%s/actions/runs/%s/artifacts" % (repo, run)],
+                         capture_output=True, text=True).stdout
+    return {a["name"]: a["id"] for a in json.loads(out).get("artifacts", [])}
+for run, name, dest in ((app_run, "app-out", "app.zip"), (front_run, "swfront-mac", "swf.zip")):
+    ids = artifacts(run)
+    if name not in ids:
+        print("FATAL no %s artifact in run %s (have: %s)" % (name, run, ", ".join(ids) or "none")); sys.exit(1)
+    subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
+                    "-o", dest, "https://api.github.com/repos/%s/actions/artifacts/%d/zip" % (repo, ids[name])], check=True)
+    print("downloaded", name, os.path.getsize(dest), "bytes")
+PY
+[ -f app.zip ] && [ -f swf.zip ] || { echo "FATAL download failed"; exit 1; }
+mkdir -p app swf && unzip -qo app.zip -d app && unzip -qo swf.zip -d swf
+mkdir -p sdk && (cd sdk && unzip -qo ../app/outapp/NativeIPA.ipa && unzip -qo Payload/NativeIPA.app/sdk.zip)
+ls sdk | head
+curl -sSL -o asn1.zip https://codeload.github.com/apple/swift-asn1/zip/refs/tags/1.6.0
+mkdir -p asn1 && unzip -qo asn1.zip -d asn1
+SRC=$(ls -d asn1/*/Sources/SwiftASN1)
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(find "$SRC" -name '*.swift' | sort)
+echo "source files: ${#FILES[@]}"
+FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend
+chmod +x "$FRONT" 2>/dev/null || { echo "FATAL no host frontend in the artifact"; exit 1; }
+"$FRONT" -version
+SDK=$ROOT/timing/sdk/iPhoneOS.sdk
+RES=$ROOT/timing/sdk/swiftres
+[ -d "$SDK" ] || { echo "FATAL no iPhoneOS.sdk in the sdk.zip"; exit 1; }
+[ -d "$RES" ] || { echo "FATAL no swiftres in the sdk.zip"; exit 1; }
+MODS=$(mktemp -d); OUTD=$(mktemp -d); CACHE=$(mktemp -d)
+ARGS=(-emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES"
+      -module-name SwiftASN1 -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
+      -module-cache-path "$CACHE" -I "$MODS"
+      -Xcc -fmodules-cache-path="$CACHE" -Xcc -isysroot -Xcc "$SDK")
+run() {
+  local label=$1 t0 t1 rc
+  t0=$(date +%s)
+  timeout "$LIMIT" "$FRONT" "${ARGS[@]}" -emit-module-path "$OUTD/$label.swiftmodule" "${FILES[@]}" > "/tmp/front-$label.log" 2>&1
+  rc=$?
+  t1=$(date +%s)
+  echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
+  echo "-- last lines of /tmp/front-$label.log:"
+  tail -25 "/tmp/front-$label.log"
+}
+run cold
+run warm
+ls -l "$OUTD"
+echo "== cold and warm done: rc=124 on either means it was still running at the timeout"

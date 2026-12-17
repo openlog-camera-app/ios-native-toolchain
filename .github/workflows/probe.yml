@@ -5,14 +5,30 @@ on:
       runner:
         description: runner label (macos-15-intel or macos-15)
         default: macos-15-intel
+      app_run:
+        description: "app run id whose app-out artifact carries sdk.zip (set = run the frontend timing probe instead of tools/probe.sh)"
+        default: ''
+      front_run:
+        description: run id holding the swfront-mac artifact (the macOS 6.2.4 frontend)
+        default: '50077646272'
+      limit_s:
+        description: seconds allowed per frontend call
+        default: '900' 
 jobs:
   probe:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - name: probe
+        if: ${{ inputs.app_run == '' }}
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
+      - name: frontend timing (our own 6.2.4 frontend on the stalling package)
+        if: ${{ inputs.app_run != '' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/frontend_timing.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.limit_s }}" 2>&1 | tee probe.log
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: probe, path: probe.log }
