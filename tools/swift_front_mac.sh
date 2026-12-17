@@ -61,6 +61,12 @@ ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark b
 # SDKs", a SEND_ERROR), which then left the build-types list empty and tripped
 # "Either SHARED, STATIC, or OBJECT_LIBRARY must be specified" in AddSwiftStdlib.cmake:2100. The tree supports a
 # dynamic stdlib for Darwin SDKs, so build that; the module is what the app needs either way.
+# Run 50058303909 reached 1h28m into the build and died compiling SwiftCompilerSources/AST.o:
+#   swllvm-mac/include/llvm/ADT/iterator_range.h:43:13: error: field has incomplete type
+#   'clang::DeclContext::all_lookups_iterator'
+# That is the Swift-in-Swift sources going through C++ interop with the host 6.1.2 compiler. The tree has a real
+# option for it, SWIFT_ENABLE_SWIFT_IN_SWIFT (default ON); turning it off builds the frontend from C++ only, which
+# is a supported configuration, and keeps the stage's purpose intact: a 6.2.4 compiler and a 6.2.4 stdlib.
 echo "=== configure: host compiler, iOS stdlib"
 cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
@@ -71,6 +77,7 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
   -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
+  -DSWIFT_ENABLE_SWIFT_IN_SWIFT=OFF \
   -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
   -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
