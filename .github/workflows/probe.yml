@@ -26,6 +26,12 @@ jobs:
         if: ${{ inputs.app_run == '' }}
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
+      - name: frontend module-cache reuse (warm-up twice, same cache)
+        if: ${{ inputs.emitter == 'reuse' || inputs.emitter == 'reuse-artifact' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/frontend_reuse_probe.sh "${{ inputs.app_run }}" "${{ inputs.emitter == 'reuse' && 'apple' || 'artifact' }}" 900 "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: frontend build configuration (no build)
         if: ${{ inputs.emitter == 'config' }}
         shell: bash
