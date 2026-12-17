@@ -74,6 +74,14 @@ EOP
   PM=""
   if [ -d "$ROOT/out-mods" ]; then PM=$ROOT/out-mods; HF=""; fi
   if [ -z "$PM" ] && [ -z "$HF" ] && [ "${NO_MODULES:-0}" != "1" ]; then HF=xcode; fi
+  # The module emitter does not have to be the Xcode that supplies the SDK. Xcode 26's SDK has no arm64 Swift
+  # interfaces, so the subset must come from 16.4, while Apple's 6.2.4 frontend in Xcode 26.3 is the only 6.2.4
+  # compiler we can run on a runner. MODULE_EMITTER names that frontend explicitly.
+  if [ -n "${MODULE_EMITTER:-}" ]; then
+    [ -x "$MODULE_EMITTER" ] || { echo "FATAL MODULE_EMITTER '$MODULE_EMITTER' is not an executable file"; exit 1; }
+    HF=$MODULE_EMITTER
+    echo "== module emitter pinned to $HF"
+  fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
   bash $ROOT/tools/build_sdk.sh "$ROOT/out-ios/clang-resource/include" "$PWD/sdk.zip" "${HF:-}" "${PM:-}"
   # A zero-module sdk.zip is indistinguishable from a deliberate interfaces-only build once it is

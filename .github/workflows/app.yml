@@ -32,6 +32,9 @@ on:
       hostfront_run_id:
         description: run id of a successful swift-hostmod swiftllvm run (artifact swhost with a macOS swift-frontend). Empty = sdk.zip ships interfaces only
         default: ''
+      module_emitter:
+        description: absolute path to a swift-frontend to emit the modules, independent of the selected Xcode (empty = xcode)
+        default: ''
 jobs:
   app:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
@@ -89,6 +92,7 @@ jobs:
           NO_MODULES: ${{ inputs.no_modules }}
           SWIFT_SERIALIZATION_TAG: ${{ inputs.serialization_tag }}
           SWIFT_EXPECTED: ${{ (inputs.swift_run_id != '' || inputs.framework_url != '') && '1' || '0' }}
+          MODULE_EMITTER: ${{ inputs.module_emitter }}
         run: bash tools/build_app.sh 2>&1 | tee build-app.log
       # The artifact service dropped the connection once ("Failed to CreateArtifact: ECONNRESET") on a build that
       # had already succeeded, so one retry is worth the ten seconds it costs.
