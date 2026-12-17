@@ -34,11 +34,16 @@ PY
 [ -f app.zip ] && [ -f swf.zip ] || { echo "FATAL download failed"; exit 1; }
 mkdir -p app swf && unzip -qo app.zip -d app && unzip -qo swf.zip -d swf
 mkdir -p sdk
-if unzip -l app.zip | grep -q 'sdk.zip'; then
-  (cd sdk && unzip -qo ../app.zip)   # the artifact is sdk.zip itself
+SDKZIP=$(find app -name 'sdk.zip' | head -1)
+if [ -n "$SDKZIP" ]; then
+  echo "sdk.zip from the artifact: $SDKZIP"
+  (cd sdk && unzip -qo "../$SDKZIP")
 else
-  (cd sdk && unzip -qo ../app/outapp/NativeIPA.ipa && unzip -qo Payload/NativeIPA.app/sdk.zip)
+  echo "sdk.zip from inside the IPA"
+  (cd app && unzip -qo outapp/NativeIPA.ipa && cd sdk 2>/dev/null || true)
+  (cd sdk && unzip -qo ../app/Payload/NativeIPA.app/sdk.zip)
 fi
+[ -d sdk/iPhoneOS.sdk ] || { echo "FATAL no iPhoneOS.sdk after unpacking"; ls -R sdk | head -20; exit 1; }
 ls sdk | head
 curl -sSL -o asn1.zip https://codeload.github.com/apple/swift-asn1/zip/refs/tags/1.6.0
 mkdir -p asn1 && unzip -qo asn1.zip -d asn1
