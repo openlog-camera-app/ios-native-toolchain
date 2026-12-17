@@ -57,6 +57,14 @@ time ninja -C $W/b-mac install 2>&1 | tail -15
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL LLVMConfig.cmake was not installed"; exit 1; }
 [ -f $OUT/lib/cmake/clang/ClangConfig.cmake ] || { echo "FATAL ClangConfig.cmake was not installed"; exit 1; }
 [ -f $OUT/share/clang/features.json ] || { echo "FATAL share/clang/features.json was not installed; stage C needs it"; exit 1; }
+# LLVM deliberately does not install its generated private headers, but Swift's build includes them:
+# run 50024775273 died on "llvm/Config/config.h file not found" from swift/include/swift/Basic/TaskQueue.h.
+# Ship the build tree's generated include directory with the install, which is what a developer's LLVM build
+# tree gives any consumer of it.
+if [ -d $W/b-mac/include ]; then
+  cp -R $W/b-mac/include/. $OUT/include/ && echo "=== merged the build tree's generated headers into the install"
+fi
+[ -f $OUT/include/llvm/Config/config.h ] || { echo "FATAL llvm/Config/config.h is not in the install"; exit 1; }
 # The Swift build needs the table generators and llvm-config from the same tree it links against.
 mkdir -p $OUT/bin
 for f in llvm-tblgen llvm-min-tblgen clang-tblgen llvm-config llvm-ar llvm-nm llvm-ranlib clang; do
@@ -107,6 +115,21 @@ for f in $EXPECTED; do
 done
 echo "=== every binary the export file names is present"
 ls $OUT/bin
+echo "=== the install's headers compile the way Swift's build includes them"
+cat > $ROOT/probe-hdr.cpp <<'EOC'
+#include "llvm/Config/config.h"
+#include "llvm/Config/llvm-config.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/TargetSelect.h"
+int main() { return 0; }
+EOC
+if /usr/bin/c++ -std=c++17 -I$OUT/include -c $ROOT/probe-hdr.cpp -o $ROOT/probe-hdr.o 2> $ROOT/macB-hdr.log; then
+  echo "HEADER_PROBE_RC=0"
+else
+  head -20 $ROOT/macB-hdr.log
+  echo "FATAL a translation unit that includes LLVM's config and Support headers does not compile against this install"
+  exit 1
+fi
 echo "=== find_package(LLVM) and find_package(Clang) against this install"
 # The same call stage C makes. If it fails here, the artifact is not shippable, and I find out in stage B
 # instead of two hours later.
