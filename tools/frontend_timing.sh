@@ -22,7 +22,8 @@ def artifacts(run):
                           "https://api.github.com/repos/%s/actions/runs/%s/artifacts" % (repo, run)],
                          capture_output=True, text=True).stdout
     return {a["name"]: a["id"] for a in json.loads(out).get("artifacts", [])}
-for run, name, dest in ((app_run, "app-out", "app.zip"), (front_run, "swfront-mac", "swf.zip")):
+ids_app = artifacts(app_run)
+for run, name, dest in ((app_run, "sdk.zip" if "sdk.zip" in ids_app else "app-out", "app.zip"), (front_run, "swfront-mac", "swf.zip")):
     ids = artifacts(run)
     if name not in ids:
         print("FATAL no %s artifact in run %s (have: %s)" % (name, run, ", ".join(ids) or "none")); sys.exit(1)
@@ -32,7 +33,12 @@ for run, name, dest in ((app_run, "app-out", "app.zip"), (front_run, "swfront-ma
 PY
 [ -f app.zip ] && [ -f swf.zip ] || { echo "FATAL download failed"; exit 1; }
 mkdir -p app swf && unzip -qo app.zip -d app && unzip -qo swf.zip -d swf
-mkdir -p sdk && (cd sdk && unzip -qo ../app/outapp/NativeIPA.ipa && unzip -qo Payload/NativeIPA.app/sdk.zip)
+mkdir -p sdk
+if unzip -l app.zip | grep -q 'sdk.zip'; then
+  (cd sdk && unzip -qo ../app.zip)   # the artifact is sdk.zip itself
+else
+  (cd sdk && unzip -qo ../app/outapp/NativeIPA.ipa && unzip -qo Payload/NativeIPA.app/sdk.zip)
+fi
 ls sdk | head
 curl -sSL -o asn1.zip https://codeload.github.com/apple/swift-asn1/zip/refs/tags/1.6.0
 mkdir -p asn1 && unzip -qo asn1.zip -d asn1
@@ -62,6 +68,17 @@ run() {
   echo "-- last lines of /tmp/front-$label.log:"
   tail -25 "/tmp/front-$label.log"
 }
+warmup() {
+  local t0 t1 rc
+  printf 'import Foundation\n' > /tmp/warmup.swift
+  t0=$(date +%s)
+  timeout "$LIMIT" "$FRONT" -c "${ARGS[@]}" -module-name OdWarmup /tmp/warmup.swift -o /tmp/warmup.o > /tmp/front-warmup.log 2>&1
+  rc=$?
+  t1=$(date +%s)
+  echo "== warmup (import Foundation only): rc=$rc elapsed=$((t1-t0))s"
+  tail -10 /tmp/front-warmup.log
+}
+warmup
 run cold
 run warm
 ls -l "$OUTD"
