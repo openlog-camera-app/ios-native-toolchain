@@ -14,6 +14,8 @@ fi
 [ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
 sudo xcode-select -s "$X"; xcodebuild -version
 which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake || true
+# ccache is optional, but a native build reuses object files between attempts far better than a cross build.
+command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ccache >/dev/null 2>&1 || true
 S=$HOME/sw/llvm-project
 [ -d $S ] || { echo "FATAL no llvm-project checkout at $S"; exit 1; }
 echo "=== llvm-project at: $(git -C $S log -1 --oneline | head -1)"
@@ -62,17 +64,38 @@ done
 #   but this file does not exist.
 # So: read the binaries the export file names, build the ones this install does not have, copy them in, and fail
 # here if any is still missing. A toolchain artifact that cannot be found by find_package is not an artifact.
-echo "=== binaries the LLVM export file expects"
-EXPECTED=$(grep -oE '\$\{_IMPORT_PREFIX\}/bin/[A-Za-z0-9_.+-]+' $OUT/lib/cmake/llvm/LLVMExports.cmake 2>/dev/null | sed 's#.*/bin/##' | sort -u)
-echo "$EXPECTED" | tr '\n' ' '; echo
+echo "=== binaries the export files expect"
+# The per-configuration files are where CMake spells out IMPORTED_LOCATION_RELEASE: LLVMExports-release.cmake
+# for LLVM and ClangTargets-release.cmake for Clang. Scanning only LLVMExports.cmake found nothing, produced an
+# empty list, and made the check below pass while the artifact was still missing 84 binaries - so scan the
+# release files and refuse an empty list.
+EXPECTED=$(grep -hoE '\$\{_IMPORT_PREFIX\}/bin/[A-Za-z0-9_.+-]+' \
+  $OUT/lib/cmake/llvm/LLVMExports*.cmake $OUT/lib/cmake/clang/ClangTargets*.cmake 2>/dev/null \
+  | sed 's#.*/bin/##' | sort -u)
+[ -n "$EXPECTED" ] || { echo "FATAL the export files name no binaries; the scan is wrong"; exit 1; }
+echo "$(echo "$EXPECTED" | wc -l | tr -d ' ') binaries named by the export files"
 MISSING=""
 for f in $EXPECTED; do [ -e $OUT/bin/$f ] || MISSING="$MISSING $f"; done
 if [ -n "$MISSING" ]; then
-  echo "=== building the exported tools this install is missing:$MISSING"
-  ninja -C $W/b-mac $MISSING > $ROOT/macB-tools.log 2>&1 || { tail -20 $ROOT/macB-tools.log; echo "FATAL could not build:$MISSING"; exit 1; }
+  echo "=== building the exported tools this install is missing:$(echo $MISSING | wc -w | tr -d ' ') of them"
+  # An installed name is not always a ninja target: clang-19 is built as "clang" and renamed on install.
+  ninja -C $W/b-mac -t targets all 2>/dev/null | cut -d: -f1 | sort -u > $ROOT/macB-targets.txt
+  TOBUILD=""
   for f in $MISSING; do
-    [ -e $W/b-mac/bin/$f ] || { echo "FATAL $f was built but is not in $W/b-mac/bin"; exit 1; }
-    cp $W/b-mac/bin/$f $OUT/bin/$f; echo "copied $f"
+    if grep -qx "$f" $ROOT/macB-targets.txt; then TOBUILD="$TOBUILD $f"; else
+      base=$(echo "$f" | sed -E 's/-[0-9]+$//')
+      grep -qx "$base" $ROOT/macB-targets.txt && TOBUILD="$TOBUILD $base"
+    fi
+  done
+  echo "ninja targets to build:$TOBUILD"
+  time ninja -C $W/b-mac $TOBUILD > $ROOT/macB-tools.log 2>&1 \
+    || { grep -A12 "FAILED:" $ROOT/macB-tools.log | grep -v warning | head -60; tail -10 $ROOT/macB-tools.log; echo "FATAL could not build the exported tools"; exit 1; }
+  for f in $MISSING; do
+    base=$(echo "$f" | sed -E 's/-[0-9]+$//')
+    if [ -e $W/b-mac/bin/$f ]; then cp $W/b-mac/bin/$f $OUT/bin/$f
+    elif [ -e $W/b-mac/bin/$base ]; then cp $W/b-mac/bin/$base $OUT/bin/$f
+    else echo "FATAL the export file names $f and there is no $f or $base in $W/b-mac/bin"; exit 1
+    fi
   done
 fi
 for f in $EXPECTED; do
@@ -80,5 +103,22 @@ for f in $EXPECTED; do
 done
 echo "=== every binary the export file names is present"
 ls $OUT/bin
-echo "=== install size"; du -sh $OUT; ls $OUT/lib | wc -l; du -sh $OUT/lib
+echo "=== find_package(LLVM) and find_package(Clang) against this install"
+# The same call stage C makes. If it fails here, the artifact is not shippable, and I find out in stage B
+# instead of two hours later.
+mkdir -p $ROOT/probe-find && cat > $ROOT/probe-find/CMakeLists.txt <<'EOC'
+cmake_minimum_required(VERSION 3.20)
+project(probe C CXX)
+find_package(LLVM REQUIRED CONFIG)
+find_package(Clang REQUIRED CONFIG)
+message(STATUS "probe: LLVM ${LLVM_PACKAGE_VERSION}, clang dir ${Clang_DIR}")
+EOC
+if cmake -S $ROOT/probe-find -B $ROOT/probe-find/build -DCMAKE_PREFIX_PATH=$OUT -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang > $ROOT/macB-find.log 2>&1; then
+  grep -E "probe: LLVM|^-- Configuring done" $ROOT/macB-find.log | head -3
+  echo "FIND_PACKAGE_RC=0"
+else
+  grep -E "does not exist|CMake Error" -A3 $ROOT/macB-find.log | head -30
+  echo "FATAL find_package(LLVM/Clang) rejects this install"; exit 1
+fi
+echo "=== install size"; du -sh $OUT; ls $OUT/lib | wc -l; du -sh $OUT/lib; ls $OUT/bin | wc -l
 command -v ccache >/dev/null && ccache -s | head -6 || true
