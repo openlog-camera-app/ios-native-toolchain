@@ -74,8 +74,15 @@ echo "CONFIGURE_RC=$CONF_RC"
 [ -f $W/b-macsw/build.ninja ] || { echo "FATAL no build.ninja"; exit 1; }
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
 echo "=== stage 2: build the host frontend"
+# Run 49975371487 failed in one second with "ninja: error: unknown target 'swiftc'". The driver target is not
+# called swiftc in this tree, so build the targets that exist rather than assuming names.
+FRONTEND_TARGETS="swift-frontend"
+for t in swiftc swift-driver; do
+  if ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1 | grep -qx "$t"; then FRONTEND_TARGETS="$FRONTEND_TARGETS $t"; fi
+done
+echo "=== frontend targets to build: $FRONTEND_TARGETS"
 S2=$(date +%s)
-time ninja -C $W/b-macsw swift-frontend swiftc > $ROOT/macC.log 2>&1
+time ninja -C $W/b-macsw $FRONTEND_TARGETS > $ROOT/macC.log 2>&1
 NINJA_RC=$?
 grep -A12 "FAILED:" $ROOT/macC.log | grep -v warning | head -60; tail -5 $ROOT/macC.log
 echo "NINJA_RC=$NINJA_RC"
