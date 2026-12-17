@@ -63,10 +63,24 @@ ARGS=(-emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk "$SDK" -re
       -module-name SwiftASN1 -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
       -module-cache-path "$CACHE" -I "$MODS"
       -Xcc -fmodules-cache-path="$CACHE" -Xcc -isysroot -Xcc "$SDK")
+# macOS has no timeout(1); this is the portable equivalent, and 124 means "still running when the limit hit".
+run_limited() { # $1 = log file, rest = command
+  local log=$1; shift
+  "$@" > "$log" 2>&1 &
+  local pid=$! waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1; waited=$((waited + 1))
+    if [ "$waited" -ge "$LIMIT" ]; then
+      kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124
+    fi
+  done
+  wait "$pid"
+}
+
 run() {
   local label=$1 t0 t1 rc
   t0=$(date +%s)
-  timeout "$LIMIT" "$FRONT" "${ARGS[@]}" -emit-module-path "$OUTD/$label.swiftmodule" "${FILES[@]}" > "/tmp/front-$label.log" 2>&1
+  run_limited "/tmp/front-$label.log" "$FRONT" "${ARGS[@]}" -emit-module-path "$OUTD/$label.swiftmodule" "${FILES[@]}"
   rc=$?
   t1=$(date +%s)
   echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
@@ -77,7 +91,7 @@ warmup() {
   local t0 t1 rc
   printf 'import Foundation\n' > /tmp/warmup.swift
   t0=$(date +%s)
-  timeout "$LIMIT" "$FRONT" -c "${ARGS[@]}" -module-name OdWarmup /tmp/warmup.swift -o /tmp/warmup.o > /tmp/front-warmup.log 2>&1
+  run_limited /tmp/front-warmup.log "$FRONT" -c "${ARGS[@]}" -module-name OdWarmup /tmp/warmup.swift -o /tmp/warmup.o
   rc=$?
   t1=$(date +%s)
   echo "== warmup (import Foundation only): rc=$rc elapsed=$((t1-t0))s"
