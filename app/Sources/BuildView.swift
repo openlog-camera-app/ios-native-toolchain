@@ -44,6 +44,10 @@ struct BuildView: View {
                 }
                 ProgressView(value: session.progress).tint(session.error != nil ? .red : .accentColor)
                 if let s = session.source { Text(s.label).font(.caption).foregroundColor(.secondary).lineLimit(1) }
+                if !session.finished {
+                    Label("Keep this screen open. iOS suspends the app if you switch away, and the build stops there.", systemImage: "sun.max")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
         }
     }

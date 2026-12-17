@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum StepState { case pending, active, done, failed }
 
@@ -68,6 +69,10 @@ final class BuildSession: ObservableObject, Identifiable {
     @Published var ipaURL: URL?
     @Published var ipaSize = 0
     @Published var elapsed: TimeInterval = 0
+    /// True from the moment a build starts until it finishes or fails. While it is true the screen is kept
+    /// awake: iOS suspends the whole process when the screen locks, which kills the in-process compiler
+    /// mid-call, so a locked screen used to look exactly like a build that stopped for no reason.
+    @Published var running = false
     var source: BuildSource?
     /// The build log is also written to a file as it is produced. It used to live only in memory, so a run that
     /// was cancelled or that crashed left nothing behind and a 20-minute device run's evidence was lost. The file
@@ -91,6 +96,12 @@ final class BuildSession: ObservableObject, Identifiable {
             try? data.write(to: logFileURL, options: .atomic)
         }
     }
+    deinit {
+        // The flag is process-wide. If this session is torn down while a build is still running, the screen
+        // must not stay awake for the rest of the app's life.
+        DispatchQueue.main.async { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+
     private var total = 0
     private var seen = Set<String>()
     private var t0 = Date()
@@ -127,6 +138,9 @@ final class BuildSession: ObservableObject, Identifiable {
 
     func start(_ src: BuildSource, store: RecentStore) {
         source = src; t0 = Date()
+        running = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        handle("build running: the screen is kept awake until this finishes. iOS suspends the app if you switch away, and the build stops there.")
         let line: (String) -> Void = { [weak self] s in DispatchQueue.main.async { self?.handle(s) } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var dir: URL?
@@ -156,6 +170,8 @@ final class BuildSession: ObservableObject, Identifiable {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.ipaURL = u; self.ipaSize = sz; self.finished = true; self.progress = 1
+                    self.running = false
+                    UIApplication.shared.isIdleTimerDisabled = false
                     self.elapsed = Date().timeIntervalSince(self.t0)
                     for i in self.steps.indices where self.steps[i].state != .done { self.steps[i].state = .done }
                     store.add(RecentBuild(name: self.projectName, source: src.label, date: Date(), ok: true, ipaFile: u.lastPathComponent, size: sz))
@@ -164,6 +180,8 @@ final class BuildSession: ObservableObject, Identifiable {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.error = error.localizedDescription; self.finished = true
+                    self.running = false
+                    UIApplication.shared.isIdleTimerDisabled = false
                     self.elapsed = Date().timeIntervalSince(self.t0)
                     if let i = self.steps.firstIndex(where: { $0.state == .active }) { self.steps[i].state = .failed }
                     else if let i = self.steps.firstIndex(where: { $0.state == .pending }) { self.steps[i].state = .failed }
