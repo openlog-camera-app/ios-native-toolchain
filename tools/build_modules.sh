@@ -34,7 +34,14 @@ TAGVER=$(echo "$SWIFT_SERIALIZATION_TAG" | sed -nE 's/^swift-([0-9]+\.[0-9]+).*/
 FRONTV=$(echo "$FRONTVER" | sed -nE 's/.*Apple Swift version ([0-9]+\.[0-9]+).*/\1/p')
 echo "tag version: ${TAGVER:-<unparsed>}, frontend version: ${FRONTV:-<unparsed>}"
 if [ -z "$TAGVER" ] || [ "$TAGVER" != "$FRONTV" ]; then
-  echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
+  if [ "${SWIFT_TAG_MAY_DIFFER:-0}" = "1" ]; then
+    # Deliberate, and printed so it can never be mistaken for a match: the modules come from an older
+    # frontend but are stamped with the tag the device's compiler carries. Apple ships the same shape in
+    # Xcode 26.3 (a 6.2.4 compiler against an SDK whose interfaces were emitted by 6.2.3).
+    echo "WARNING: emitting with Swift ${FRONTV:-?} and stamping the tag $SWIFT_SERIALIZATION_TAG (SWIFT_TAG_MAY_DIFFER=1)"
+  else
+    echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
+  fi
 fi
 echo "sdk: $SDK"
 echo "resource-dir: $RES"

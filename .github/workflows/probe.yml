@@ -14,6 +14,12 @@ on:
       xcode:
         description: Xcode to lift from, for mode=lift
         default: /Applications/Xcode_26.3.app
+      lift_tag:
+        description: serialization tag to stamp (empty = the frontend's own version)
+        default: ''
+      module_list:
+        description: module list file for the emitter
+        default: tools/module-list-core.txt
 jobs:
   probe:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
@@ -28,7 +34,8 @@ jobs:
         if: ${{ inputs.mode == 'lift' }}
         shell: bash
         env:
-          MODULE_LIST: tools/module-list-min.txt
+          MODULE_LIST: ${{ inputs.module_list }}
+          LIFT_TAG: ${{ inputs.lift_tag }}
         run: |
           set -uo pipefail
           ls -d /Applications/Xcode*.app

@@ -53,7 +53,16 @@ FMAJ=${FVER%%.*}; FREST=${FVER#*.}; FMIN=${FREST%%.*}
 if [ "$FMAJ" -lt 6 ] || { [ "$FMAJ" -eq 6 ] && [ "$FMIN" -lt 2 ]; }; then
   echo "FATAL the frontend is Swift $FVER, older than 6.2"; exit 1
 fi
-SWIFT_SERIALIZATION_TAG="swift-$FVER-RELEASE"
+# LIFT_TAG overrides the stamp. The device's compiler carries its own revision string and rejects modules
+# stamped with a different one, so lifting Apple's modules for an existing device frontend means stamping that
+# frontend's tag even though the emitter is an older build. That is explicit, logged, and never silent.
+if [ -n "${LIFT_TAG:-}" ]; then
+  SWIFT_SERIALIZATION_TAG="$LIFT_TAG"
+  export SWIFT_TAG_MAY_DIFFER=1
+  echo "=== stamping $SWIFT_SERIALIZATION_TAG while the emitter is Swift $FVER (LIFT_TAG set)"
+else
+  SWIFT_SERIALIZATION_TAG="swift-$FVER-RELEASE"
+fi
 export SWIFT_SERIALIZATION_TAG
 echo "=== serialization tag: $SWIFT_SERIALIZATION_TAG"
 
