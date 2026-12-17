@@ -44,6 +44,11 @@ cmake -S $CM -B $W/b-cmark-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS
   -DCMAKE_INSTALL_PREFIX=$W/cmark-mac $LAUNCH 2>&1 | tail -8
 ninja -C $W/b-cmark-mac libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark build produced no archive"; exit 1; }
+# Run 49972539838 died at configure on my own flags: stdlib/CMakeLists.txt:139 rejects
+# SWIFT_BUILD_STATIC_STDLIB with a Darwin SDK in SWIFT_SDKS ("cannot build static standard library for Darwin
+# SDKs", a SEND_ERROR), which then left the build-types list empty and tripped
+# "Either SHARED, STATIC, or OBJECT_LIBRARY must be specified" in AddSwiftStdlib.cmake:2100. The tree supports a
+# dynamic stdlib for Darwin SDKs, so build that; the module is what the app needs either way.
 echo "=== configure: host compiler, iOS stdlib"
 cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
@@ -54,8 +59,8 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
   -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
-  -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=ON \
-  -DSWIFT_BUILD_DYNAMIC_STDLIB=OFF -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
+  -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
+  -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
   -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
   -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=X86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
