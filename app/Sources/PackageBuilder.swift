@@ -179,7 +179,11 @@ enum PackageBuilder {
                           "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
                           "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
-            if debugModuleLoading { common += ["-Xfrontend", "-debug-module-loading"] }
+            // `odswift_run` is the frontend, not the driver: everything on this line is a frontend option
+            // (-parse-as-library, -emit-module-path, -disable-autolinking-runtime-compatibility-*), and the
+            // driver-only `-Xfrontend` is an unknown argument here, which is rc=1 in zero seconds with no
+            // diagnostics. Pass the frontend flag itself.
+            if debugModuleLoading { common += ["-debug-module-loading"] }
             // A binary framework's Swift module (or module map) is found through -F, not -I.
             for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
             // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
@@ -245,6 +249,7 @@ enum PackageBuilder {
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
             logModuleLoading(out, log: log)
             if rc != 0 {
+                logCompilerFailure("\(u.package)/\(u.target.name) module", args: moduleArgs, rc: rc, output: out, log: log)
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
             }
             let obj = objsDir.appendingPathComponent("\(u.target.name).o")
@@ -254,6 +259,10 @@ enum PackageBuilder {
             (rc, out) = sw(objArgs)
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
             logModuleLoading(out, log: log)
+            if rc != 0 {
+                logCompilerFailure("\(u.package)/\(u.target.name) object", args: objArgs, rc: rc, output: out, log: log)
+                throw ZipError(failure(package: u.package, target: u.target.name, phase: "object", output: out))
+            }
             built.objects.append(obj)
             built.modules.append(u.target.name)
             if let b = resourceBundle { built.bundles.append(b) }
@@ -324,6 +333,18 @@ enum PackageBuilder {
             n += 1
             if n >= 200 { log("  ... module loading lines truncated at 200"); break }
         }
+    }
+
+    /// A failing frontend call used to leave nothing behind: its output was collected, only the first line that
+    /// contained "error:" went into the thrown message, and the build log showed rc=1 with no reason at all.
+    /// Print the exact argv and the whole output, before the failure propagates.
+    private static func logCompilerFailure(_ label: String, args: [String], rc: Int32, output: String, log: (String) -> Void) {
+        log("dep-build: \(label): rc=\(rc) - argv and output follow")
+        log("  argv: " + args.joined(separator: " "))
+        let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.isEmpty { log("  (the frontend printed nothing)") }
+        for line in lines.prefix(600) { log("  " + line) }
+        if lines.count > 600 { log("  ... \(lines.count - 600) more line(s) not shown") }
     }
 
     /// Seconds since a start time, for the compile log lines: a stall is only diagnosable if the log says
