@@ -57,6 +57,10 @@ enum PackageBuilder {
         guard let sw = t.sw else {
             throw ZipError("the Swift compiler is not available, so package sources cannot be built")
         }
+        if fm.fileExists(atPath: compileBusy.path) {
+            log("dep-build: the previous run did not come back from a package compile (marker left behind); its log ends inside that call")
+            try? fm.removeItem(at: compileBusy)
+        }
 
         // `import Swift` is implicit, so the per-import preflight never mentions it and the module it comes
         // from is the one that decides whether every package compile is cheap or type-checks the stdlib.
@@ -239,8 +243,12 @@ enum PackageBuilder {
                 log("sdk modules: \(interfaceBuilds) interface build(s) run inside this compile and print nothing while they do")
             }
             log("dep-build: \(u.package)/\(u.target.name): module compile starting, footprint \(footprint())")
+            try? Data().write(to: compileBusy)
+            let moduleHeartbeat = CompileHeartbeat(label: "\(u.package)/\(u.target.name) module", log: log)
             let moduleStart = Date()
             var (rc, out) = sw(moduleArgs)
+            moduleHeartbeat.stop()
+            try? fm.removeItem(at: compileBusy)
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) module", args: moduleArgs, rc: rc, output: out, log: log)
@@ -249,8 +257,12 @@ enum PackageBuilder {
             let obj = objsDir.appendingPathComponent("\(u.target.name).o")
             var objArgs = ["swift-frontend", "-c", "-parse-as-library"] + common + ["-o", obj.path] + sources
             log("dep-build: \(u.package)/\(u.target.name): object compile starting (\(sources.count) file(s)), footprint \(footprint())")
+            try? Data().write(to: compileBusy)
+            let objectHeartbeat = CompileHeartbeat(label: "\(u.package)/\(u.target.name) object", log: log)
             let objectStart = Date()
             (rc, out) = sw(objArgs)
+            objectHeartbeat.stop()
+            try? fm.removeItem(at: compileBusy)
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) object", args: objArgs, rc: rc, output: out, log: log)
@@ -307,6 +319,45 @@ enum PackageBuilder {
             + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
     }
+
+    /// A heartbeat for the compiler calls. The frontend runs in-process and hands its output back only when it
+    /// returns, so a call that hangs and a call that was killed look identical in the log: nothing after the
+    /// "starting" line. This writes one line every ten seconds while a call is in flight, with the app's
+    /// footprint, so a hang shows as a run of lines with a flat footprint and a kill shows as the log simply
+    /// stopping at the last one.
+    final class CompileHeartbeat {
+        private let label: String
+        private let log: (String) -> Void
+        private let start = Date()
+        private var running = true
+        private let lock = NSLock()
+        init(label: String, log: @escaping (String) -> Void) {
+            self.label = label
+            self.log = log
+            let t = Thread { [weak self] in
+                guard let self else { return }
+                while self.alive {
+                    Thread.sleep(forTimeInterval: 10)
+                    if !self.alive { break }
+                    let secs = Int(Date().timeIntervalSince(self.start))
+                    self.log("dep-build: \(self.label): still compiling, \(secs)s elapsed, footprint \(PackageBuilder.footprint())")
+                }
+            }
+            t.name = "compile-heartbeat"
+            t.start()
+        }
+        private var alive: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return running
+        }
+        func stop() {
+            lock.lock(); running = false; lock.unlock()
+        }
+    }
+
+    /// Written before a compiler call and removed after it returns, so the next launch can say whether the
+    /// previous run ever came back from that call.
+    private static var compileBusy: URL { SDKManager.root.appendingPathComponent("depcompile.busy") }
 
     /// A failing frontend call used to leave nothing behind: its output was collected, only the first line that
     /// contained "error:" went into the thrown message, and the build log showed rc=1 with no reason at all.
