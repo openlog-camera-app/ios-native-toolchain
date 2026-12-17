@@ -99,10 +99,15 @@ warmup() {
   local t0 t1 rc
   printf 'import Foundation\n' > /tmp/warmup.swift
   t0=$(date +%s)
-  run_limited /tmp/front-warmup.log "$FRONT" -c "${ARGS[@]}" -module-name OdWarmup /tmp/warmup.swift -o /tmp/warmup.o
+  run_limited /tmp/front-warmup.log "$FRONT" -c "${ARGS[@]}" -Xcc -v -module-name OdWarmup /tmp/warmup.swift -o /tmp/warmup.o
   rc=$?
   t1=$(date +%s)
   echo "== warmup (import Foundation only): rc=$rc elapsed=$((t1-t0))s"
+  echo "-- clang's own lines about the module cache:"
+  grep -a -iE 'module cache|clang -cc1|include path' /tmp/front-warmup.log | head -10
+  echo "-- .pcm files anywhere in the sandbox after the warmup:"
+  find /var/folders /tmp "$HOME/Library" -name '*.pcm' 2>/dev/null | head -20
+  echo "-- .pcm count: $(find /var/folders /tmp "$HOME/Library" -name '*.pcm' 2>/dev/null | wc -l | tr -d ' ')"
   tail -10 /tmp/front-warmup.log
 }
 warmup
