@@ -66,6 +66,14 @@ if [ -n "${MODULE_LIST:-}" ]; then
   echo "restricted to the module list in $MODULE_LIST"
 fi
 
+# The device compiles for arm64 only (-target arm64-apple-ios15.0), so the arm64e pair of every module is
+# weight the phone never loads, and it doubles what sdk.zip costs in the IPA. MODULE_ARCHES=arm64 keeps the
+# arm64 interfaces only.
+if [ "${MODULE_ARCHES:-}" = "arm64" ]; then
+  IFACES=$(printf '%s\n' "$IFACES" | grep -v 'arm64e-apple-ios' || true)
+  echo "arm64 only: dropped the arm64e interfaces"
+fi
+
 N=$(printf '%s\n' "$IFACES" | grep -c . || true)
 echo "interfaces: $N"
 # A module list whose lines do not match any interface (CRLF, a trailing space, a module with no

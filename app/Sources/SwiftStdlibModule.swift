@@ -297,6 +297,33 @@ enum SwiftStdlibModule {
         return "interface build inside the compile (no binary or cached Swift module found)"
     }
 
+    /// What the frontend will find for one imported module in this SDK subset, in the words the build log
+    /// uses: a binary module it deserializes, or an interface it type-checks in-process during the compile.
+    /// That second case is minutes of work on a phone and prints nothing while it runs, so a package build
+    /// looks stalled; naming it per import is what turns the log into an answer. nil means this SDK has no
+    /// Swift module of that name (a clang-only framework, or a module another package target provides).
+    static func resolution(ofModule name: String) -> String? {
+        let fm = FileManager.default
+        let sdk = SDKManager.sdkPath
+        let dirs = [sdk + "/usr/lib/swift/" + name + ".swiftmodule",
+                    sdk + "/System/Library/Frameworks/" + name + ".framework/Modules/" + name + ".swiftmodule",
+                    sdk + "/System/Library/PrivateFrameworks/" + name + ".framework/Modules/" + name + ".swiftmodule"]
+        for d in dirs {
+            let bin = d + "/arm64-apple-ios.swiftmodule"
+            if let a = try? fm.attributesOfItem(atPath: bin), let n = a[.size] as? NSNumber {
+                return "binary module (" + ByteCountFormatter.string(fromByteCount: n.int64Value, countStyle: .file) + ", loaded as is)"
+            }
+            let iface = d + "/arm64-apple-ios.swiftinterface"
+            if let a = try? fm.attributesOfItem(atPath: iface), let n = a[.size] as? NSNumber {
+                return "interface only, built in-process during this compile (" + ByteCountFormatter.string(fromByteCount: n.int64Value, countStyle: .file) + " of Swift)"
+            }
+        }
+        let maps = [sdk + "/System/Library/Frameworks/" + name + ".framework/Modules/module.modulemap",
+                    sdk + "/usr/include/" + name + "/module.modulemap"]
+        for m in maps where fm.fileExists(atPath: m) { return "clang module (module map, nothing to build)" }
+        return nil
+    }
+
     /// Module build plus probe, once per unpacked toolchain. Returns whether -O may be used.
     static func prepare(log: (String) -> Void) -> Bool {
         if !enabledOnDevice {

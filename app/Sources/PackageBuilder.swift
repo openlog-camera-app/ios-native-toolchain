@@ -220,6 +220,19 @@ enum PackageBuilder {
                 }
             }
             var moduleArgs = ["swift-frontend", "-emit-module", "-parse-as-library"] + common + ["-emit-module-path", modulePath.path] + sources
+            // A package that imports Foundation makes the frontend build Foundation's module from its interface
+            // inside this one compile, with nothing printed while it runs, so the log looks stalled. Say, per
+            // import, whether this SDK subset ships a binary module for it or only an interface.
+            var interfaceBuilds = 0
+            for name in importedModules(in: u.sources) where !built.modules.contains(name) && name != u.target.name {
+                if let how = SwiftStdlibModule.resolution(ofModule: name) {
+                    log("sdk module \(name): \(how)")
+                    if how.hasPrefix("interface only") { interfaceBuilds += 1 }
+                }
+            }
+            if interfaceBuilds > 0 {
+                log("sdk modules: \(interfaceBuilds) interface build(s) run inside this compile and print nothing while they do")
+            }
             var (rc, out) = sw(moduleArgs)
             if rc != 0 {
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
@@ -280,6 +293,33 @@ enum PackageBuilder {
         log("dep-build: \(u.package)/\(u.target.name): C module built, \(objects.count) object(s) (\(cxxCount) C++, \(asmCount) assembly"
             + (cxxCount > 0 ? ", -std=\(u.cxxStandard ?? "c++17")" : "") + "), module map written")
         return BuiltC(mapPath: map, includeDir: includeDir, objects: objects)
+    }
+
+    /// The modules a Swift target's sources import, deduplicated to root module names: `import Foundation`,
+    /// `import class Foundation.NSObject` and `@testable import X` all name one module. Used only for the
+    /// preflight log line that says whether the SDK ships a binary module or only an interface.
+    private static func importedModules(in sources: [URL]) -> [String] {
+        var names = Set<String>()
+        for s in sources {
+            guard let text = try? String(contentsOf: s, encoding: .utf8) else { continue }
+            for line in text.split(separator: "\n") {
+                var t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("@testable import ") {
+                    t = String(t.dropFirst("@testable import ".count))
+                } else if t.hasPrefix("import ") {
+                    t = String(t.dropFirst("import ".count))
+                } else {
+                    continue
+                }
+                // `import class Foundation.NSObject` puts the module second.
+                let parts = t.split(separator: " ").map(String.init)
+                var name = parts.count > 1 ? parts[1] : (parts.first ?? "")
+                if let dot = name.firstIndex(of: ".") { name = String(name[name.startIndex..<dot]) }
+                name = name.trimmingCharacters(in: CharacterSet(charactersIn: ";{}()"))
+                if !name.isEmpty { names.insert(name) }
+            }
+        }
+        return names.sorted()
     }
 
     /// The first line of a compiler failure that names something, so the log says which package failed and why

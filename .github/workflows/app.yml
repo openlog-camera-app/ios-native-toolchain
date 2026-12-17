@@ -20,6 +20,9 @@ on:
       module_list:
         description: optional path to a module-name list (e.g. tools/module-list.txt) to ship a core set instead of every SDK module
         default: ''
+      module_arches:
+        description: "arm64 = emit only the arm64 slice of every module (the only one the device compiles for); empty = both"
+        default: ''
       framework_url:
         description: URL of a public odswift.framework.zip release asset. Empty = take the framework from the lt artifact of swift_run_id
         default: ''
@@ -89,6 +92,7 @@ jobs:
         shell: bash
         env:
           MODULE_LIST: ${{ inputs.module_list }}
+          MODULE_ARCHES: ${{ inputs.module_arches }}
           NO_MODULES: ${{ inputs.no_modules }}
           SWIFT_SERIALIZATION_TAG: ${{ inputs.serialization_tag }}
           SWIFT_EXPECTED: ${{ (inputs.swift_run_id != '' || inputs.framework_url != '') && '1' || '0' }}

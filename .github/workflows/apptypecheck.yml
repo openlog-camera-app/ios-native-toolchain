@@ -1,0 +1,25 @@
+name: apptypecheck
+# Typechecks the app's Swift sources against the iPhoneOS SDK on a mac runner, so a syntax or type error in
+# app/Sources costs three minutes instead of a full SDK build (the app build emits the SDK modules first).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: branch or commit to typecheck (default main)
+        default: ''
+jobs:
+  t:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: typecheck the app sources
+        shell: bash
+        run: |
+          set -x
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "sdk: $SDK"
+          swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios15.0 app/Sources/*.swift
