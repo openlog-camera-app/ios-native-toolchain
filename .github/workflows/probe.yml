@@ -1,8 +1,13 @@
 name: probe
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner label (macos-15-intel or macos-15)
+        default: macos-15-intel
 jobs:
   probe:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - name: probe
