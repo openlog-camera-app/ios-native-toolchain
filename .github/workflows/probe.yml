@@ -26,6 +26,10 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - name: emit16
+        if: ${{ inputs.mode == 'emit16' }}
+        shell: bash
+        run: bash tools/probe_emit16.sh 2>&1 | tee emit16.log
       - name: flags
         if: ${{ inputs.mode == 'flags' }}
         shell: bash
@@ -61,6 +65,8 @@ jobs:
           name: probe-out
           path: |
             probe.log
+            emit16.log
+            sdk-emit16.zip
             flags.log
             iface_src.log
             iface.log
