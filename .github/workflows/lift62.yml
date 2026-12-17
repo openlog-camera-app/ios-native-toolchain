@@ -1,0 +1,40 @@
+name: lift62
+
+# Experiment branch only. Builds the iPhoneOS SDK subset from a newer Xcode whose Swift modules are 6.2+, and
+# proves it compiles a Swift module for the device. Publishes nothing: the zip is an artifact on this run.
+on:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: Xcode to lift from
+        default: /Applications/Xcode_26.3.app
+      module_list:
+        description: optional module list file (MODULE_LIST), empty for the core default
+        default: tools/module-list-min.txt
+
+jobs:
+  lift:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: lift
+        shell: bash
+        env:
+          MODULE_LIST: ${{ inputs.module_list }}
+        run: |
+          set -uo pipefail
+          echo "== the Xcodes on this image:"; ls -d /Applications/Xcode*.app
+          bash tools/lift_swift62.sh "${{ inputs.xcode }}" "$PWD/sdk-lift62.zip" 2>&1 | tee lift62.log
+          RC=${PIPESTATUS[0]}
+          echo "LIFT_RC=$RC"
+          grep -c LIFT_OK lift62.log || true
+          exit $RC
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sdk-lift62
+          path: |
+            sdk-lift62.zip
+            lift62.log
+          retention-days: 7
