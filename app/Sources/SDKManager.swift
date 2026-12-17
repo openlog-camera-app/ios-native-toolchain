@@ -30,17 +30,29 @@ enum SDKManager {
     }
     /// Keyed by the bundled sdk.zip id. A module built from one SDK's interfaces must never be reused
     /// against another SDK's: the cache is derived data, so the cheap fix is a directory per zip.
+    /// Application Support, not Caches, and deliberately so. iOS purges Library/Caches under memory pressure
+    /// without telling the app, and a clang module cache that disappears mid-build makes the importer rebuild
+    /// Darwin, ObjectiveC and CoreFoundation for every primary file instead of once: the cost is multiplied by
+    /// the number of files rather than paid once. Application Support is not purged.
+    static var moduleCacheBase: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
+    }
     static var moduleCache: URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let key = bundledID.split(separator: "-").first.map(String.init) ?? "unkeyed"
-        return base.appendingPathComponent("odmodcache-" + key, isDirectory: true)
+        return moduleCacheBase.appendingPathComponent("odmodcache-" + key, isDirectory: true)
     }
 
-    /// Every module-cache directory this app has ever created, so old ones can be swept.
+    /// Every module-cache directory this app has ever created, so old ones can be swept. Checks both places:
+    /// older installs left theirs in Caches, and those are swept too.
     static var allModuleCaches: [URL] {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
-        return names.filter { $0.hasPrefix("odmodcache") }.map { base.appendingPathComponent($0, isDirectory: true) }
+        var out: [URL] = []
+        for base in [moduleCacheBase, FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]] {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+            out += names.filter { $0.hasPrefix("odmodcache") }.map { base.appendingPathComponent($0, isDirectory: true) }
+        }
+        return out
     }
     static var ready: Bool {
         FileManager.default.fileExists(atPath: root.appendingPathComponent(marker).path) && installedID == bundledID

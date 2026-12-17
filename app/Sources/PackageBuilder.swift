@@ -179,12 +179,17 @@ enum PackageBuilder {
         let warmArgs = ["swift-frontend", "-c", "-module-cache-path", cache.path, "-target", "arm64-apple-ios15.0",
                         "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir, "-module-name", "OdWarmup", "-Onone",
                         "-enable-objc-interop", "-swift-version", "5", "-runtime-compatibility-version", "none",
-                        "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
+                        "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-v", "-Xcc", "-isysroot", "-Xcc", t.sdk,
                         warmSource.path, "-o", work.appendingPathComponent("sdk-warmup.o").path]
+        log("sdk warmup: module cache before: " + cacheSnapshot(cache))
         let warmCPU = cpuSeconds()
         let warmStart = Date()
         let (warmRC, warmOut) = sw(warmArgs)
+        log("sdk warmup: module cache after: " + cacheSnapshot(cache))
         log("sdk warmup: import Foundation rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
+        for line in warmOut.split(separator: "\n") where line.lowercased().contains("module cache") || line.lowercased().contains("clang") {
+            log("  clang: " + line.trimmingCharacters(in: .whitespaces))
+        }
         if warmRC != 0 { logCompilerFailure("sdk warmup", args: warmArgs, rc: warmRC, output: warmOut, log: log) }
 
         var built = Built(modulesDir: modulesDir)
@@ -266,7 +271,7 @@ enum PackageBuilder {
             var (rc, out) = sw(moduleArgs)
             moduleHeartbeat.stop()
             try? fm.removeItem(at: compileBusy)
-            log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart))")
+            log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart)); module cache: \(cacheSnapshot(cache))")
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) module", args: moduleArgs, rc: rc, output: out, log: log)
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
@@ -388,6 +393,24 @@ enum PackageBuilder {
         if lines.isEmpty { log("  (the frontend printed nothing)") }
         for line in lines.prefix(600) { log("  " + line) }
         if lines.count > 600 { log("  ... \(lines.count - 600) more line(s) not shown") }
+    }
+
+    /// A one-line fingerprint of the clang module cache: how many .pcm files it holds, their total size and the
+    /// newest mtime. A duration cannot tell "read from disk" from "rebuilt"; this can. Unchanged count and mtime
+    /// across a compile means the modules were read, a fresh mtime means they were built again.
+    private static func cacheSnapshot(_ dir: URL) -> String {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(atPath: dir.path) else { return "unreadable" }
+        var n = 0, bytes = 0
+        var newest = Date.distantPast
+        for case let rel as String in en where rel.hasSuffix(".pcm") {
+            guard let a = try? fm.attributesOfItem(atPath: dir.appendingPathComponent(rel).path) else { continue }
+            n += 1
+            bytes += (a[.size] as? NSNumber)?.intValue ?? 0
+            if let m = a[.modificationDate] as? Date, m > newest { newest = m }
+        }
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        return "\(n) pcm, \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), newest \(n > 0 ? f.string(from: newest) : "none")"
     }
 
     /// User+system CPU seconds for the whole process. Paired with the wall clock in the heartbeat it separates
