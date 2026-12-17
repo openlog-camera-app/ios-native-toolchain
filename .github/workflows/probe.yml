@@ -26,8 +26,12 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - name: interfaces
+        if: ${{ inputs.mode == 'iface' }}
+        shell: bash
+        run: bash tools/probe_interfaces.sh 2>&1 | tee iface.log
       - name: survey
-        if: ${{ inputs.mode != 'lift' }}
+        if: ${{ inputs.mode == 'survey' }}
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
       - name: lift
@@ -49,6 +53,7 @@ jobs:
           name: probe-out
           path: |
             probe.log
+            iface.log
             lift62.log
             sdk-lift62.zip
           retention-days: 7
