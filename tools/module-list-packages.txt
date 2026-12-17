@@ -1,3 +1,8 @@
+# SDK overlays packages and app code import, emitted as binary modules with Apple's 6.2.4 frontend so the
+# phone deserializes them instead of type-checking their interfaces in-process during every compile.
+# Accelerate and Vision are deliberately absent: Accelerate's clang module needs the vImage headers, which
+# this SDK subset does not ship, so emitting it fails with "umbrella header 'vImage.h' not found" and Vision
+# fails with it. Ship those headers in the subset first, then add both back here.
 Swift
 SwiftOnoneSupport
 _Concurrency
@@ -31,7 +36,6 @@ Accessibility
 AVFoundation
 CoreMedia
 CoreML
-Vision
 Metal
 MetalKit
 Photos
