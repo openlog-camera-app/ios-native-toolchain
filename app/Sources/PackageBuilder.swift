@@ -204,7 +204,11 @@ enum PackageBuilder {
                           // swiftCompatibility56 and swiftCompatibilityPacks, which only Xcode's driver supplies.
                           "-runtime-compatibility-version", "none",
                           "-module-cache-path", cache.path, "-I", modulesDir.path,
-                          "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk]
+                          "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
+                          // clang's builtin headers (stddef.h, stdarg.h, ...) ship inside sdk.zip under clang/include.
+                          // The app's own compile has always passed this; the package path did not, so clang fell
+                          // back to the resource dir baked in at build time, which does not exist on a device.
+                          "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
             // A binary framework's Swift module (or module map) is found through -F, not -I.
             for f in binaries where f.frameworkDir != nil { common += ["-F", f.searchDir.path] }
             // Headers from a binary slice, whether it is a framework or a bare archive: SwiftPM exposes them to
@@ -264,6 +268,8 @@ enum PackageBuilder {
             if interfaceBuilds > 0 {
                 log("sdk modules: \(interfaceBuilds) interface build(s) run inside this compile and print nothing while they do")
             }
+            let visibleModules = ((try? FileManager.default.contentsOfDirectory(atPath: modulesDir.path)) ?? []).sorted()
+            log("dep-build: \(u.package)/\(u.target.name): modules visible to this compile: " + (visibleModules.isEmpty ? "(none)" : visibleModules.joined(separator: ", ")))
             log("dep-build: \(u.package)/\(u.target.name): module compile starting, footprint \(footprint())")
             try? Data().write(to: compileBusy)
             let moduleHeartbeat = CompileHeartbeat(label: "\(u.package)/\(u.target.name) module", log: log)
