@@ -13,6 +13,10 @@ sudo xcode-select -s "$X"; xcodebuild -version
 OUT=$ROOT/swllvm-mac; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
 SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL host LLVM install missing at $OUT"; exit 1; }
+# An artifact download does not preserve the executable bit (run 50010758478: "llvm-tblgen: Permission denied").
+chmod +x $OUT/bin/* 2>/dev/null || true
+$OUT/bin/llvm-tblgen --version > /dev/null 2>&1 || { echo "FATAL $OUT/bin/llvm-tblgen does not run"; ls -l $OUT/bin/llvm-tblgen; exit 1; }
+echo "=== host tablegen runs: $($OUT/bin/llvm-tblgen --version 2>&1 | head -2 | tail -1)"
 [ -d $SW ] || { echo "FATAL no swift checkout at $SW"; exit 1; }
 [ -d $CM ] || { echo "FATAL no cmark checkout at $CM"; exit 1; }
 mkdir -p $FRONT $STD

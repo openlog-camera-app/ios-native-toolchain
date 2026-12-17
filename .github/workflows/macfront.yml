@@ -156,6 +156,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -d art-b/swllvm-mac ]; then mv art-b/swllvm-mac .; else cp -R art-b/. .; fi
+          # An artifact download does not keep the executable bit, and run 50010758478 died on
+          # "/bin/sh: .../swllvm-mac/bin/llvm-tblgen: Permission denied" at the first tablegen step.
+          chmod +x swllvm-mac/bin/* 2>/dev/null || true
           test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake || { echo "no LLVMConfig.cmake in swllvm-mac"; ls -la swllvm-mac | head; exit 1; }
           test -f swllvm-mac/lib/cmake/clang/ClangConfig.cmake || { echo "no ClangConfig.cmake in swllvm-mac"; exit 1; }
       - name: build the host Swift frontend
