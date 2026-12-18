@@ -184,7 +184,21 @@ enum PackageBuilder {
         }
         // Modules this build produces itself are not on the search path yet; `Swift` is always present and is
         // loaded as a binary module, so neither belongs in the warm-up.
-        warmModules = warmModules.filter { !providedByThisBuild.contains($0) && $0 != "Swift" }.sorted()
+        // Imports are read from the sources as written, and a package that supports several platforms writes
+        // `#if canImport(Android)` / `canImport(Glibc)` / `canImport(WinSDK)` blocks. Taking those literally put
+        // Android at the head of an iOS build's warm-up and spent 88 seconds on it on a phone. A module is only
+        // warmed if this build does not provide it, it is not the stdlib, it is not one of the names that can
+        // never exist on iOS, and the SDK subset we ship actually has it.
+        var dropped: [String] = []
+        warmModules = warmModules.filter { m in
+            if providedByThisBuild.contains(m) || m == "Swift" { return false }
+            if PackageBuilder.neverOnIOS.contains(m) { dropped.append(m); return false }
+            if SwiftStdlibModule.resolution(ofModule: m) == nil { dropped.append(m); return false }
+            return true
+        }.sorted()
+        if !dropped.isEmpty {
+            log("sdk warmup: not warming \(dropped.count) module(s) this SDK cannot provide for iOS: \(dropped.sorted().joined(separator: ", "))")
+        }
         // An interrupted build leaves Swift-*.swiftmodule.lock (and lock-<hash>) in the cache, and the next
         // compile can wait on one instead of proceeding - which looks exactly like the stall this step exists to
         // remove. Only one build runs at a time, so anything present before the warm-up starts is stale.
@@ -544,6 +558,12 @@ enum PackageBuilder {
         guard kr == KERN_SUCCESS else { return "unknown" }
         return ByteCountFormatter.string(fromByteCount: Int64(info.phys_footprint), countStyle: .memory)
     }
+
+    /// Modules that only exist on other platforms. A source file's `#if canImport(...)` branches mention them, and
+    /// the import scan cannot tell a false branch from a live one, so they are dropped by name as well as by the
+    /// SDK check: warming `Android` on an iPhone costs minutes and can never produce anything.
+    static let neverOnIOS: Set<String> = ["Android", "Glibc", "Musl", "WASILibc", "WinSDK", "ucrt", "wasi_pthread",
+                                          "CRT", "MSVC", "Bionic", "CoreFoundationAndroid"]
 
     /// The modules a Swift target's sources import, deduplicated to root module names: `import Foundation`,
     /// `import class Foundation.NSObject` and `@testable import X` all name one module. Used for the preflight log
