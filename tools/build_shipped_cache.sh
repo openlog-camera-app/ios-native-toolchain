@@ -25,6 +25,9 @@ for m in "${MODULES[@]}"; do
 done
 if [ "$(find "$CACHE" -name '*.pcm' | wc -l)" -eq 0 ]; then echo "FATAL the cache is empty; not shipping one"; exit 1; fi
 rm -f "$OUT"
-(cd "$LIVE" && zip -qry -X "$OUT" modcache)
+# Entries at the archive root, not under a "modcache/" directory: the app extracts this straight into its module
+# cache, and clang looks for its context directories there. Nesting them one level down made the seeded cache
+# invisible to the compiler - the device log showed `226 pcm in modcache` and a brand-new context directory beside it.
+(cd "$LIVE/modcache" && zip -qry -X "$OUT" .)
 echo "== shipped cache: $(ls -l "$OUT" | awk '{print $5}') bytes, $(find "$CACHE" -type f | wc -l | tr -d ' ') files"
 [ "$FAILED" -eq 0 ] || echo "== note: at least one module failed to warm; the cache still ships what it has"

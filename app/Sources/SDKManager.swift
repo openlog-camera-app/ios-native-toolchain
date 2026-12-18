@@ -102,7 +102,10 @@ enum SDKManager {
             let r = try ZipReader(url: zip)
             try fm.createDirectory(at: moduleCache, withIntermediateDirectories: true)
             let ex = try r.extract(to: moduleCache)
-            log(String(format: "shipped cache: seeded %d file(s), %d bytes in %.1fs", ex.files, ex.bytes, Date().timeIntervalSince(t0)))
+            let top = ((try? fm.contentsOfDirectory(atPath: moduleCache.path)) ?? []).sorted()
+            let pcm = (try? fm.subpathsOfDirectory(atPath: moduleCache.path).filter { $0.hasSuffix(".pcm") }.count) ?? 0
+            log(String(format: "shipped cache: seeded %d file(s), %d bytes in %.1fs; %d pcm, top level: %@",
+                       ex.files, ex.bytes, Date().timeIntervalSince(t0), pcm, top.prefix(4).joined(separator: ", ")))
         } catch {
             log("shipped cache: could not seed (\(error.localizedDescription)); discarding the partial copy and building on device")
             try? fm.removeItem(at: moduleCache)
