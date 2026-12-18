@@ -33,12 +33,12 @@ FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xc
 printf 'import Foundation\n' > /tmp/swm.swift
 run_limited() { local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! w=0
   while kill -0 "$pid" 2>/dev/null; do sleep 1; w=$((w+1)); if [ "$w" -ge "$LIMIT" ]; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124; fi; done; wait "$pid"; }
-attempt() { # $1 label, rest = extra flags
-  local label=$1; shift
+attempt() { # $1 label, $2 target, rest = extra flags
+  local label=$1 tgt=$2; shift 2
   local cache; cache=$(mktemp -d)
   local t0 t1 rc
   t0=$(date +%s)
-  run_limited "/tmp/swm-$label.log" "$FRONT" -c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES" \
+  run_limited "/tmp/swm-$label.log" "$FRONT" -c -target "$tgt" -sdk "$SDK" -resource-dir "$RES" \
     -module-name OdWarmup -enable-objc-interop -module-cache-path "$cache" \
     -Xcc -fmodules-cache-path="$cache" -Xcc -isysroot -Xcc "$SDK" "$@" /tmp/swm.swift -o "/tmp/swm-$label.o"
   rc=$?; t1=$(date +%s)
@@ -47,7 +47,6 @@ attempt() { # $1 label, rest = extra flags
   echo "-- [$label] cache top level: $(ls "$cache" | tr '\n' ' ' | cut -c1-400)"
   echo "-- [$label] first error: $(grep -m1 'error:' "/tmp/swm-$label.log" | cut -c1-200)"
 }
-attempt A-app-flags -swift-version 5 -runtime-compatibility-version none
-attempt B-no-rcv -swift-version 5
-attempt C-no-swiftversion -runtime-compatibility-version none
+attempt A-app-flags arm64-apple-ios15.0 -swift-version 5 -runtime-compatibility-version none
+attempt D-sdk-target arm64-apple-ios18.5 -swift-version 5 -runtime-compatibility-version none
 echo "== A building Swift from the interface while B or C does not names the flag that decides it."
