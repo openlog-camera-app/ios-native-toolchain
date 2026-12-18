@@ -136,11 +136,11 @@ final class BuildSession: ObservableObject, Identifiable {
         // installing. Show it as a named step with the elapsed time, so "still working" cannot be mistaken for
         // the stall it used to look like.
         else if line.hasPrefix("sdk warmup: preparing") {
-            set(2, .active, "Preparing libraries, first time only - do not close"); progress = max(progress, 0.18)
+            set(2, .active, "Preparing libraries, first time only - safe to close, progress is kept"); progress = max(progress, 0.18)
         }
         else if line.hasPrefix("sdk warmup: still preparing") {
             let secs = line.range(of: #"[0-9]+s elapsed"#, options: .regularExpression).map { String(line[$0]) } ?? "working"
-            set(2, .active, "Preparing libraries, first time only - \(secs), do not close"); progress = max(progress, 0.18)
+            set(2, .active, "Preparing libraries - \(secs) - safe to close, progress is kept"); progress = max(progress, 0.18)
         }
         else if line.hasPrefix("sdk warmup: module cache after") {
             set(2, .active, "Libraries ready, compiling packages"); progress = max(progress, 0.22)

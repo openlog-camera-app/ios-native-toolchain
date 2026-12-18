@@ -169,7 +169,7 @@ enum ProjectBuilder {
             log("module cache: \(cacheBase.path)")
             // Packages first, in their own dependency order, so the app can be compiled against their modules.
             if !depGraph.pins.isEmpty {
-                let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, log: log)
+                let builtDeps = try PackageBuilder.build(pins: depGraph.pins, work: work, tools: t, cache: cacheBase, projectImports: PackageBuilder.importedModules(in: plan.swiftSources), log: log)
                 depModulesDir = builtDeps.modulesDir
                 depObjects = builtDeps.objects
                 depFrameworks = builtDeps.frameworks

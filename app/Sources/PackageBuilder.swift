@@ -46,7 +46,7 @@ enum PackageBuilder {
 
     /// Compiles every buildable target of every fetched package. Throws on the first target that fails, naming
     /// the package, the target and the first line of the compiler's own error.
-    static func build(pins: [DependencyResolver.Pin], work: URL, tools t: ToolRunner, cache: URL, log: @escaping (String) -> Void) throws -> Built {
+    static func build(pins: [DependencyResolver.Pin], work: URL, tools t: ToolRunner, cache: URL, projectImports: [String] = [], log: @escaping (String) -> Void) throws -> Built {
         let fm = FileManager.default
         let modulesDir = work.appendingPathComponent("dep-modules", isDirectory: true)
         let objsDir = work.appendingPathComponent("dep-objs", isDirectory: true)
@@ -170,12 +170,23 @@ enum PackageBuilder {
             return empty
         }
 
-        // One compile whose only job is `import Foundation`. The cost of it is the clang importer building the
-        // SDK's C/ObjC modules (Darwin, ObjectiveC, CoreFoundation, ...) into the module cache that every later
-        // compile reuses, and until now that cost was hidden inside the first package target with nothing
-        // printed. As a step of its own it is visible, timed, and it warms the cache for what follows.
+        // One compile whose only job is the imports this build actually needs. The cost of it is the clang
+        // importer building the SDK's C/ObjC modules (Darwin, ObjectiveC, CoreFoundation, ...) into the module
+        // cache that every later compile reuses, and until now that cost was hidden inside the first package
+        // target with nothing printed. As a step of its own it is visible, timed, and it warms the cache for what
+        // follows. It used to warm `import Foundation` unconditionally, whether or not anything imported it: that
+        // spent the whole Foundation graph on a project that never touches it, and it told the user nothing about
+        // which modules they were paying for.
+        let providedByThisBuild = Set(units.map { $0.target.name }).union(binaries.map { $0.name })
+        var warmModules = projectImports
+        for u in units {
+            for m in importedModules(in: u.sources) where !warmModules.contains(m) { warmModules.append(m) }
+        }
+        // Modules this build produces itself are not on the search path yet; `Swift` is always present and is
+        // loaded as a binary module, so neither belongs in the warm-up.
+        warmModules = warmModules.filter { !providedByThisBuild.contains($0) && $0 != "Swift" }.sorted()
         let warmSource = work.appendingPathComponent("sdk-warmup.swift")
-        try? "import Foundation\n".write(to: warmSource, atomically: true, encoding: .utf8)
+        try? warmModules.map { "import " + $0 }.joined(separator: "\n").write(to: warmSource, atomically: true, encoding: .utf8)
         let warmArgs = ["swift-frontend", "-emit-module", "-parse-as-library"]
             + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
             + ["-emit-module-path", work.appendingPathComponent("OdWarmup.swiftmodule").path, warmSource.path]
@@ -183,21 +194,26 @@ enum PackageBuilder {
         // compile can wait on one instead of proceeding - which looks exactly like the stall this step exists to
         // remove. Only one build runs at a time, so anything present before the warm-up starts is stale.
         let cleared = clearStaleLocks(cache, log: log)
-        log("sdk warmup: preparing the SDK's libraries; the first build after installing takes minutes, later builds skip this")
+        log("sdk warmup: preparing the SDK's libraries for \(warmModules.count) module(s) this build imports: \(warmModules.isEmpty ? "none" : warmModules.joined(separator: ", "))")
+        log("sdk warmup: later builds reuse this preparation and skip it; closing the app now keeps the work already done")
         log("sdk warmup: module cache before: " + cacheSnapshot(cache) + (cleared == 0 ? "" : " (after clearing \(cleared) stale lock(s))"))
-        let warmCPU = cpuSeconds()
-        let warmStart = Date()
-        let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10, detail: {
-            "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); module cache: " + cacheSnapshot(cache)
-        }, log: log)
-        let (warmRC, warmOut) = sw(warmArgs)
-        warmHeartbeat.stop()
-        log("sdk warmup: module cache after: " + cacheSnapshot(cache))
-        log("sdk warmup: import Foundation rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
-        for line in warmOut.split(separator: "\n") where line.lowercased().contains("module cache") || line.lowercased().contains("clang") {
-            log("  clang: " + line.trimmingCharacters(in: .whitespaces))
+        if warmModules.isEmpty {
+            log("sdk warmup: nothing to warm; this build imports no SDK modules that need the clang importer")
+        } else {
+            let warmCPU = cpuSeconds()
+            let warmStart = Date()
+            let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10, detail: {
+                "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); module cache: " + cacheSnapshot(cache)
+            }, log: log)
+            let (warmRC, warmOut) = sw(warmArgs)
+            warmHeartbeat.stop()
+            log("sdk warmup: module cache after: " + cacheSnapshot(cache))
+            log("sdk warmup: rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
+            for line in warmOut.split(separator: "\n") where line.lowercased().contains("module cache") || line.lowercased().contains("clang") {
+                log("  clang: " + line.trimmingCharacters(in: .whitespaces))
+            }
+            if warmRC != 0 { logCompilerFailure("sdk warmup", args: warmArgs, rc: warmRC, output: warmOut, log: log) }
         }
-        if warmRC != 0 { logCompilerFailure("sdk warmup", args: warmArgs, rc: warmRC, output: warmOut, log: log) }
 
         var built = Built(modulesDir: modulesDir)
         built.frameworks = binaries
@@ -385,6 +401,31 @@ enum PackageBuilder {
     /// Written before a compiler call and removed after it returns, so the next launch can say whether the
     /// previous run ever came back from that call.
     private static var compileBusy: URL { SDKManager.root.appendingPathComponent("depcompile.busy") }
+
+    /// The modules a set of Swift files imports, deduplicated. `import Foundation`, `@testable import X` and
+    /// `import struct Foundation.Data` all reduce to the module name, because that is what decides which module
+    /// graph the importer has to build.
+    static func importedModules(in sources: [URL]) -> [String] {
+        var found: [String] = []
+        for f in sources {
+            guard f.pathExtension == "swift", let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+            for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                var t = raw.trimmingCharacters(in: .whitespaces)
+                guard t.hasPrefix("import ") || t.hasPrefix("@testable import ") else { continue }
+                t = t.replacingOccurrences(of: "@testable ", with: "")
+                guard let r = t.range(of: "import ") else { continue }
+                t = String(t[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                // `import struct Foundation.Data` puts the kind first; the module is the first dotted component.
+                if let sp = t.split(separator: " ").first, ["struct", "class", "enum", "protocol", "func", "var", "let", "typealias"].contains(String(sp)) {
+                    t = t.replacingOccurrences(of: String(sp) + " ", with: "")
+                }
+                let mod = t.split(separator: ".").first.map(String.init) ?? t
+                let clean = mod.trimmingCharacters(in: CharacterSet(charactersIn: "\";,"))
+                if !clean.isEmpty && !found.contains(clean) { found.append(clean) }
+            }
+        }
+        return found.sorted()
+    }
 
     /// Names the modules the compiler is working on right now. Both clang and the Swift frontend leave a lock file
     /// named `<Module>-<hash>.lock` (or `<Module>-<hash>.swiftmodule.lock`) beside the cache while they build that
