@@ -32,6 +32,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/frontend_reuse_probe.sh "${{ inputs.app_run }}" "${{ (inputs.emitter == 'reuse' || inputs.emitter == 'reuse-vary-i' || inputs.emitter == 'reuse-vary-sdk') && 'apple' || 'artifact' }}" 900 "${{ inputs.front_run }}" "${{ inputs.emitter == 'reuse-vary-i' && 'vary-i' || (inputs.emitter == 'reuse-vary-sdk' && 'vary-sdk' || '') }}" 2>&1 | tee probe.log
+      - name: cache relocation (relative vs absolute SDK path)
+        if: ${{ inputs.emitter == 'relocate' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/cache_relocate_probe.sh "${{ inputs.app_run }}" 900 2>&1 | tee probe.log
       - name: frontend build configuration (no build)
         if: ${{ inputs.emitter == 'config' }}
         shell: bash
