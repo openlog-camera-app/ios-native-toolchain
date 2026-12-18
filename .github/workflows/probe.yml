@@ -27,11 +27,11 @@ jobs:
         shell: bash
         run: bash tools/probe.sh 2>&1 | tee probe.log
       - name: frontend module-cache reuse (warm-up twice, same cache)
-        if: ${{ inputs.emitter == 'reuse' || inputs.emitter == 'reuse-artifact' }}
+        if: ${{ inputs.emitter == 'reuse' || inputs.emitter == 'reuse-artifact' || inputs.emitter == 'reuse-vary-i' }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash tools/frontend_reuse_probe.sh "${{ inputs.app_run }}" "${{ inputs.emitter == 'reuse' && 'apple' || 'artifact' }}" 900 "${{ inputs.front_run }}" 2>&1 | tee probe.log
+        run: bash tools/frontend_reuse_probe.sh "${{ inputs.app_run }}" "${{ (inputs.emitter == 'reuse' || inputs.emitter == 'reuse-vary-i') && 'apple' || 'artifact' }}" 900 "${{ inputs.front_run }}" "${{ inputs.emitter == 'reuse-vary-i' && 'vary-i' || '' }}" 2>&1 | tee probe.log
       - name: frontend build configuration (no build)
         if: ${{ inputs.emitter == 'config' }}
         shell: bash

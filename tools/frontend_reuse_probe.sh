@@ -3,11 +3,15 @@
 # Runs the identical warm-up (compile `import Foundation`) twice against the same module cache dir,
 # and prints the hash-named cache subdirectory, the .pcm count and the newest .pcm mtime after each,
 # so a changing hash directory (no reuse) is visible instead of inferred.
-# usage: frontend_reuse_probe.sh <app-run-id-with-app-out> [apple|artifact] [timeout-seconds]
+# usage: frontend_reuse_probe.sh <app-run-id-with-app-out> [apple|artifact] [timeout-seconds] [front-run-id] [vary-i]
+# `vary-i` gives the second warm-up a different -I directory (same cache), which is the question the device log
+# raises: if clang's context hash covers the header search paths, a per-build -I path means a new PCM universe on
+# every build and nothing is ever reused across builds.
 set -uo pipefail
 APP_RUN=${1:?app run id holding the app-out artifact}
 EMITTER=${2:-apple}
 LIMIT=${3:-900}
+VARY=${5:-}
 ROOT=$PWD
 mkdir -p timing && cd timing
 echo "== fetch app-out (sdk.zip lives inside it)"
@@ -63,7 +67,9 @@ chmod +x "$FRONT" 2>/dev/null || { echo "FATAL no usable frontend binary"; exit 
 "$FRONT" -version
 CACHE=$(mktemp -d)
 echo "cache dir: $CACHE"
-ARGS=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES"
+MODA=$(mktemp -d); MODB=$(mktemp -d)
+echo "-I for warmup1: $MODA"; echo "-I for warmup2: $MODB (vary-i=${VARY:-off})"
+base=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES"
       -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
       -module-cache-path "$CACHE" -Xcc -fmodules-cache-path="$CACHE"
       -Xcc -isysroot -Xcc "$SDK" -Xcc -v)
@@ -89,7 +95,9 @@ snapshot() { # $1 = label
 warmup() { # $1 = label
   local label=$1 t0 t1 rc
   t0=$(date +%s)
-  run_limited "/tmp/front-$label.log" "$FRONT" "${ARGS[@]}" /tmp/warmup.swift -o "/tmp/warmup-$label.o"
+  local inc="$MODA"
+  if [ "$label" = "warmup2" ] && [ "$VARY" = "vary-i" ]; then inc="$MODB"; fi
+  run_limited "/tmp/front-$label.log" "$FRONT" "${base[@]}" -I "$inc" /tmp/warmup.swift -o "/tmp/warmup-$label.o"
   rc=$?
   t1=$(date +%s)
   echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
