@@ -187,8 +187,9 @@ enum PackageBuilder {
         log("sdk warmup: module cache before: " + cacheSnapshot(cache) + (cleared == 0 ? "" : " (after clearing \(cleared) stale lock(s))"))
         let warmCPU = cpuSeconds()
         let warmStart = Date()
-        let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10,
-                                             detail: { "module cache: " + cacheSnapshot(cache) }, log: log)
+        let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10, detail: {
+            "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); module cache: " + cacheSnapshot(cache)
+        }, log: log)
         let (warmRC, warmOut) = sw(warmArgs)
         warmHeartbeat.stop()
         log("sdk warmup: module cache after: " + cacheSnapshot(cache))
@@ -384,6 +385,23 @@ enum PackageBuilder {
     /// Written before a compiler call and removed after it returns, so the next launch can say whether the
     /// previous run ever came back from that call.
     private static var compileBusy: URL { SDKManager.root.appendingPathComponent("depcompile.busy") }
+
+    /// Names the modules the compiler is working on right now. Both clang and the Swift frontend leave a lock file
+    /// named `<Module>-<hash>.lock` (or `<Module>-<hash>.swiftmodule.lock`) beside the cache while they build that
+    /// module, so the lock names are the only progress signal that moves between finished PCMs - and a count that
+    /// sits still for fifteen minutes while the locks churn is otherwise indistinguishable from a stall.
+    private static func buildingModules(_ dir: URL) -> String {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        var modules: [String] = []
+        for name in names where name.contains(".lock") {
+            var s = name
+            if let r = s.range(of: ".swiftmodule.lock") { s = String(s[s.startIndex..<r.lowerBound]) }
+            if let r = s.range(of: ".lock") { s = String(s[s.startIndex..<r.lowerBound]) }
+            if let r = s.range(of: "-", options: .backwards) { s = String(s[s.startIndex..<r.lowerBound]) }
+            if !s.isEmpty && !modules.contains(s) { modules.append(s) }
+        }
+        return modules.isEmpty ? "nothing locked" : modules.sorted().joined(separator: ", ")
+    }
 
     /// Removes the module-cache lock files an interrupted build leaves behind, and returns how many it removed.
     /// Swift writes `Swift-<hash>.swiftmodule.lock` and `...lock-<hash>` beside the modules it is building; a lock
