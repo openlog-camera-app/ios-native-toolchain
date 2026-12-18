@@ -132,6 +132,19 @@ final class BuildSession: ObservableObject, Identifiable {
             progress = 0.25 + 0.55 * Double(seen.count) / Double(max(total, 1))
         }
         else if line.hasPrefix("compiled ") { set(2, .done, line.replacingOccurrences(of: "compiled ", with: "")); set(3, .active, "Linking"); progress = 0.85 }
+        // The SDK warm-up is the one-time clang importer cost: minutes of silence on the first build after
+        // installing. Show it as a named step with the elapsed time, so "still working" cannot be mistaken for
+        // the stall it used to look like.
+        else if line.hasPrefix("sdk warmup: preparing") {
+            set(2, .active, "Preparing libraries, first time only - do not close"); progress = max(progress, 0.18)
+        }
+        else if line.hasPrefix("sdk warmup: still preparing") {
+            let secs = line.range(of: #"[0-9]+s elapsed"#, options: .regularExpression).map { String(line[$0]) } ?? "working"
+            set(2, .active, "Preparing libraries, first time only - \(secs), do not close"); progress = max(progress, 0.18)
+        }
+        else if line.hasPrefix("sdk warmup: module cache after") {
+            set(2, .active, "Libraries ready, compiling packages"); progress = max(progress, 0.22)
+        }
         else if (line.hasPrefix("asset catalog") || line.hasPrefix("note:")) && steps[2].state == .done { set(3, .active, "Packaging resources"); progress = 0.92 }
         else if line.hasPrefix("IPA written") { set(3, .done, line.replacingOccurrences(of: "IPA written: ", with: "")); progress = 1 }
     }

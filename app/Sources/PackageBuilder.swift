@@ -179,10 +179,18 @@ enum PackageBuilder {
         let warmArgs = ["swift-frontend", "-emit-module", "-parse-as-library"]
             + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
             + ["-emit-module-path", work.appendingPathComponent("OdWarmup.swiftmodule").path, warmSource.path]
-        log("sdk warmup: module cache before: " + cacheSnapshot(cache))
+        // An interrupted build leaves Swift-*.swiftmodule.lock (and lock-<hash>) in the cache, and the next
+        // compile can wait on one instead of proceeding - which looks exactly like the stall this step exists to
+        // remove. Only one build runs at a time, so anything present before the warm-up starts is stale.
+        let cleared = clearStaleLocks(cache, log: log)
+        log("sdk warmup: preparing the SDK's libraries; the first build after installing takes minutes, later builds skip this")
+        log("sdk warmup: module cache before: " + cacheSnapshot(cache) + (cleared == 0 ? "" : " (after clearing \(cleared) stale lock(s))"))
         let warmCPU = cpuSeconds()
         let warmStart = Date()
+        let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10,
+                                             detail: { "module cache: " + cacheSnapshot(cache) }, log: log)
         let (warmRC, warmOut) = sw(warmArgs)
+        warmHeartbeat.stop()
         log("sdk warmup: module cache after: " + cacheSnapshot(cache))
         log("sdk warmup: import Foundation rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
         for line in warmOut.split(separator: "\n") where line.lowercased().contains("module cache") || line.lowercased().contains("clang") {
@@ -255,7 +263,7 @@ enum PackageBuilder {
             log("dep-build: \(u.package)/\(u.target.name): modules visible to this compile: " + (visibleModules.isEmpty ? "(none)" : visibleModules.joined(separator: ", ")))
             log("dep-build: \(u.package)/\(u.target.name): module compile starting, footprint \(footprint())")
             try? Data().write(to: compileBusy)
-            let moduleHeartbeat = CompileHeartbeat(label: "\(u.package)/\(u.target.name) module", log: log)
+            let moduleHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) module: still compiling", log: log)
             let moduleStart = Date()
             var (rc, out) = sw(moduleArgs)
             moduleHeartbeat.stop()
@@ -269,7 +277,7 @@ enum PackageBuilder {
             var objArgs = ["swift-frontend", "-c", "-parse-as-library"] + common + ["-o", obj.path] + sources
             log("dep-build: \(u.package)/\(u.target.name): object compile starting (\(sources.count) file(s)), footprint \(footprint())")
             try? Data().write(to: compileBusy)
-            let objectHeartbeat = CompileHeartbeat(label: "\(u.package)/\(u.target.name) object", log: log)
+            let objectHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) object: still compiling", log: log)
             let objectStart = Date()
             (rc, out) = sw(objArgs)
             objectHeartbeat.stop()
@@ -343,17 +351,22 @@ enum PackageBuilder {
         private let cpuAtStart = PackageBuilder.cpuSeconds()
         private var running = true
         private let lock = NSLock()
-        init(label: String, log: @escaping (String) -> Void) {
+        /// `detail` lets a caller heartbeat something other than the footprint: the SDK warm-up reports the
+        /// module cache, because "the PCMs are appearing" is the only progress there is to show.
+        init(label: String, every: TimeInterval = 10, detail: (() -> String)? = nil, log: @escaping (String) -> Void) {
             self.label = label
             self.log = log
             let t = Thread { [weak self] in
                 guard let self else { return }
                 while self.alive {
-                    Thread.sleep(forTimeInterval: 10)
+                    Thread.sleep(forTimeInterval: every)
                     if !self.alive { break }
                     let secs = Int(Date().timeIntervalSince(self.start))
-                    let cpu = PackageBuilder.cpuSeconds() - self.cpuAtStart
-                    self.log("dep-build: \(self.label): still compiling, \(secs)s elapsed, cpu +\(String(format: "%.0f", cpu))s, footprint \(PackageBuilder.footprint())")
+                    let body = detail?() ?? {
+                        let cpu = PackageBuilder.cpuSeconds() - self.cpuAtStart
+                        return "cpu +\(String(format: "%.0f", cpu))s, footprint \(PackageBuilder.footprint())"
+                    }()
+                    self.log("\(self.label): \(secs)s elapsed, \(body)")
                 }
             }
             t.name = "compile-heartbeat"
@@ -371,6 +384,22 @@ enum PackageBuilder {
     /// Written before a compiler call and removed after it returns, so the next launch can say whether the
     /// previous run ever came back from that call.
     private static var compileBusy: URL { SDKManager.root.appendingPathComponent("depcompile.busy") }
+
+    /// Removes the module-cache lock files an interrupted build leaves behind, and returns how many it removed.
+    /// Swift writes `Swift-<hash>.swiftmodule.lock` and `...lock-<hash>` beside the modules it is building; a lock
+    /// whose writer is gone can make the next compile wait on a file nobody will ever release.
+    private static func clearStaleLocks(_ dir: URL, log: (String) -> Void) -> Int {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        var cleared: [String] = []
+        for name in names where name.contains(".lock") {
+            if (try? fm.removeItem(at: dir.appendingPathComponent(name))) != nil { cleared.append(name) }
+        }
+        if !cleared.isEmpty {
+            log("sdk warmup: cleared \(cleared.count) stale module-cache lock(s): \(cleared.sorted().joined(separator: ", "))")
+        }
+        return cleared.count
+    }
 
     /// A failing frontend call used to leave nothing behind: its output was collected, only the first line that
     /// contained "error:" went into the thrown message, and the build log showed rc=1 with no reason at all.
@@ -425,11 +454,15 @@ enum PackageBuilder {
             bytes += (a[.size] as? NSNumber)?.intValue ?? 0
             if let m = a[.modificationDate] as? Date, m > newest { newest = m }
         }
-        let subs = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
-            .filter { !$0.hasPrefix(".") }.sorted()
+        // Only directories: the cache also holds lock files and a timestamp, and listing those as if they were
+        // hash directories made the line harder to read than the thing it exists to show.
+        let subs = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map { $0.lastPathComponent }.sorted()
+        let locks = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.contains(".lock") }.count
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
         let where_ = subs.isEmpty ? "no subdir" : subs.joined(separator: "+")
-        return "\(n) pcm in \(where_), \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), newest \(n > 0 ? f.string(from: newest) : "none")"
+        return "\(n) pcm in \(where_), \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)), newest \(n > 0 ? f.string(from: newest) : "none"), \(locks) lock(s)"
     }
 
     /// User+system CPU seconds for the whole process. Paired with the wall clock in the heartbeat it separates
