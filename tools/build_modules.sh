@@ -99,7 +99,13 @@ emit() { # $1 = interface path
   [ "$MODNAME" = "Swift" ] && EXTRA=(-parse-stdlib)
   if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
        -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$LOG" 2>&1; then
-    return 0
+    # -compile-module-from-interface builds at the target the *interface* records and ignores -target here:
+    # the emitted module said arm64-apple-ios18.5 while the phone compiles for ios15.0, and the loader
+    # refuses a module whose target does not match, so the phone rebuilt Swift from the interface on every
+    # compile and spent minutes doing it. Check what was actually emitted and replay the flags if it is wrong.
+    EMITTED=$(emitted_target "$OUT")
+    if [ -z "$EMITTED" ] || [ "$EMITTED" = "$TGT" ]; then return 0; fi
+    echo "target mismatch: $(basename "$OUT") records $EMITTED, wanted $TGT; rebuilding with the interface's own flags" >>"$LOG"
   fi
   # Fallback for a frontend without -compile-module-from-interface. Only that class of failure may reach
   # it: re-running every failure with the interface's own flags turned a real error into a second, less
@@ -131,6 +137,10 @@ sys.stdout.write("\n".join(out))')
   "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" "${FARGS[@]}" \
     -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" \
     ${EXTRA[@]+"${EXTRA[@]}"} "$IF" >>"$FBLOG" 2>&1
+}
+
+emitted_target() { # $1 = module path; the triple the module records, e.g. arm64-apple-ios18.5
+  strings -a "$1" 2>/dev/null | grep -m1 -oE 'arm64e?-apple-ios[0-9]+(\.[0-9]+)*'
 }
 
 # What the emitted module says about the compiler that built it. The whole point of the tag is that a
