@@ -29,3 +29,24 @@ precondition(FileManager.default.fileExists(atPath: real.appendingPathComponent(
 let w3 = ZipWriter(); w3.addFile("../evil", data: Data("x".utf8)); let z3 = work.appendingPathComponent("evil.zip"); try w3.finish().write(to: z3)
 do { try ZipReader(url: z3).extract(to: real.appendingPathComponent("o3")); preconditionFailure("traversal accepted") } catch is ZipError {}
 print("ZIPTEST OK")
+
+// regression: every entry used to be stamped with one "now" and the reader set no date at all, so mtimes did not
+// survive a round trip. A shipped clang module cache depends on them, so assert the exact seconds come back.
+do {
+    let when = Date(timeIntervalSince1970: 1_700_000_000)   // even second: zip stores seconds in pairs
+    let w = ZipWriter()
+    w.addFile("a/keep.txt", data: Data("keep".utf8), date: when)
+    let z = work.appendingPathComponent("mtime.zip")
+    try w.finish().write(to: z)
+    let r = try ZipReader(url: z)
+    let got = r.entries.first?.modificationDate
+    precondition(got != nil, "entry has no modification date")
+    precondition(abs((got ?? Date.distantPast).timeIntervalSince(when)) < 2.1, "mtime round trip: \(String(describing: got)) vs \(when)")
+    let dir = work.appendingPathComponent("mtime-out")
+    _ = try r.extract(to: dir)
+    let attr = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("a/keep.txt").path)
+    let onDisk = attr[.modificationDate] as? Date
+    precondition(onDisk != nil, "extracted file has no modification date")
+    precondition(abs((onDisk ?? Date.distantPast).timeIntervalSince(when)) < 2.1, "mtime on disk: \(String(describing: onDisk)) vs \(when)")
+    print("mtime round trip ok: \(String(describing: onDisk))")
+}
