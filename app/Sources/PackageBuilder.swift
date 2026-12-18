@@ -402,31 +402,6 @@ enum PackageBuilder {
     /// previous run ever came back from that call.
     private static var compileBusy: URL { SDKManager.root.appendingPathComponent("depcompile.busy") }
 
-    /// The modules a set of Swift files imports, deduplicated. `import Foundation`, `@testable import X` and
-    /// `import struct Foundation.Data` all reduce to the module name, because that is what decides which module
-    /// graph the importer has to build.
-    static func importedModules(in sources: [URL]) -> [String] {
-        var found: [String] = []
-        for f in sources {
-            guard f.pathExtension == "swift", let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
-            for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                var t = raw.trimmingCharacters(in: .whitespaces)
-                guard t.hasPrefix("import ") || t.hasPrefix("@testable import ") else { continue }
-                t = t.replacingOccurrences(of: "@testable ", with: "")
-                guard let r = t.range(of: "import ") else { continue }
-                t = String(t[r.upperBound...]).trimmingCharacters(in: .whitespaces)
-                // `import struct Foundation.Data` puts the kind first; the module is the first dotted component.
-                if let sp = t.split(separator: " ").first, ["struct", "class", "enum", "protocol", "func", "var", "let", "typealias"].contains(String(sp)) {
-                    t = t.replacingOccurrences(of: String(sp) + " ", with: "")
-                }
-                let mod = t.split(separator: ".").first.map(String.init) ?? t
-                let clean = mod.trimmingCharacters(in: CharacterSet(charactersIn: "\";,"))
-                if !clean.isEmpty && !found.contains(clean) { found.append(clean) }
-            }
-        }
-        return found.sorted()
-    }
-
     /// Names the modules the compiler is working on right now. Both clang and the Swift frontend leave a lock file
     /// named `<Module>-<hash>.lock` (or `<Module>-<hash>.swiftmodule.lock`) beside the cache while they build that
     /// module, so the lock names are the only progress signal that moves between finished PCMs - and a count that
@@ -553,9 +528,9 @@ enum PackageBuilder {
     }
 
     /// The modules a Swift target's sources import, deduplicated to root module names: `import Foundation`,
-    /// `import class Foundation.NSObject` and `@testable import X` all name one module. Used only for the
-    /// preflight log line that says whether the SDK ships a binary module or only an interface.
-    private static func importedModules(in sources: [URL]) -> [String] {
+    /// `import class Foundation.NSObject` and `@testable import X` all name one module. Used for the preflight log
+    /// line that says whether the SDK ships a binary module or only an interface, and for the warm-up's module set.
+    static func importedModules(in sources: [URL]) -> [String] {
         var names = Set<String>()
         for s in sources {
             guard let text = try? String(contentsOf: s, encoding: .utf8) else { continue }
