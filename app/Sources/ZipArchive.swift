@@ -54,24 +54,29 @@ final class ZipWriter {
     private struct Entry {
         var name: String; var crc: UInt32; var csize: UInt32; var usize: UInt32
         var method: UInt16; var offset: UInt32; var mode: UInt16; var isDir: Bool
+        var time: UInt16; var date: UInt16
     }
     private var out = Data()
     private var entries: [Entry] = []
     private let dosTime: UInt16
     private let dosDate: UInt16
 
-    init(date: Date = Date()) {
+    /// MS-DOS date and time, the only timestamp a zip can carry. Two-second resolution, no time zone.
+    static func dosFields(_ date: Date) -> (time: UInt16, date: UInt16) {
         let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let y: Int = max(1980, c.year ?? 1980)
+        let y: Int = max(1980, min(2107, c.year ?? 1980))
         let mo: Int = c.month ?? 1
         let d: Int = c.day ?? 1
         let h: Int = c.hour ?? 0
         let mi: Int = c.minute ?? 0
         let se: Int = (c.second ?? 0) / 2
-        let dd: Int = ((y - 1980) << 9) | (mo << 5) | d
-        let tt: Int = (h << 11) | (mi << 5) | se
-        dosDate = UInt16(dd)
-        dosTime = UInt16(tt)
+        return (UInt16((h << 11) | (mi << 5) | se), UInt16(((y - 1980) << 9) | (mo << 5) | d))
+    }
+
+    init(date: Date = Date()) {
+        let f = ZipWriter.dosFields(date)
+        dosTime = f.time
+        dosDate = f.date
     }
 
     private func u16(_ v: UInt16) { out.append(UInt8(v & 0xFF)); out.append(UInt8(v >> 8)) }
@@ -82,30 +87,35 @@ final class ZipWriter {
         write(name: n, data: Data(), mode: mode, isDir: true, allowCompress: false)
     }
 
-    func addFile(_ name: String, data: Data, mode: UInt16 = 0o644) {
-        write(name: name, data: data, mode: mode, isDir: false, allowCompress: true)
+    /// `date` is the file's own modification time. It matters: a clang module cache is keyed partly on the mtimes
+    /// of the headers it was built from, so an archive that stamps every entry with one "now" turns a reusable
+    /// cache into one that is rebuilt from scratch on the other side.
+    func addFile(_ name: String, data: Data, mode: UInt16 = 0o644, date: Date? = nil) {
+        write(name: name, data: data, mode: mode, isDir: false, allowCompress: true, date: date)
     }
 
-    private func write(name: String, data: Data, mode: UInt16, isDir: Bool, allowCompress: Bool) {
+    private func write(name: String, data: Data, mode: UInt16, isDir: Bool, allowCompress: Bool, date: Date? = nil) {
+        let stamp = date.map { ZipWriter.dosFields($0) } ?? (time: dosTime, date: dosDate)
         let nameData = Data(name.utf8)
         let crc = CRC32.checksum(data)
         var payload = data
         var method: UInt16 = 0
         if allowCompress, let d = rawDeflate(data) { payload = d; method = 8 }
         let offset = UInt32(out.count)
-        u32(0x04034b50); u16(20); u16(0x0800); u16(method); u16(dosTime); u16(dosDate)
+        u32(0x04034b50); u16(20); u16(0x0800); u16(method); u16(stamp.time); u16(stamp.date)
         u32(crc); u32(UInt32(payload.count)); u32(UInt32(data.count))
         u16(UInt16(nameData.count)); u16(0)
         out.append(nameData); out.append(payload)
         entries.append(Entry(name: name, crc: crc, csize: UInt32(payload.count), usize: UInt32(data.count),
-                             method: method, offset: offset, mode: mode, isDir: isDir))
+                             method: method, offset: offset, mode: mode, isDir: isDir,
+                             time: stamp.time, date: stamp.date))
     }
 
     func finish() -> Data {
         let cdStart = UInt32(out.count)
         for e in entries {
             let nameData = Data(e.name.utf8)
-            u32(0x02014b50); u16((3 << 8) | 20); u16(20); u16(0x0800); u16(e.method); u16(dosTime); u16(dosDate)
+            u32(0x02014b50); u16((3 << 8) | 20); u16(20); u16(0x0800); u16(e.method); u16(e.time); u16(e.date)
             u32(e.crc); u32(e.csize); u32(e.usize)
             u16(UInt16(nameData.count)); u16(0); u16(0); u16(0); u16(0)
             let typeBits: UInt32 = e.isDir ? 0o040000 : 0o100000
@@ -123,7 +133,22 @@ final class ZipWriter {
 struct ZipEntry {
     let name: String; let method: UInt16; let csize: Int; let usize: Int
     let localOffset: Int; let unixMode: UInt32; let crc: UInt32
+    var dosTime: UInt16 = 0; var dosDate: UInt16 = 0
     var isDirectory: Bool { name.hasSuffix("/") }
+
+    /// The entry's own modification time, so an extracted file carries the timestamp it was archived with. A
+    /// clang module cache depends on this: header mtimes are part of what decides whether a PCM is still valid.
+    var modificationDate: Date? {
+        guard dosDate != 0 else { return nil }
+        var c = DateComponents()
+        c.year = 1980 + Int((dosDate >> 9) & 0x7F)
+        c.month = Int((dosDate >> 5) & 0x0F)
+        c.day = Int(dosDate & 0x1F)
+        c.hour = Int((dosTime >> 11) & 0x1F)
+        c.minute = Int((dosTime >> 5) & 0x3F)
+        c.second = Int(dosTime & 0x1F) * 2
+        return Calendar(identifier: .gregorian).date(from: c)
+    }
 }
 
 /// Caps for one archive. An archive that arrives over the network is untrusted input: a 2 KB zip can claim
@@ -175,6 +200,8 @@ final class ZipReader {
         for _ in 0..<total {
             if p + 46 > n || ZipReader.le32(d, p) != 0x02014b50 { throw ZipError("bad central directory") }
             let madeBy = ZipReader.le16(d, p + 4)
+            let modTime = UInt16(ZipReader.le16(d, p + 12))
+            let modDate = UInt16(ZipReader.le16(d, p + 14))
             let method = UInt16(ZipReader.le16(d, p + 10))
             let crc = UInt32(ZipReader.le32(d, p + 16))
             let cs = ZipReader.le32(d, p + 20)
@@ -190,7 +217,8 @@ final class ZipReader {
             let nameData = d.subdata(in: (d.startIndex + p + 46)..<(d.startIndex + p + 46 + nl))
             let name = String(decoding: nameData, as: UTF8.self)
             let mode: UInt32 = (madeBy >> 8) == 3 ? UInt32(ext >> 16) : 0
-            list.append(ZipEntry(name: name, method: method, csize: cs, usize: us, localOffset: off, unixMode: mode, crc: crc))
+            list.append(ZipEntry(name: name, method: method, csize: cs, usize: us, localOffset: off, unixMode: mode, crc: crc,
+                                 dosTime: modTime, dosDate: modDate))
             p += 46 + nl + el + cl
         }
         entries = list
@@ -255,6 +283,7 @@ final class ZipReader {
             summary.bytes += bytes.count
             let perm = e.unixMode & 0o777
             if perm != 0 { try fm.setAttributes([.posixPermissions: NSNumber(value: perm)], ofItemAtPath: dest.path) }
+            if let when = e.modificationDate { try? fm.setAttributes([.modificationDate: when], ofItemAtPath: dest.path) }
         }
         return summary
     }
