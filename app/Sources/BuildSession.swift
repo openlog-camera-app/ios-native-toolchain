@@ -140,7 +140,20 @@ final class BuildSession: ObservableObject, Identifiable {
         }
         else if line.hasPrefix("sdk warmup: still preparing") {
             let secs = line.range(of: #"[0-9]+s elapsed"#, options: .regularExpression).map { String(line[$0]) } ?? "working"
-            set(2, .active, "Preparing libraries - \(secs) - safe to close, progress is kept"); progress = max(progress, 0.18)
+            // "sdk warmup: still preparing Foundation: 120s elapsed, ..." - name the library so the step shows
+            // movement even when the count does not.
+            var what = "libraries"
+            if let r = line.range(of: "still preparing "), let c = line.range(of: ":", range: r.upperBound..<line.endIndex) {
+                what = String(line[r.upperBound..<c.lowerBound])
+            }
+            set(2, .active, "Preparing \(what) - \(secs) - safe to close, progress is kept"); progress = max(progress, 0.18)
+        }
+        else if line.hasPrefix("sdk warmup: preparing ") {
+            var what = "libraries"
+            if let r = line.range(of: "preparing "), let c = line.range(of: " (", range: r.upperBound..<line.endIndex) {
+                what = String(line[r.upperBound..<c.lowerBound])
+            }
+            set(2, .active, "Preparing \(what) - safe to close, progress is kept"); progress = max(progress, 0.18)
         }
         else if line.hasPrefix("sdk warmup: module cache after") {
             set(2, .active, "Libraries ready, compiling packages"); progress = max(progress, 0.22)

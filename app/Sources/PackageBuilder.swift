@@ -185,11 +185,6 @@ enum PackageBuilder {
         // Modules this build produces itself are not on the search path yet; `Swift` is always present and is
         // loaded as a binary module, so neither belongs in the warm-up.
         warmModules = warmModules.filter { !providedByThisBuild.contains($0) && $0 != "Swift" }.sorted()
-        let warmSource = work.appendingPathComponent("sdk-warmup.swift")
-        try? warmModules.map { "import " + $0 }.joined(separator: "\n").write(to: warmSource, atomically: true, encoding: .utf8)
-        let warmArgs = ["swift-frontend", "-emit-module", "-parse-as-library"]
-            + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
-            + ["-emit-module-path", work.appendingPathComponent("OdWarmup.swiftmodule").path, warmSource.path]
         // An interrupted build leaves Swift-*.swiftmodule.lock (and lock-<hash>) in the cache, and the next
         // compile can wait on one instead of proceeding - which looks exactly like the stall this step exists to
         // remove. Only one build runs at a time, so anything present before the warm-up starts is stale.
@@ -202,17 +197,40 @@ enum PackageBuilder {
         } else {
             let warmCPU = cpuSeconds()
             let warmStart = Date()
-            let warmHeartbeat = CompileHeartbeat(label: "sdk warmup: still preparing", every: 10, detail: {
-                "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); module cache: " + cacheSnapshot(cache)
-            }, log: log)
-            let (warmRC, warmOut) = sw(warmArgs)
-            warmHeartbeat.stop()
-            log("sdk warmup: module cache after: " + cacheSnapshot(cache))
-            log("sdk warmup: rc=\(warmRC) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s")
-            for line in warmOut.split(separator: "\n") where line.lowercased().contains("module cache") || line.lowercased().contains("clang") {
-                log("  clang: " + line.trimmingCharacters(in: .whitespaces))
+            var failed: [String] = []
+            // One module per invocation, in order. A single call carrying every import is one opaque blob: when it
+            // stops returning, the log cannot say which module it was inside. One call per module puts the name in
+            // the log before the call and the cache snapshot after it, so a hang names its own module.
+            for (idx, mod) in warmModules.enumerated() {
+                log("sdk warmup: preparing \(mod) (\(idx + 1) of \(warmModules.count))")
+                let src = work.appendingPathComponent("sdk-warmup-\(mod).swift")
+                try? ("import " + mod + "\n").write(to: src, atomically: true, encoding: .utf8)
+                let args = ["swift-frontend", "-emit-module", "-parse-as-library"]
+                    + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
+                    + ["-emit-module-path", work.appendingPathComponent("OdWarmup-\(mod).swiftmodule").path, src.path]
+                let before = clearStaleLocks(cache, log: log)
+                if before > 0 { log("sdk warmup: \(mod): cleared \(before) stale lock(s) before starting") }
+                // A cache that stops changing while locks accumulate is the shape of the stall seen on device, so
+                // say it out loud rather than leaving the user to compare numbers by eye.
+                var lastPCM = -1
+                var staleTicks = 0
+                let hb = CompileHeartbeat(label: "sdk warmup: still preparing \(mod)", every: 10, detail: {
+                    let snap = cacheSnapshot(cache)
+                    let n = Int(snap.split(separator: " ").first ?? "") ?? -1
+                    if n == lastPCM { staleTicks += 1 } else { staleTicks = 0; lastPCM = n }
+                    let warn = staleTicks >= 18 ? "  <-- the cache has not changed for \(staleTicks * 10)s" : ""
+                    return "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); \(snap)\(warn)"
+                }, log: log)
+                let (rc, out) = sw(args)
+                hb.stop()
+                log("sdk warmup: \(mod) rc=\(rc); module cache: " + cacheSnapshot(cache))
+                if rc != 0 {
+                    failed.append(mod)
+                    logCompilerFailure("sdk warmup \(mod)", args: args, rc: rc, output: out, log: log)
+                }
             }
-            if warmRC != 0 { logCompilerFailure("sdk warmup", args: warmArgs, rc: warmRC, output: warmOut, log: log) }
+            log("sdk warmup: finished \(warmModules.count - failed.count) of \(warmModules.count) module(s) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s"
+                + (failed.isEmpty ? "" : "; did not finish: " + failed.joined(separator: ", ")))
         }
 
         var built = Built(modulesDir: modulesDir)
