@@ -26,7 +26,7 @@ SDKZIP=$(find app -name 'sdk.zip' | head -1)
 # The layout the app has on device: a working directory with sdk/ and the module cache beside it, addressed by
 # relative paths only, so the context hash is the same string in every container.
 LIVE=$ROOT/timing/live
-mkdir -p "$LIVE" && (cd "$LIVE" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache)
+mkdir -p "$LIVE" && (cd "$LIVE" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache dep-modules)
 [ -d "$LIVE/iPhoneOS.sdk" ] || { echo "FATAL no iPhoneOS.sdk"; exit 1; }
 FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
 "$FRONT" -version
@@ -36,12 +36,18 @@ warm() { # $1 = label, $2 = module to import
   printf 'import %s\n' "$2" > "$LIVE/warm-$1.swift"
   local t0 t1 rc
   t0=$(date +%s)
-  ( cd "$LIVE" && run_limited "/tmp/ship-$1.log" "$FRONT" -c -target arm64-apple-ios15.0 \
-      -sdk iPhoneOS.sdk -resource-dir swiftres -module-name OdWarmup -swift-version 5 -enable-objc-interop \
-      -runtime-compatibility-version none -module-cache-path modcache \
-      -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk "warm-$1.swift" -o "/tmp/ship-$1.o" )
+  ( cd "$LIVE" && run_limited "/tmp/ship-$1.log" "$FRONT" -emit-module -parse-as-library \
+      -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres \
+      -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none \
+      -disable-autolinking-runtime-compatibility-dynamic-replacements \
+      -disable-autolinking-runtime-compatibility-concurrency \
+      -module-cache-path modcache -I dep-modules \
+      -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
+      -Xcc -resource-dir -Xcc swiftres/clang \
+      -emit-module-path "/tmp/ship-$1.swiftmodule" "warm-$1.swift" )
   rc=$?; t1=$(date +%s)
   echo "== warm $2: rc=$rc elapsed=$((t1-t0))s"
+  echo "-- context dirs: $(find "$LIVE/modcache" -maxdepth 1 -mindepth 1 -type d | sed "s|$LIVE/modcache/||" | sort | tr '\n' ' ')"
   echo "-- pcm: $(find "$LIVE/modcache" -name '*.pcm' | wc -l | tr -d ' ')  swiftmodule: $(find "$LIVE/modcache" -name '*.swiftmodule' | wc -l | tr -d ' ')  size: $(du -sh "$LIVE/modcache" | cut -f1)"
 }
 count_swift() { find "$LIVE/modcache" -name 'Swift-*.swiftmodule' -o -name 'SwiftOnoneSupport-*.swiftmodule' 2>/dev/null | wc -l | tr -d ' '; }
