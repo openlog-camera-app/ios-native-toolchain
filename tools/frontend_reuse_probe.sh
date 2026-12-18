@@ -68,6 +68,10 @@ chmod +x "$FRONT" 2>/dev/null || { echo "FATAL no usable frontend binary"; exit 
 CACHE=$(mktemp -d)
 echo "cache dir: $CACHE"
 MODA=$(mktemp -d); MODB=$(mktemp -d)
+# A second copy of the SDK at a different path: the app's SDK lives inside its data container, so its path changes
+# on every reinstall. If the context hash covers -isysroot, a reinstall invalidates the whole PCM cache.
+SDKB=$ROOT/timing/sdk-copy/iPhoneOS.sdk
+if [ "$VARY" = "vary-sdk" ]; then mkdir -p "$ROOT/timing/sdk-copy" && cp -R "$SDK" "$SDKB" && echo "second SDK at $SDKB"; fi
 echo "-I for warmup1: $MODA"; echo "-I for warmup2: $MODB (vary-i=${VARY:-off})"
 base=(-c -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "$RES"
       -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
@@ -96,8 +100,15 @@ warmup() { # $1 = label
   local label=$1 t0 t1 rc
   t0=$(date +%s)
   local inc="$MODA"
+  local args=("${base[@]}")
   if [ "$label" = "warmup2" ] && [ "$VARY" = "vary-i" ]; then inc="$MODB"; fi
-  run_limited "/tmp/front-$label.log" "$FRONT" "${base[@]}" -I "$inc" /tmp/warmup.swift -o "/tmp/warmup-$label.o"
+  if [ "$label" = "warmup2" ] && [ "$VARY" = "vary-sdk" ]; then
+    args=(-c -target arm64-apple-ios15.0 -sdk "$SDKB" -resource-dir "$RES"
+          -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
+          -module-cache-path "$CACHE" -Xcc -fmodules-cache-path="$CACHE"
+          -Xcc -isysroot -Xcc "$SDKB" -Xcc -v)
+  fi
+  run_limited "/tmp/front-$label.log" "$FRONT" "${args[@]}" -I "$inc" /tmp/warmup.swift -o "/tmp/warmup-$label.o"
   rc=$?
   t1=$(date +%s)
   echo "== $label: rc=$rc elapsed=$((t1-t0))s (timeout ${LIMIT}s)"
