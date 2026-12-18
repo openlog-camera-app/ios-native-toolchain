@@ -7,7 +7,7 @@ shift 3
 MODULES=("$@"); [ ${#MODULES[@]} -eq 0 ] && MODULES=(Foundation UIKit)
 LIVE=$(mktemp -d); CACHE=$LIVE/modcache
 echo "== shipped cache: sdk.zip=$SDKZIP frontend=$FRONT modules=${MODULES[*]}"
-mkdir -p "$CACHE"
+mkdir -p "$CACHE" "$LIVE/dep-modules"
 (cd "$LIVE" && unzip -qo "$SDKZIP")
 [ -d "$LIVE/iPhoneOS.sdk" ] || { echo "FATAL no iPhoneOS.sdk in $SDKZIP"; exit 1; }
 [ -d "$LIVE/swiftres" ] || { echo "FATAL no swiftres in $SDKZIP"; exit 1; }
@@ -15,10 +15,19 @@ FAILED=0
 for m in "${MODULES[@]}"; do
   printf 'import %s\n' "$m" > "$LIVE/w-$m.swift"
   t0=$(date +%s)
-  ( cd "$LIVE" && "$FRONT" -c -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres \
+  # EXACTLY the app's own argument list (PackageBuilder.commonArgs + the warm-up's -emit-module). A hand-written
+  # approximation produced a different option set, hence a different clang context hash and a different Swift
+  # module hash, and the phone rebuilt the stdlib on top of the seeded PCMs. Every flag the app passes is here:
+  # the two -disable-autolinking flags, -I modules, and -Xcc -resource-dir in particular.
+  ( cd "$LIVE" && "$FRONT" -emit-module -parse-as-library \
+      -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres \
       -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none \
-      -module-cache-path modcache -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
-      "w-$m.swift" -o "/tmp/ship-$m.o" ) > "/tmp/ship-$m.log" 2>&1
+      -disable-autolinking-runtime-compatibility-dynamic-replacements \
+      -disable-autolinking-runtime-compatibility-concurrency \
+      -module-cache-path modcache -I dep-modules \
+      -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
+      -Xcc -resource-dir -Xcc swiftres/clang \
+      -emit-module-path "/tmp/ship-$m.swiftmodule" "w-$m.swift" ) > "/tmp/ship-$m.log" 2>&1
   rc=$?; t1=$(date +%s)
   echo "== warm $m: rc=$rc in $((t1-t0))s (pcm $(find "$CACHE" -name '*.pcm' | wc -l | tr -d ' '), swiftmodule $(find "$CACHE" -name '*.swiftmodule' | wc -l | tr -d ' '))"
   [ "$rc" -ne 0 ] && { FAILED=1; echo "-- last lines:"; tail -5 "/tmp/ship-$m.log"; }
