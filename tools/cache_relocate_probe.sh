@@ -34,9 +34,13 @@ FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xc
 "$FRONT" -version
 # Two different absolute roots with the same relative layout inside them.
 R1=$(mktemp -d); R2=$(mktemp -d)
-cp -R sdk "$R1/sdk"; cp -R sdk "$R2/sdk"
+# -p preserves mtimes: a PCM is invalidated by a header whose mtime changed, so a plain copy would rebuild
+# everything for the wrong reason and prove nothing about paths.
+cp -Rp sdk "$R1/sdk"; cp -Rp sdk "$R2/sdk"
 CACHE=$(mktemp -d); MODS=$(mktemp -d)
 echo "R1=$R1"; echo "R2=$R2"; echo "cache=$CACHE"
+H=$(cd sdk/iPhoneOS.sdk/usr/include && ls | head -1)
+echo "mtime check (must match): $H in R1=$(stat -f %m "$R1/sdk/iPhoneOS.sdk/usr/include/$H" 2>/dev/null) R2=$(stat -f %m "$R2/sdk/iPhoneOS.sdk/usr/include/$H" 2>/dev/null)"
 printf 'import Foundation\n' > /tmp/reloc-warmup.swift
 run_limited() { # $1 log, rest = command
   local log=$1; shift
