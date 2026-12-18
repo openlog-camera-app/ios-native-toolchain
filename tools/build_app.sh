@@ -84,6 +84,12 @@ EOP
   fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
   bash $ROOT/tools/build_sdk.sh "$ROOT/out-ios/clang-resource/include" "$PWD/sdk.zip" "${HF:-}" "${PM:-}"
+  # The shipped module cache, built from the sdk.zip that was just made, with the same relative paths the app
+  # uses. It is bundled into the app below; if this fails the app simply builds the modules on device.
+  if [ -n "$HF" ]; then
+    bash $ROOT/tools/build_shipped_cache.sh "$PWD/sdk.zip" "$HF" "$ROOT/odmodcache.zip" Foundation UIKit \
+      || { echo "== shipped cache not produced; the app will build the SDK's modules on device"; rm -f "$ROOT/odmodcache.zip"; }
+  fi
   # A zero-module sdk.zip is indistinguishable from a deliberate interfaces-only build once it is
   # zipped, so check the archive itself whenever modules were requested.
   if [ -n "${PM:-}" ] || [ -n "${HF:-}" ]; then
