@@ -124,6 +124,14 @@ xcodebuild -project NativeIPA.xcodeproj -scheme NativeIPA -configuration Release
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
 APP=build/Build/Products/Release-iphoneos/NativeIPA.app
 ls -la $APP; ls -la $APP/Frameworks 2>/dev/null || true
+# The shipped module cache, when CI produced one: it goes inside the app bundle so the first build on an install
+# does not have to build the SDK's modules. Absent, the app builds them on device as before.
+if [ -f "$ROOT/odmodcache.zip" ]; then
+  cp "$ROOT/odmodcache.zip" "$APP/odmodcache.zip"
+  echo "== shipped module cache bundled: $(ls -l "$APP/odmodcache.zip" | awk '{print $5}') bytes"
+else
+  echo "== no odmodcache.zip; the app will build the SDK's modules on device"
+fi
 mkdir -p ipa/Payload && cp -R $APP ipa/Payload/ && (cd ipa && zip -qry -X $ROOT/outapp/NativeIPA.ipa Payload)
 unzip -tq $ROOT/outapp/NativeIPA.ipa; ls -la $ROOT/outapp
 # Ship the link map with the build: it resolves any device crash offset to a symbol.

@@ -82,10 +82,38 @@ enum SDKManager {
         return sdkVersion
     }
 
+    /// Seeds the module cache from `odmodcache.zip` when the build ships one. That archive is built in CI by
+    /// tools/shipped_cache_build.sh with relative SDK paths and preserved mtimes, which is what makes it usable
+    /// here at all. It is never the only path: absent, unreadable or already superseded, the app clears what it
+    /// wrote and builds the modules on device exactly as before, and says which happened.
+    static func seedShippedCache(log: (String) -> Void) {
+        let fm = FileManager.default
+        guard let zip = Bundle.main.url(forResource: "odmodcache", withExtension: "zip") else {
+            log("shipped cache: not bundled in this build; the SDK's modules are built on device")
+            return
+        }
+        let existing = (try? fm.contentsOfDirectory(atPath: moduleCache.path).count) ?? 0
+        if existing > 0 {
+            log("shipped cache: \(existing) entry(ies) already present; not overwriting")
+            return
+        }
+        let t0 = Date()
+        do {
+            let r = try ZipReader(url: zip)
+            try fm.createDirectory(at: moduleCache, withIntermediateDirectories: true)
+            let ex = try r.extract(to: moduleCache)
+            log(String(format: "shipped cache: seeded %d file(s), %d bytes in %.1fs", ex.files, ex.bytes, Date().timeIntervalSince(t0)))
+        } catch {
+            log("shipped cache: could not seed (\(error.localizedDescription)); discarding the partial copy and building on device")
+            try? fm.removeItem(at: moduleCache)
+        }
+    }
+
     static func ensure(log: (String) -> Void) throws {
         let want = bundledID
         if ready {
             log("SDK: reusing unpacked copy (id \(want), version \(sdkVersion))")
+            seedShippedCache(log: log)
             return
         }
         if FileManager.default.fileExists(atPath: root.path) {
@@ -112,6 +140,7 @@ enum SDKManager {
         try Data("ok".utf8).write(to: root.appendingPathComponent(marker))
         try Data(want.utf8).write(to: idFile)
         log(String(format: "SDK unpacked: %d entries in %.1fs (id %@, version %@)", r.entries.count, Date().timeIntervalSince(t0), want, sdkVersion))
+        seedShippedCache(log: log)
         let iface = sdkPath + "/usr/lib/swift/Swift.swiftmodule/arm64-apple-ios.swiftinterface"
         if let text = try? String(contentsOfFile: iface, encoding: .utf8) {
             for line in text.split(separator: "\n").prefix(8) where line.hasPrefix("// swift-module-flags:") {
