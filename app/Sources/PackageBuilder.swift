@@ -222,6 +222,9 @@ enum PackageBuilder {
                 let args = ["swift-frontend", "-emit-module", "-parse-as-library"]
                     + commonArgs(moduleName: "OdWarmup", modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
                     + ["-emit-module-path", work.appendingPathComponent("OdWarmup-\(mod).swiftmodule").path, src.path]
+                // The exact argument list, once per warm-up: a context hash that does not match the cache we
+                // shipped can only be closed by diffing two real command lines, not by comparing notes about them.
+                if idx == 0 { log("sdk warmup: argv: " + args.joined(separator: " ")) }
                 let before = clearStaleLocks(cache, log: log)
                 if before > 0 { log("sdk warmup: \(mod): cleared \(before) stale lock(s) before starting") }
                 // A cache that stops changing while locks accumulate is the shape of the stall seen on device, so
