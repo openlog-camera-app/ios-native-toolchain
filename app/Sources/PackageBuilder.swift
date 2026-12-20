@@ -238,7 +238,7 @@ enum PackageBuilder {
                     let warn = staleTicks >= 18 ? "  <-- the cache has not changed for \(staleTicks * 10)s" : ""
                     return "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); \(snap)\(warn)"
                 }, log: log)
-                let (rc, out) = sw(args)
+                let (rc, out) = frontend(sw, args)
                 hb.stop()
                 log("sdk warmup: \(mod) rc=\(rc); module cache: " + cacheSnapshot(cache))
                 if rc != 0 {
@@ -320,7 +320,7 @@ enum PackageBuilder {
             try? Data().write(to: compileBusy)
             let moduleHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) module: still compiling", log: log)
             let moduleStart = Date()
-            var (rc, out) = sw(moduleArgs)
+            var (rc, out) = frontend(sw, moduleArgs)
             moduleHeartbeat.stop()
             try? fm.removeItem(at: compileBusy)
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart)); module cache: \(cacheSnapshot(cache))")
@@ -334,7 +334,7 @@ enum PackageBuilder {
             try? Data().write(to: compileBusy)
             let objectHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) object: still compiling", log: log)
             let objectStart = Date()
-            (rc, out) = sw(objArgs)
+            (rc, out) = frontend(sw, objArgs)
             objectHeartbeat.stop()
             try? fm.removeItem(at: compileBusy)
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
@@ -489,9 +489,29 @@ enum PackageBuilder {
     /// uses it, so a flag added for one path cannot be missing from another. That drift is what made the warm-up
     /// build clang PCMs under a different fingerprint than the real compile, so the cache was never warmed while
     /// the log said it was.
+    /// Paths the frontend sees must be the same *strings* the cache was built with, or the clang module context
+    /// hash differs and every seeded PCM is invisible. The shipped cache is built with the SDK addressed relative
+    /// to the toolchain directory; the app used absolute container paths, which carry the install's UUID. So every
+    /// frontend call runs with the toolchain directory as its working directory and gets relative paths.
+    static var frontendCWD: URL { SDKManager.root }
+
+    private static func relative(_ path: String) -> String {
+        let base = SDKManager.root.path + "/"
+        return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : path
+    }
+
+    /// Runs one in-process frontend call from the toolchain directory, restoring the previous one afterwards.
+    private static func frontend(_ sw: @escaping ([String]) -> (Int32, String), _ args: [String]) -> (Int32, String) {
+        let fm = FileManager.default
+        let before = fm.currentDirectoryPath
+        guard fm.changeCurrentDirectoryPath(SDKManager.root.path) else { return sw(args) }
+        defer { _ = fm.changeCurrentDirectoryPath(before) }
+        return sw(args)
+    }
+
     private static func commonArgs(moduleName: String, modulesDir: URL, cache: URL, t: ToolRunner,
                                    binaries: [BinaryTargets.Framework]) -> [String] {
-        var a = ["-target", "arm64-apple-ios15.0", "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
+        var a = ["-target", "arm64-apple-ios15.0", "-sdk", relative(t.sdk), "-resource-dir", relative(t.swiftResourceDir),
                  "-module-name", moduleName, "-swift-version", "5", "-enable-objc-interop",
                  // Same runtime assumption as the app: without this the object autolinks swiftCompatibility56
                  // and swiftCompatibilityPacks, which only Xcode's driver supplies. The two -disable-autolinking
@@ -499,14 +519,14 @@ enum PackageBuilder {
                  "-runtime-compatibility-version", "none",
                  "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                  "-disable-autolinking-runtime-compatibility-concurrency",
-                 "-module-cache-path", cache.path, "-I", modulesDir.path,
+                 "-module-cache-path", relative(cache.path), "-I", relative(modulesDir.path),
                  // Clang's PCM cache and its builtin headers, on every path: without the resource dir clang looks
                  // for stddef.h where our clang was built, and without the cache path it writes PCMs somewhere
                  // nobody reads, which is a cold importer on every single invocation.
-                 "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
-                 "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
-        for f in binaries where f.frameworkDir != nil { a += ["-F", f.searchDir.path] }
-        for f in binaries { if let h = f.headersDir { a += ["-I", h.path] } }
+                 "-Xcc", "-fmodules-cache-path=" + relative(cache.path), "-Xcc", "-isysroot", "-Xcc", relative(t.sdk),
+                 "-Xcc", "-resource-dir", "-Xcc", relative(t.resourceDir)]
+        for f in binaries where f.frameworkDir != nil { a += ["-F", relative(f.searchDir.path)] }
+        for f in binaries { if let h = f.headersDir { a += ["-I", relative(h.path)] } }
         return a
     }
 
