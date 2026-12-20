@@ -43,7 +43,6 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        env:
           SHIP_TAG: ${{ inputs.front_run }}
         run: bash tools/swiftmod_binary_probe.sh "${{ inputs.app_run }}" 300 2>&1 | tee probe.log
       - name: swift module flags (binary module vs interface build)
