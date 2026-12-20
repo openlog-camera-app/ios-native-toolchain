@@ -28,25 +28,28 @@ SD=$LIVE/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule
 echo "== Swift module directory before:"; ls -l "$SD"
 FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
 "$FRONT" -version
-rm -f "$SD/arm64-apple-ios.swiftinterface"
-echo "== Swift module directory after removing the interface:"; ls -l "$SD"
+# The interface stays: removing it only turns a silent rebuild into an explicit error and destroys the fallback.
+echo "== Swift module directory (interface kept):"; ls -l "$SD"
 run_limited() { local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! w=0
   while kill -0 "$pid" 2>/dev/null; do sleep 1; w=$((w+1)); if [ "$w" -ge "$LIMIT" ]; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124; fi; done; wait "$pid"; }
-try_import() { # $1 label, $2 module
+try_import() { # $1 label, $2 module, $3 = force mode (empty = default)
   printf 'import %s\n' "$2" > "$LIVE/p-$1.swift"
   local t0 t1 rc
   t0=$(date +%s)
-  ( cd "$LIVE" && run_limited "/tmp/bin-$1.log" "$FRONT" -c -target arm64-apple-ios15.0 \
+  ( cd "$LIVE" && run_limited "/tmp/bin-$1.log" env ${3:+SWIFT_FORCE_MODULE_LOADING=$3} "$FRONT" -c -target arm64-apple-ios15.0 \
       -sdk iPhoneOS.sdk -resource-dir swiftres -module-name OdWarmup -swift-version 5 -enable-objc-interop \
       -runtime-compatibility-version none -module-cache-path modcache -I dep-modules \
       -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
-      -Rmodule-loading "p-$1.swift" -o "/tmp/bin-$1.o" )
+      -Rmodule-loading -Rmodule-interface-rebuild "p-$1.swift" -o "/tmp/bin-$1.o" )
   rc=$?; t1=$(date +%s)
   echo "== $1: rc=$rc elapsed=$((t1-t0))s"
-  echo "-- module-loading lines:"; grep -aE "loading module|loaded module|module file" "/tmp/bin-$1.log" | head -8
+  echo "-- source: lines (this is the answer - read what it names):"; grep -aE "source:" "/tmp/bin-$1.log" | head -6
+  echo "-- rebuild remarks:"; grep -aiE "rebuilding module|prebuilt module|out of date|not up to date" "/tmp/bin-$1.log" | head -6
   echo "-- errors:"; grep -a "error:" "/tmp/bin-$1.log" | head -4
   echo "-- swiftmodule entries in cache: $(ls "$LIVE/modcache" 2>/dev/null | grep -c '\.swiftmodule$')"
 }
-try_import swift Swift
-try_import foundation Foundation
-echo "== verdict: if rc=0 in seconds with a 'loading module ... .swiftmodule' line, the binary module is usable and the device simply is not reaching it."
+try_import swift-forced Swift only-serialized
+try_import foundation-forced Foundation only-serialized
+try_import swift-default Swift ""
+try_import foundation-default Foundation ""
+echo "== verdict: compare the forced and default runs. A 'source:' naming the .swiftmodule means the binary was loaded; a 'source:' naming the .swiftinterface plus a rebuild remark means it was not."
