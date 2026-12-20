@@ -23,8 +23,12 @@ print("downloaded", name, os.path.getsize("app.zip"), "bytes")
 PY
 mkdir -p app && unzip -qo app.zip -d app
 SDKZIP=$(find app -name 'sdk.zip' | head -1)
-LIVE=$ROOT/timing/live; mkdir -p "$LIVE" && (cd "$LIVE" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache dep-modules)
-SD=$LIVE/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule
+LIVE=$ROOT/timing/live; mkdir -p "$LIVE"
+# The sdk.zip may nest its contents, so put it somewhere known and check, rather than assuming a layout.
+WORK=$LIVE/sdk; mkdir -p "$WORK" && (cd "$WORK" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache dep-modules)
+[ -d "$WORK/iPhoneOS.sdk" ] || { echo "FATAL no iPhoneOS.sdk under $WORK after unpacking; contents:"; ls "$WORK"; exit 1; }
+echo "== work dir: $WORK (relative paths are from here)"
+SD=$WORK/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule
 echo "== Swift module directory before:"; ls -l "$SD"
 FRONT=/Applications/Xcode_26.3.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
 "$FRONT" -version
@@ -33,10 +37,10 @@ echo "== Swift module directory (interface kept):"; ls -l "$SD"
 run_limited() { local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! w=0
   while kill -0 "$pid" 2>/dev/null; do sleep 1; w=$((w+1)); if [ "$w" -ge "$LIMIT" ]; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124; fi; done; wait "$pid"; }
 try_import() { # $1 label, $2 module, $3 = force mode (empty = default)
-  printf 'import %s\n' "$2" > "$LIVE/p-$1.swift"
+  printf 'import %s\n' "$2" > "$WORK/p-$1.swift"
   local t0 t1 rc
   t0=$(date +%s)
-  ( cd "$LIVE" && run_limited "/tmp/bin-$1.log" env ${3:+SWIFT_FORCE_MODULE_LOADING=$3} "$FRONT" -c -target arm64-apple-ios15.0 \
+  ( cd "$WORK" && run_limited "/tmp/bin-$1.log" env ${3:+SWIFT_FORCE_MODULE_LOADING=$3} "$FRONT" -c -target arm64-apple-ios15.0 \
       -sdk iPhoneOS.sdk -resource-dir swiftres -module-name OdWarmup -swift-version 5 -enable-objc-interop \
       -runtime-compatibility-version none -module-cache-path modcache -I dep-modules \
       -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
@@ -46,7 +50,8 @@ try_import() { # $1 label, $2 module, $3 = force mode (empty = default)
   echo "-- source: lines (this is the answer - read what it names):"; grep -aE "source:" "/tmp/bin-$1.log" | head -6
   echo "-- rebuild remarks:"; grep -aiE "rebuilding module|prebuilt module|out of date|not up to date" "/tmp/bin-$1.log" | head -6
   echo "-- errors:"; grep -a "error:" "/tmp/bin-$1.log" | head -4
-  echo "-- swiftmodule entries in cache: $(ls "$LIVE/modcache" 2>/dev/null | grep -c '\.swiftmodule$')"
+  echo "-- swiftmodule entries in cache: $(ls "$WORK/modcache" 2>/dev/null | grep -c '\.swiftmodule$')"
+  echo "-- last lines:"; tail -4 "/tmp/bin-$1.log"
 }
 try_import swift-forced Swift only-serialized
 try_import foundation-forced Foundation only-serialized
