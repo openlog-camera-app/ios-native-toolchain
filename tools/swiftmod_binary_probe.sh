@@ -23,7 +23,21 @@ print("downloaded", name, os.path.getsize("app.zip"), "bytes")
 PY
 mkdir -p app && unzip -qo app.zip -d app
 SDKZIP=$(find app -name 'sdk.zip' | head -1)
+if [ -z "${SDKZIP:-}" ]; then
+  # No artifact left on that run: take sdk.zip out of the published IPA, which ships the same file.
+  TAG=${SHIP_TAG:?no sdk.zip in the run and SHIP_TAG is not set}
+  echo "== no sdk.zip in the artifact; taking it from the $TAG IPA"
+  ASSET=$(curl -sS -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$GITHUB_REPOSITORY-private/releases/tags/$TAG" | python3 -c 'import json,sys; print(json.load(sys.stdin)["assets"][0]["id"])')
+  curl -sSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/octet-stream" -o ipa.zip \
+    "https://api.github.com/repos/$GITHUB_REPOSITORY-private/releases/assets/$ASSET"
+  mkdir -p ipa && unzip -qo ipa.zip -d ipa
+  SDKZIP=$(find ipa -name 'sdk.zip' | head -1)
+  [ -n "${SDKZIP:-}" ] && cp "$SDKZIP" sdk-from-ipa.zip && SDKZIP=$ROOT/timing/sdk-from-ipa.zip
+fi
+[ -n "${SDKZIP:-}" ] || { echo "FATAL no sdk.zip from the artifact or the release"; exit 1; }
 LIVE=$ROOT/timing/live; mkdir -p "$LIVE"
+echo "== sdk.zip: $SDKZIP"
 # The sdk.zip may nest its contents, so put it somewhere known and check, rather than assuming a layout.
 WORK=$LIVE/sdk; mkdir -p "$WORK" && (cd "$WORK" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache dep-modules)
 [ -d "$WORK/iPhoneOS.sdk" ] || { echo "FATAL no iPhoneOS.sdk under $WORK after unpacking; contents:"; ls "$WORK"; exit 1; }
