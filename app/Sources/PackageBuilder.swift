@@ -246,6 +246,9 @@ enum PackageBuilder {
                     logCompilerFailure("sdk warmup \(mod)", args: args, rc: rc, output: out, log: log)
                 }
             }
+            // Remember the Swift module name this device's importer asked for, so the next install can seed it
+            // under that name instead of building it again.
+            SDKManager.learnSwiftHash(log: log)
             log("sdk warmup: finished \(warmModules.count - failed.count) of \(warmModules.count) module(s) in \(seconds(since: warmStart)), cpu +\(String(format: "%.1f", cpuSeconds() - warmCPU))s"
                 + (failed.isEmpty ? "" : "; did not finish: " + failed.joined(separator: ", ")))
         }

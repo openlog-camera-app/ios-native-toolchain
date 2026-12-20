@@ -82,8 +82,32 @@ enum SDKManager {
         return sdkVersion
     }
 
+    /// The Swift stdlib module the *importer* asks for is named `Swift-<hash>.swiftmodule`, and that hash is
+    /// computed from inputs that differ between the machine that built the shipped cache and the phone. The file
+    /// contents are identical; only the name differs, so the phone rebuilds the module to get the name it wants.
+    /// The hash the phone wants is visible in its own lock file (`Swift-<hash>.swiftmodule.lock`), so we record it
+    /// after the first build and, from then on, seed the shipped entry under that name.
+    static var learnedSwiftHash: URL { root.appendingPathComponent("swiftmod.hash") }
+
+    private static func swiftEntries(in dir: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasPrefix("Swift-") && $0.hasSuffix(".swiftmodule") }
+    }
+
+    /// Records the hash the importer used on this device, from the entry it just built or from its lock file.
+    static func learnSwiftHash(log: (String) -> Void) {
+        let built = swiftEntries(in: moduleCache)
+        guard let name = built.first else { return }
+        let hash = String(name.dropFirst("Swift-".count).dropLast(".swiftmodule".count))
+        guard !hash.isEmpty else { return }
+        if (try? String(contentsOf: learnedSwiftHash, encoding: .utf8)) != hash {
+            try? hash.write(to: learnedSwiftHash, atomically: true, encoding: .utf8)
+            log("shipped cache: this device asks for Swift-\(hash).swiftmodule; recorded for the next seed")
+        }
+    }
+
     /// Seeds the module cache from `odmodcache.zip` when the build ships one. That archive is built in CI by
-    /// tools/shipped_cache_build.sh with relative SDK paths and preserved mtimes, which is what makes it usable
+    /// tools/build_shipped_cache.sh with relative SDK paths and preserved mtimes, which is what makes it usable
     /// here at all. It is never the only path: absent, unreadable or already superseded, the app clears what it
     /// wrote and builds the modules on device exactly as before, and says which happened.
     static func seedShippedCache(log: (String) -> Void) {
@@ -92,9 +116,13 @@ enum SDKManager {
             log("shipped cache: not bundled in this build; the SDK's modules are built on device")
             return
         }
-        let existing = (try? fm.contentsOfDirectory(atPath: moduleCache.path).count) ?? 0
-        if existing > 0 {
-            log("shipped cache: \(existing) entry(ies) already present; not overwriting")
+        let present = (try? fm.contentsOfDirectory(atPath: moduleCache.path).count) ?? 0
+        let archiveEntries = (try? ZipReader(url: zip).entries.count) ?? -1
+        if present > 0 {
+            // Not a fresh install: do not overwrite, but still make sure the Swift entry carries the name this
+            // device asks for, which is a rename of a file that is already correct.
+            log("shipped cache: \(present) entry(ies) already in the cache, archive has \(archiveEntries); not overwriting")
+            renameShippedSwiftEntry(zip: zip, log: log)
             return
         }
         let t0 = Date()
@@ -102,13 +130,30 @@ enum SDKManager {
             let r = try ZipReader(url: zip)
             try fm.createDirectory(at: moduleCache, withIntermediateDirectories: true)
             let ex = try r.extract(to: moduleCache)
-            let top = ((try? fm.contentsOfDirectory(atPath: moduleCache.path)) ?? []).sorted()
             let pcm = (try? fm.subpathsOfDirectory(atPath: moduleCache.path).filter { $0.hasSuffix(".pcm") }.count) ?? 0
-            log(String(format: "shipped cache: seeded %d file(s), %d bytes in %.1fs; %d pcm, top level: %@",
-                       ex.files, ex.bytes, Date().timeIntervalSince(t0), pcm, top.prefix(4).joined(separator: ", ")))
+            log(String(format: "shipped cache: seeded %d of %d archive entries, %d bytes in %.1fs; %d pcm",
+                       ex.files, archiveEntries, ex.bytes, Date().timeIntervalSince(t0), pcm))
+            renameShippedSwiftEntry(zip: zip, log: log)
         } catch {
             log("shipped cache: could not seed (\(error.localizedDescription)); discarding the partial copy and building on device")
             try? fm.removeItem(at: moduleCache)
+        }
+    }
+
+    /// Copies the shipped `Swift-<hash>.swiftmodule` to the name this device asks for, when we know it.
+    private static func renameShippedSwiftEntry(zip: URL, log: (String) -> Void) {
+        let fm = FileManager.default
+        guard let want = try? String(contentsOf: learnedSwiftHash, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+              !want.isEmpty else { return }
+        let target = moduleCache.appendingPathComponent("Swift-\(want).swiftmodule")
+        if fm.fileExists(atPath: target.path) { return }
+        guard let shipped = swiftEntries(in: moduleCache).first else { return }
+        let source = moduleCache.appendingPathComponent(shipped)
+        do {
+            try fm.copyItem(at: source, to: target)
+            log("shipped cache: Swift entry shipped as \(shipped), copied to Swift-\(want).swiftmodule for this device")
+        } catch {
+            log("shipped cache: could not rename the Swift entry to Swift-\(want).swiftmodule (\(error.localizedDescription)); it will be rebuilt")
         }
     }
 
