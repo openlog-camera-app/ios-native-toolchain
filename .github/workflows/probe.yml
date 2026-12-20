@@ -38,6 +38,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/shipped_cache_build.sh "${{ inputs.app_run }}" 900 2>&1 | tee probe.log
+      - name: swift binary module (interface removed, -Rmodule-loading)
+        if: ${{ inputs.emitter == 'swiftbin' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/swiftmod_binary_probe.sh "${{ inputs.app_run }}" 300 2>&1 | tee probe.log
       - name: swift module flags (binary module vs interface build)
         if: ${{ inputs.emitter == 'swiftmod' }}
         shell: bash
