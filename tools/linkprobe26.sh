@@ -33,9 +33,10 @@ Z=$(find sdkart -name 'sdk26.zip' | head -1); [ -n "$Z" ] || { echo "FATAL no sd
 W=$ROOT/timing/work; mkdir -p "$W" && (cd "$W" && unzip -qo "$ROOT/timing/$Z")
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT" 2>/dev/null
 LLD=$(find "$ROOT/timing/llvm" -name 'ld64.lld*' -o -name 'ld.lld*' | head -1)
+X27=$(ls -d /Applications/Xcode_26.3.app 2>/dev/null || echo /Applications/Xcode.app)
 echo "== lld in the llvm artifact: $(find "$ROOT/timing/llvm" -maxdepth 5 -name 'ld*lld*' | head -5 | tr '\n' ' ')"
 if [ -z "$LLD" ]; then LLD=$(xcrun -f ld); echo "== our lld is not in that artifact; interim linker is $LLD"; fi
-SWIFTLIBDIR=$(dirname "$(find "$W/iPhoneOS.sdk" -name 'libswiftCore.tbd' -o -name 'libswiftCore.dylib' | head -1)")
+SWIFTLIBDIR=$(dirname "$(find "$W/iPhoneOS.sdk" "$X27/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" -name 'libswiftCore.tbd' -o -name 'libswiftCore.dylib' 2>/dev/null | head -1)")
 echo "== swift runtime stub dir: ${SWIFTLIBDIR:-<none in the SDK>}"
 echo "== libswiftCore* in the SDK: $(find "$W/iPhoneOS.sdk" -name 'libswiftCore*' | head -4 | tr '\n' ' ')"
 echo "== our frontend: $("$FRONT" -version | head -1)"
@@ -71,7 +72,10 @@ t0=$(date +%s)
 ( cd "$W" && "$FRONT" -c -parse-as-library -module-name Report -target arm64-apple-ios15.0 \
     -sdk "$W/iPhoneOS.sdk" -resource-dir "$W/swiftres" -module-cache-path "$W/cache" \
     -I "$BIN" -Xcc -fmodules-cache-path="$W/cache" -Xcc -isysroot -Xcc "$W/iPhoneOS.sdk" \
-    -O -Rmodule-loading main.swift -o "$W/main.o" ) > "$W/cc.log" 2>&1
+    -O -Rmodule-loading -runtime-compatibility-version none \
+    -disable-autolinking-runtime-compatibility-dynamic-replacements \
+    -disable-autolinking-runtime-compatibility-concurrency \
+    main.swift -o "$W/main.o" ) > "$W/cc.log" 2>&1
 echo "   rc=$? in $(( $(date +%s) - t0 ))s"
 echo "   Swift source: $(grep -a "source:" "$W/cc.log" | grep -a "'Swift'" | head -1 | sed 's/.*source:/source:/' | cut -c1-150)"
 echo "   errors: $(grep -a 'error:' "$W/cc.log" | head -3 | tr '\n' ' ' | cut -c1-300)"
