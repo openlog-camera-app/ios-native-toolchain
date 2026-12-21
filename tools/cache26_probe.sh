@@ -36,7 +36,20 @@ CACHEZIP=$ROOT/timing/cache26.zip
 echo "== cache26.zip: $(stat -f%z "$CACHEZIP" 2>/dev/null || stat -c%s "$CACHEZIP") bytes, $(unzip -l "$CACHEZIP" | tail -1 | awk '{print $2}') entries"
 W=$ROOT/timing/work; rm -rf "$W"; mkdir -p "$W"
 (cd "$W" && unzip -qo "$ROOT/timing/$Z")
-echo "== binmods in the subset: $(find "$W/iPhoneOS.sdk/binmods" -name '*-apple-ios.swiftmodule' 2>/dev/null | wc -l | tr -d ' ') modules"
+NB=$(find "$W/iPhoneOS.sdk/binmods" -name '*-apple-ios.swiftmodule' 2>/dev/null | wc -l | tr -d ' ')
+if [ "$NB" -eq 0 ]; then
+  # The subset predates binmods; build the same tree the app gets, from the modules it does carry.
+  mkdir -p "$W/iPhoneOS.sdk/binmods"
+  for d in "$W"/iPhoneOS.sdk/usr/lib/swift/*.swiftmodule "$W"/iPhoneOS.sdk/System/Library/Frameworks/*/Modules/*.swiftmodule; do
+    [ -d "$d" ] || continue
+    n=$(basename "$d"); mkdir -p "$W/iPhoneOS.sdk/binmods/$n"
+    cp "$d"/*-apple-ios.swiftmodule "$W/iPhoneOS.sdk/binmods/$n"/ 2>/dev/null
+  done
+  NB=$(find "$W/iPhoneOS.sdk/binmods" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ')
+  echo "== binmods built locally from the subset: $NB modules"
+else
+  echo "== binmods in the subset: $NB modules"
+fi
 run_first() { # $1 label, $2 seeded(yes/no)
   local label=$1 seeded=$2
   rm -rf "$W/modcache"; mkdir -p "$W/modcache" "$W/dep-modules"
