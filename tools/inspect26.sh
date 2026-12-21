@@ -33,4 +33,26 @@ if [ -n "${PM:-}" ]; then
 fi
 echo "== tbd stubs in the SDK: $(find "$SDK/usr/lib" -maxdepth 1 -name '*.tbd' | wc -l | tr -d ' ')"
 echo "== SDK version file: $(grep -m1 -o '"Version": "[^"]*"' "$SDK/SDKSettings.json" 2>/dev/null)"
+
+echo "== what the SDK's swiftmodule dirs actually hold"
+for m in Swift Foundation UIKit; do
+  d=$(find "$SDK" -maxdepth 6 -type d -name "$m.swiftmodule" | head -1)
+  [ -n "$d" ] && echo "   $m: $(ls "$d" | tr '\n' ' ')"
+done
+echo "== SDK-wide slices:"
+echo "   arm64-apple-ios.swiftmodule (binary): $(find "$SDK" -name 'arm64-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
+echo "   arm64e-apple-ios.swiftmodule (binary): $(find "$SDK" -name 'arm64e-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
+echo "   any *.swiftinterface: $(find "$SDK" -name '*.swiftinterface' | wc -l | tr -d ' ')"
+echo "== prebuilt-modules slices:"
+if [ -n "${PM:-}" ]; then
+  echo "   arm64 binary: $(find "$PM" -name 'arm64-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
+  echo "   arm64e binary: $(find "$PM" -name 'arm64e-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
+  echo "   interfaces: $(find "$PM" -name '*.swiftinterface' | wc -l | tr -d ' ')"
+  echo "   Foundation holds: $(ls "$PM/Foundation.swiftmodule" 2>/dev/null | tr '\n' ' ')"
+fi
+echo "== other Xcodes on this image:"; ls -d /Applications/Xcode*.app
+for X2 in /Applications/Xcode*.app; do
+  S2="$X2/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs"
+  echo "   $X2 -> $(ls "$S2" 2>/dev/null | tr '\n' ' ')"
+done
 echo "INSPECT_DONE"
