@@ -32,7 +32,12 @@ mkdir -p sdkart swf llvm && unzip -qo sdkart.zip -d sdkart && unzip -qo swf.zip 
 Z=$(find sdkart -name 'sdk26.zip' | head -1); [ -n "$Z" ] || { echo "FATAL no sdk26.zip in the artifact"; exit 1; }
 W=$ROOT/timing/work; mkdir -p "$W" && (cd "$W" && unzip -qo "$ROOT/timing/$Z")
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT" 2>/dev/null
-LLD=$(find "$ROOT/timing/llvm" -name 'ld64.lld' -o -name 'ld.lld' | head -1)
+LLD=$(find "$ROOT/timing/llvm" -name 'ld64.lld*' -o -name 'ld.lld*' | head -1)
+echo "== lld in the llvm artifact: $(find "$ROOT/timing/llvm" -maxdepth 5 -name 'ld*lld*' | head -5 | tr '\n' ' ')"
+if [ -z "$LLD" ]; then LLD=$(xcrun -f ld); echo "== our lld is not in that artifact; interim linker is $LLD"; fi
+SWIFTLIBDIR=$(dirname "$(find "$W/iPhoneOS.sdk" -name 'libswiftCore.tbd' -o -name 'libswiftCore.dylib' | head -1)")
+echo "== swift runtime stub dir: ${SWIFTLIBDIR:-<none in the SDK>}"
+echo "== libswiftCore* in the SDK: $(find "$W/iPhoneOS.sdk" -name 'libswiftCore*' | head -4 | tr '\n' ' ')"
 echo "== our frontend: $("$FRONT" -version | head -1)"
 echo "== our linker: ${LLD:-<none found>}"
 [ -n "$LLD" ] && chmod +x "$LLD" && "$LLD" --version 2>&1 | head -2
@@ -75,7 +80,7 @@ if [ -n "${LLD:-}" ] && [ -f "$W/main.o" ]; then
   echo "== link with our lld"
   t0=$(date +%s)
   ( cd "$W" && "$LLD" -arch arm64 -platform_version ios 15.0 26.2 -syslibroot "$W/iPhoneOS.sdk" \
-      -o "$W/Report" main.o -lSystem -lobjc -L"$W/iPhoneOS.sdk/usr/lib/swift/iphoneos" -lswiftCore ) > "$W/ld.log" 2>&1
+      -o "$W/Report" main.o -lSystem -lobjc ${SWIFTLIBDIR:+-L"$SWIFTLIBDIR"} -lswiftCore ) > "$W/ld.log" 2>&1
   echo "   rc=$? in $(( $(date +%s) - t0 ))s"
   echo "   linker output: $(head -6 "$W/ld.log" | tr '\n' ' ' | cut -c1-400)"
   if [ -f "$W/Report" ]; then
