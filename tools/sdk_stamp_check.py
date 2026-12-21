@@ -103,9 +103,9 @@ def main(argv):
         if not checked_versions:
             print("   no interfaces and no modules to check")
             bad += 1
-        off = [(n, v) for n, v in checked_versions.items() if minor(v) != minor(expected)]
-        for v in off:
-            print("   UNEXPECTED stamp %s (%d files), expected %s" % (v[0], v[1], expected))
+        off = [(ver, cnt) for ver, cnt in checked_versions.items() if minor(ver) != minor(expected)]
+        for ver, cnt in off:
+            print("   UNEXPECTED stamp %s (%d files), expected %s" % (ver, cnt, expected))
             bad += 1
         if not off:
             print("   every artefact present is %s, as expected" % expected)
