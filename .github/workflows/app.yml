@@ -14,6 +14,9 @@ on:
       runner:
         description: runner label (macos-15-intel or macos-15)
         default: macos-15-intel
+      sdk26:
+        description: "1 = build the subset from Xcode 26.3 the way Apple ships it (prebuilt modules, binmods, no interfaces)"
+        default: ''
       no_modules:
         description: "1 = ship no binary Swift modules at all (interfaces only)"
         default: ''
@@ -94,6 +97,7 @@ jobs:
           MODULE_LIST: ${{ inputs.module_list }}
           MODULE_ARCHES: ${{ inputs.module_arches }}
           NO_MODULES: ${{ inputs.no_modules }}
+          SDK26: ${{ inputs.sdk26 }}
           SWIFT_SERIALIZATION_TAG: ${{ inputs.serialization_tag }}
           SWIFT_EXPECTED: ${{ (inputs.swift_run_id != '' || inputs.framework_url != '') && '1' || '0' }}
           MODULE_EMITTER: ${{ inputs.module_emitter }}

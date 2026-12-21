@@ -83,7 +83,17 @@ EOP
     echo "== module emitter pinned to $HF"
   fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
-  bash $ROOT/tools/build_sdk.sh "$ROOT/out-ios/clang-resource/include" "$PWD/sdk.zip" "${HF:-}" "${PM:-}"
+  if [ "${SDK26:-0}" = "1" ]; then
+    # Xcode 26's iOS SDK ships the Swift stdlib as arm64e binary modules with no interfaces, and its 6.2.4
+    # frontend is the compiler the app runs. Build the subset the way Apple ships it instead of lifting
+    # 16.4 interfaces under 26.3 modules: that mix is what made every compile rebuild the interface.
+    X26=${SDK26_XCODE:-/Applications/Xcode_26.3.app}
+    echo "== subset from $X26 (prebuilt modules, binmods, no interfaces)"
+    bash $ROOT/tools/build_subset26.sh "$X26" "$PWD/sdk.zip" || { echo "FATAL build_subset26.sh failed"; exit 1; }
+    HF=""
+  else
+    bash $ROOT/tools/build_sdk.sh "$ROOT/out-ios/clang-resource/include" "$PWD/sdk.zip" "${HF:-}" "${PM:-}"
+  fi
   # The shipped module cache, built from the sdk.zip that was just made, with the same relative paths the app
   # uses. It is bundled into the app below; if this fails the app simply builds the modules on device.
   if [ -n "$HF" ]; then
