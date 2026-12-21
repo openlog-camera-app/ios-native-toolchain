@@ -34,7 +34,7 @@ mkdir -p "$W/mods"
 compile() { # $1 out-label, $2..: sources
   local label=$1; shift
   local cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
-  ( cd "$W" && timeout 180 "$FRONT" -emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk \
+  ( cd "$W" && perl -e 'alarm 180; exec @ARGV' "$FRONT" -emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk \
       -resource-dir swiftres -module-name Logging -swift-version 5 -enable-objc-interop \
       -runtime-compatibility-version none -disable-autolinking-runtime-compatibility-dynamic-replacements \
       -disable-autolinking-runtime-compatibility-concurrency -package-name swift_log \
@@ -49,13 +49,7 @@ for f in $(find "$W/swift-log/Sources/Logging" -name '*.swift' | sort); do
   rc=$(compile "$n" "$f")
   echo "   $n rc=$rc $(grep -a 'error:' "/tmp/bisect-$n.log" | head -1 | cut -c1-120)"
 done
-echo "== whole target, three flag sets"
-for v in full onone noauto; do
-  case $v in
-    full)   rc=$(compile all-$v $(find "$W/swift-log/Sources/Logging" -name '*.swift'));;
-    onone)  rc=$(compile all-$v $(find "$W/swift-log/Sources/Logging" -name '*.swift'));;
-    noauto) rc=$(compile all-$v $(find "$W/swift-log/Sources/Logging" -name '*.swift'));;
-  esac
-  echo "   $v rc=$rc"
-done
+echo "== the whole target again, with the same flags, to confirm the per-file result adds up"
+rc=$(compile all $(find "$W/swift-log/Sources/Logging" -name '*.swift'))
+echo "   all rc=$rc $(grep -a 'error:' /tmp/bisect-all.log | head -1 | cut -c1-160)"
 echo "BISECT_DONE"
