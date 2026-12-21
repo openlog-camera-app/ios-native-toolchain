@@ -1,0 +1,52 @@
+#!/bin/bash
+# Build the subset the way Xcode 26.3 actually ships it.
+#
+# Xcode 26.3's iPhoneOS SDK carries no Swift interfaces at all, and its toolchain carries the iOS Swift stdlib
+# only as arm64e binary modules under usr/lib/swift/iphoneos/prebuilt-modules/<sdk>. So: headers, .tbd stubs,
+# modulemaps and clang resources come from build_sdk.sh, and the Swift modules come from that prebuilt tree,
+# copied into the SDK's own usr/lib/swift where the compiler looks for them.
+#
+# usage: build_subset26.sh [xcode path] [out.zip]
+set -uo pipefail
+X=${1:-/Applications/Xcode_26.3.app}
+OUTZIP=${2:-$PWD/sdk26.zip}
+case "$OUTZIP" in /*) ;; *) OUTZIP="$PWD/$OUTZIP" ;; esac
+export DEVELOPER_DIR=$X/Contents/Developer
+SDK=$(xcrun --sdk iphoneos --show-sdk-path) || { echo "FATAL no iPhoneOS SDK under $X"; exit 1; }
+FRONT=$X/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend
+TCLIB=$X/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift
+PM=$(ls -d "$TCLIB"/iphoneos/prebuilt-modules/*/ 2>/dev/null | tail -1)
+RES=$(xcrun clang -print-resource-dir)/include
+[ -d "$SDK" ] || { echo "FATAL no SDK"; exit 1; }
+[ -n "${PM:-}" ] || { echo "FATAL no prebuilt-modules tree under $TCLIB/iphoneos"; exit 1; }
+echo "== xcode: $X"; xcodebuild -version | head -2
+echo "== sdk: $SDK"
+echo "== prebuilt modules: $PM ($(ls "$PM" | wc -l | tr -d ' ') entries)"
+echo "== frontend: $("$FRONT" -version | head -1)"
+HERE=$(cd "$(dirname "$0")" && pwd)
+bash "$HERE/build_sdk.sh" "$RES" "$OUTZIP" "" "" || { echo "FATAL build_sdk.sh failed"; exit 1; }
+
+T=$(mktemp -d); unzip -q "$OUTZIP" -d "$T" || { echo "FATAL the subset zip does not unpack"; exit 1; }
+D=$T/iPhoneOS.sdk
+mkdir -p "$D/usr/lib/swift"
+cp -R "$PM"/. "$D/usr/lib/swift/" || { echo "FATAL could not copy the prebuilt modules"; exit 1; }
+echo "== binary Swift modules in the subset: $(find "$D/usr/lib/swift" -maxdepth 2 -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
+echo "== Swift.swiftmodule holds: $(ls "$D/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | tr '\n' ' ')"
+echo "== interfaces anywhere in the subset: $(find "$D" -name '*.swiftinterface' | wc -l | tr -d ' ')"
+rm -f "$OUTZIP"
+( cd "$T" && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang swiftres ) || { echo "FATAL rezip failed"; exit 1; }
+unzip -tq "$OUTZIP" > /dev/null || { echo "FATAL the subset zip fails its integrity check"; exit 1; }
+echo "== subset zip: $(stat -f%z "$OUTZIP" 2>/dev/null || stat -c%s "$OUTZIP") bytes"
+python3 "$HERE/sdk_stamp_check.py" "$OUTZIP" 6.2.4 || { echo "FATAL stamp check failed"; exit 1; }
+
+echo "== can the subset alone compile for arm64, with no -I?"
+W=$T/probe; mkdir -p "$W"
+printf 'import Swift\nimport Foundation\npublic func f() -> Int { 42 }\n' > "$W/P.swift"
+t0=$(date +%s)
+( cd "$W" && "$FRONT" -c -parse-as-library -module-name P -target arm64-apple-ios15.0 -sdk "$D" \
+    -resource-dir "$T/swiftres" -module-cache-path "$W/cache" -Xcc -fmodules-cache-path="$W/cache" \
+    -Xcc -isysroot -Xcc "$D" -Rmodule-loading P.swift -o "$W/p.o" ) > "$W/p.log" 2>&1
+echo "   rc=$? in $(( $(date +%s) - t0 ))s  rebuilds=$(grep -ac 'rebuilding module' "$W/p.log")"
+echo "   Swift source: $(grep -a "source:" "$W/p.log" | grep -a "'Swift'" | head -1 | sed 's/.*source:/source:/' | cut -c1-150)"
+echo "   errors: $(grep -a 'error:' "$W/p.log" | head -2 | tr '\n' ' ' | cut -c1-200)"
+echo "SUBSET26_DONE"

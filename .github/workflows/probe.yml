@@ -91,6 +91,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/prebuilt26_probe.sh "${{ inputs.front_run }}" "${{ inputs.xcode }}" 2>&1 | tee probe.log
+      - name: build the subset the way Xcode 26.3 ships it
+        if: ${{ inputs.emitter == 'subset26' }}
+        shell: bash
+        run: bash tools/build_subset26.sh "${{ inputs.xcode }}" "$PWD/sdk26.zip" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
@@ -128,6 +132,14 @@ jobs:
           name: sdk-lift62
           path: |
             sdk-lift62.zip
+            probe.log
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.emitter == 'subset26' }}
+        with:
+          name: sdk26
+          path: |
+            sdk26.zip
             probe.log
           retention-days: 7
       - uses: actions/upload-artifact@v4

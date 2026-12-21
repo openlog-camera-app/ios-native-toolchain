@@ -87,12 +87,21 @@ def main(argv):
         print("   MIXED %s interface=%s module=%s (%s)" % (name, iver, mver, full))
         bad += 1
     if expected:
-        off = [(n, v) for n, v in iface_versions.items() if v != expected]
+        # A subset can legitimately ship binary modules and no interfaces at all: Xcode 26.3's iOS SDK has no
+        # Swift interfaces, so the module is the only artefact there is. Check whichever half exists.
+        checked_versions = iface_versions if iface_versions else mod_versions
+        if not checked_versions:
+            print("   no interfaces and no modules to check")
+            bad += 1
+        off = [(n, v) for n, v in checked_versions.items() if v != expected]
         for v in off:
-            print("   UNEXPECTED interface stamp %s (%d files), expected %s" % (v[0], v[1], expected))
+            print("   UNEXPECTED stamp %s (%d files), expected %s" % (v[0], v[1], expected))
             bad += 1
         if not off:
-            print("   every interface is %s, as expected" % expected)
+            print("   every artefact present is %s, as expected" % expected)
+    if module_only and not interface_only:
+        print("   %d modules ship with no interface beside them: expected for an Xcode 26 SDK, not a fault"
+              % len(module_only))
     for name in interface_only[:12]:
         print("   interface-only: %s" % name)
     if len(interface_only) > 12:
