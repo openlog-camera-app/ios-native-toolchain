@@ -158,6 +158,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/minimal_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.old_run }}" 2>&1 | tee probe.log
+      - name: does Apple's 6.2.4 crash on the same file
+        if: ${{ inputs.emitter == 'whichfront' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/whichfront_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
