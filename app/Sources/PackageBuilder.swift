@@ -46,6 +46,19 @@ enum PackageBuilder {
 
     /// Compiles every buildable target of every fetched package. Throws on the first target that fails, naming
     /// the package, the target and the first line of the compiler's own error.
+    /// A compile that died from a signal rather than returning an error. In-process that is the whole app going
+    /// down with no message, so it is caught here and turned into a named, visible failure instead.
+    struct CompilerDied: Error {
+        let package: String
+        let target: String
+        let phase: String
+        let signal: Int32
+    }
+
+    /// rc >= 128 means the process was killed by signal (rc - 128), which is what a frontend segfault looks like
+    /// from the caller. Anything below that is an ordinary compile error with diagnostics.
+    static func diedFromSignal(_ rc: Int32) -> Bool { rc >= 128 }
+
     static func build(pins: [DependencyResolver.Pin], work: URL, tools t: ToolRunner, cache: URL, projectImports: [String] = [], log: @escaping (String) -> Void) throws -> Built {
         let fm = FileManager.default
         let modulesDir = work.appendingPathComponent("dep-modules", isDirectory: true)
@@ -257,7 +270,15 @@ enum PackageBuilder {
         built.frameworks = binaries
         built.hasCXX = units.contains { u in u.sources.contains { PackageBuilder.cxxExtensions.contains($0.pathExtension) } }
         var cModules: [String: BuiltC] = [:]
+        // A package whose compile dies from a signal is left out of the build and named, rather than taking the
+        // whole app down with no message. The app compile then fails with "no such module" and this line above
+        // it says which package and which signal, so the failure is diagnosable instead of silent.
+        var unsupportedPackages: [String: String] = [:]
         for u in units {
+            if let why = unsupportedPackages[u.package] {
+                log("dep-build: skipping \(u.package)/\(u.target.name): \(why)")
+                continue
+            }
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
             var common = commonArgs(moduleName: u.target.name, packageName: packageFlagName(u.package),
                                     modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
@@ -271,6 +292,8 @@ enum PackageBuilder {
                 }
             }
             log("dep-build: \(u.package)/\(u.target.name): \(u.sources.count) source(s), \(u.language == .c ? "C" : "Swift")")
+            do {
+
             if u.language == .c {
                 let builtC = try buildC(u, modulesDir: modulesDir, objsDir: objsDir, tools: t, cModules: cModules, binaries: binaries, log: log)
                 cModules[u.target.name] = builtC
@@ -330,6 +353,7 @@ enum PackageBuilder {
             log("dep-build: \(u.package)/\(u.target.name): module compile rc=\(rc) in \(seconds(since: moduleStart)); module cache: \(cacheSnapshot(cache))")
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) module", args: moduleArgs, rc: rc, output: out, log: log)
+                if diedFromSignal(rc) { throw CompilerDied(package: u.package, target: u.target.name, phase: "module", signal: rc - 128) }
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "module", output: out))
             }
             let obj = objsDir.appendingPathComponent("\(u.target.name).o")
@@ -344,10 +368,19 @@ enum PackageBuilder {
             log("dep-build: \(u.package)/\(u.target.name): object compile rc=\(rc) in \(seconds(since: objectStart)), footprint \(footprint())")
             if rc != 0 {
                 logCompilerFailure("\(u.package)/\(u.target.name) object", args: objArgs, rc: rc, output: out, log: log)
+                if diedFromSignal(rc) { throw CompilerDied(package: u.package, target: u.target.name, phase: "object", signal: rc - 128) }
                 throw ZipError(failure(package: u.package, target: u.target.name, phase: "object", output: out))
             }
             built.objects.append(obj)
             built.modules.append(u.target.name)
+            } catch let died as CompilerDied {
+                // The frontend died from a signal inside this package. Name it, drop it from the build, and keep
+                // going: a package the toolchain cannot compile should cost that package, not the whole app.
+                let why = "the Swift compiler died with signal \(died.signal) while building \(died.target) (\(died.phase)); this package is not supported by the bundled toolchain"
+                unsupportedPackages[died.package] = why
+                log("dep-build: \(died.package) is unsupported in this build: \(why)")
+                log("dep-build: \(died.package) is left out; the app will fail to import it and say so, instead of crashing")
+            }
             if let b = resourceBundle { built.bundles.append(b) }
             log("dep-build: \(u.package)/\(u.target.name): module and object built")
         }
