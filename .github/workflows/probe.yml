@@ -131,6 +131,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/pkgprobe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
+      - name: backtrace from the swift-log module compile crash
+        if: ${{ inputs.emitter == 'backtrace' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/backtrace_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
