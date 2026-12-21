@@ -47,7 +47,8 @@ run_cases() { # $1 label, $2 zip
     echo "   $case rc=$? $(grep -a 'error:' /tmp/min-$label-$case.log | head -1 | cut -c1-110)"
   done
 }
-run_cases new "$ROOT/timing/$(find sdkart \( -name 'sdk26.zip' -o -name 'sdk.zip' \) | head -1 | sed 's|.*/sdkart/||' | sed 's|^|sdkart/|')"
+NZ=$(find sdkart \( -name 'sdk26.zip' -o -name 'sdk.zip' \) | head -1)
+run_cases new "$(cd "$(dirname "$NZ")" && pwd)/$(basename "$NZ")"
 if [ -n "${OLD_RUN:-}" ]; then
   fetch "$OLD_RUN" sdk.zip oldart.zip
   mkdir -p oldart && unzip -qo oldart.zip -d oldart
