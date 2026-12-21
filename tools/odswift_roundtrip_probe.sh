@@ -34,16 +34,16 @@ public func useIt() -> Int { answer() }
 SW
 run_limited() { local log=$1; shift; "$@" > "$log" 2>&1 & local pid=$! w=0
   while kill -0 "$pid" 2>/dev/null; do sleep 1; w=$((w+1)); if [ "$w" -ge "$LIMIT" ]; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; return 124; fi; done; wait "$pid"; }
-echo "== build Trivial.swiftmodule with our own frontend"
+echo "== build Trivial.swiftmodule with our own frontend (host triple: this frontend is x86_64)"
 t0=$(date +%s)
 run_limited /tmp/rt-build.log "$FRONT" -emit-module -parse-as-library -module-name Trivial \
-  -target arm64-apple-macosx15.0 -emit-module-path "$W/mods/Trivial.swiftmodule" "$W/Trivial.swift"
+  -target x86_64-apple-macosx15.0 -emit-module-path "$W/mods/Trivial.swiftmodule" "$W/Trivial.swift"
 echo "   rc=$? in $(( $(date +%s) - t0 ))s"; tail -3 /tmp/rt-build.log
 echo "-- revision strings stored in the module:"; strings -a "$W/mods/Trivial.swiftmodule" | grep -E "swift-|swiftlang-" | head -5
 echo "== import it with only-serialized (no interface fallback possible)"
 t0=$(date +%s)
 ( cd "$W" && run_limited /tmp/rt-use.log env SWIFT_FORCE_MODULE_LOADING=only-serialized "$FRONT" -c -parse-as-library \
-    -module-name Use -target arm64-apple-macosx15.0 -I "$W/mods" -Rmodule-loading -Rmodule-interface-rebuild \
+    -module-name Use -target x86_64-apple-macosx15.0 -I "$W/mods" -Rmodule-loading -Rmodule-interface-rebuild \
     "$W/Use.swift" -o /tmp/rt-use.o )
 echo "   rc=$? in $(( $(date +%s) - t0 ))s"
 echo "-- source: lines:"; grep -a "source:" /tmp/rt-use.log | head -5
