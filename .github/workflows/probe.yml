@@ -8,6 +8,9 @@ on:
       xcode:
         description: Xcode to lift the SDK subset from
         default: /Applications/Xcode_26.3.app
+      llvm_run:
+        description: run id holding the swllvm-mac artifact (host LLVM/Clang + lld)
+        default: '50030378952'
       app_run:
         description: "app run id whose app-out artifact carries sdk.zip (set = run the frontend timing probe instead of tools/probe.sh)"
         default: ''
@@ -110,6 +113,12 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "sdk: $SDK"
           swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios15.0 app/Sources/*.swift 2>&1 | tee probe.log
+      - name: link an iOS 15 target against the 26.2 subset with our lld
+        if: ${{ inputs.emitter == 'linkprobe' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/linkprobe26.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.llvm_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
