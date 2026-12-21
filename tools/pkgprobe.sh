@@ -27,7 +27,7 @@ PY
 fetch "$SDK_RUN" sdk.zip sdkart.zip
 fetch "$FRONT_RUN" swfront-mac swf.zip
 mkdir -p sdkart swf && unzip -qo sdkart.zip -d sdkart && unzip -qo swf.zip -d swf
-Z=$(find sdkart -name 'sdk.zip' | head -1); [ -n "$Z" ] || { echo "FATAL no sdk.zip"; exit 1; }
+Z=$(find sdkart \( -name 'sdk.zip' -o -name 'sdk26.zip' \) | head -1); [ -n "$Z" ] || { echo "FATAL no subset zip"; exit 1; }
 W=$ROOT/timing/work; mkdir -p "$W" && (cd "$W" && unzip -qo "$ROOT/timing/$Z")
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT"
 echo "== frontend: $("$FRONT" -version | head -1)"
