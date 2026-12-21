@@ -47,6 +47,10 @@ final class Toolchain {
         var result: (Int32, String) = (139, "the compiler call did not return")
         let done = DispatchSemaphore(value: 0)
         let work = {
+            // What the thread actually got, not what we asked for: Thread.stackSize must be set before start, a
+            // failed creation is silent, and a call that runs on an existing thread keeps that thread's size.
+            let actual = pthread_get_stacksize_np(pthread_self())
+            CrashMarker.note("compiler call: thread=\(pthread_self()) stack_bytes=\(actual) requested=\(Toolchain.compilerStackBytes) args=\(args.first ?? "?")")
             var cstrs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
             defer { for p in cstrs { free(UnsafeMutablePointer(mutating: p)) } }
             var log: UnsafeMutablePointer<CChar>? = nil

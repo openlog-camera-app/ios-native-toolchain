@@ -3,6 +3,11 @@ import UniformTypeIdentifiers
 
 @main
 struct NativeIPAApp: App {
+    init() {
+        // Before anything can compile: a signal inside the in-process compiler must leave a line in the log,
+        // because a silent exit is indistinguishable from a jetsam kill and the two need opposite fixes.
+        CrashMarker.install()
+    }
     @StateObject private var store = RecentStore()
     var body: some Scene {
         WindowGroup { HomeView().environmentObject(store) }
