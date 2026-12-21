@@ -36,7 +36,8 @@ echo "== frontend: $("$FRONT" -version | head -1); sources: $(echo "$SRCS" | wc 
 echo "== lldb: $(command -v lldb || echo '<none>')"
 
 try_swiftbt() { # one variant, with Swift's own crash handler instead of lldb
-  local label=swiftbt cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
+  local label=swiftbt
+  local cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
   echo "===== $label (SWIFT_BACKTRACE=enable=yes)"
   ( cd "$W" && env SWIFT_BACKTRACE=enable=yes,threads=all "$FRONT" -emit-module -parse-as-library \
       -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres -module-name Logging -swift-version 5 \
