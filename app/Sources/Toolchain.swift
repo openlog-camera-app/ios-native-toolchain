@@ -36,14 +36,37 @@ final class Toolchain {
     }
     var available: Bool { cc != nil && ld != nil }
 
+    /// The compiler recurses deeply on real code, and the stack it gets decides whether it lives.
+    /// Measured on swift-log 1.18.0's Logging target, same subset and flags: 512 KB, 1 MB and 8 MB stacks all end
+    /// in SIGSEGV (rc=139), a 64 MB stack compiles it cleanly. Apple's own 6.2.4 frontend manages in 8 MB, so this
+    /// is our build's appetite, not the code's; the app controls the thread it hands the compiler, so it gives it
+    /// room. The pages are only committed as they are touched, so a large stack costs address space, not memory.
+    static let compilerStackBytes = 64 * 1024 * 1024
+
     private func call(_ fn: Fn, _ args: [String]) -> (Int32, String) {
-        var cstrs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
-        defer { for p in cstrs { free(UnsafeMutablePointer(mutating: p)) } }
-        var log: UnsafeMutablePointer<CChar>? = nil
-        let rc = cstrs.withUnsafeBufferPointer { fn(Int32(args.count), $0.baseAddress, &log) }
-        let s = log.map { String(cString: $0) } ?? ""
-        free(log)
-        return (rc, s)
+        var result: (Int32, String) = (139, "the compiler call did not return")
+        let done = DispatchSemaphore(value: 0)
+        let work = {
+            var cstrs: [UnsafePointer<CChar>?] = args.map { UnsafePointer(strdup($0)) }
+            defer { for p in cstrs { free(UnsafeMutablePointer(mutating: p)) } }
+            var log: UnsafeMutablePointer<CChar>? = nil
+            let rc = cstrs.withUnsafeBufferPointer { fn(Int32(args.count), $0.baseAddress, &log) }
+            let s = log.map { String(cString: $0) } ?? ""
+            free(log)
+            result = (rc, s)
+            done.signal()
+        }
+        // Already on a thread with room (the build runs off the main thread with this stack size): call directly
+        // rather than nesting another thread for every compile.
+        if Thread.current.stackSize >= Toolchain.compilerStackBytes {
+            work()
+            return result
+        }
+        let t = Thread(block: work)
+        t.stackSize = Toolchain.compilerStackBytes
+        t.start()
+        done.wait()
+        return result
     }
 
     func compile(_ args: [String]) -> (Int32, String) {
