@@ -5,6 +5,9 @@ on:
       runner:
         description: runner label (macos-15-intel or macos-15)
         default: macos-15-intel
+      xcode:
+        description: Xcode to lift the SDK subset from
+        default: /Applications/Xcode_26.3.app
       app_run:
         description: "app run id whose app-out artifact carries sdk.zip (set = run the frontend timing probe instead of tools/probe.sh)"
         default: ''
@@ -62,6 +65,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/odloadmode_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 600 2>&1 | tee probe.log
+      - name: lift a consistent SDK subset (6.2.4 interfaces and 6.2.4 modules, one Xcode)
+        if: ${{ inputs.emitter == 'lift' }}
+        shell: bash
+        env:
+          MODULE_LIST: tools/module-list-packages.txt
+        run: bash tools/lift_swift62.sh "${{ inputs.xcode }}" "$PWD/sdk-lift62.zip" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
@@ -93,6 +102,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/frontend_timing.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.limit_s }}" "${{ inputs.emitter }}" 2>&1 | tee probe.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.emitter == 'lift' }}
+        with:
+          name: sdk-lift62
+          path: |
+            sdk-lift62.zip
+            probe.log
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: probe, path: probe.log }
