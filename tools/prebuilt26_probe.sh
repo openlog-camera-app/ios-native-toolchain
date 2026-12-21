@@ -9,18 +9,22 @@ FRONT_RUN=${1:?run id holding swfront-mac}
 X=${2:-/Applications/Xcode_26.3.app}
 ROOT=$PWD
 mkdir -p timing && cd timing
-python3 - "$FRONT_RUN" swf.zip <<'PY'
+fetch() { # $1 run, $2 artifact name, $3 output
+  python3 - "$1" "$2" "$3" <<'PY'
 import json, os, subprocess, sys
 run, name, dest = sys.argv[1], sys.argv[2], sys.argv[3]
 tok = os.environ.get("GITHUB_TOKEN",""); repo = os.environ["GITHUB_REPOSITORY"]
 out = subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
                       "https://api.github.com/repos/%s/actions/runs/%s/artifacts" % (repo, run)], capture_output=True, text=True).stdout
 ids = {a["name"]: a["id"] for a in json.loads(out).get("artifacts", [])}
-if name not in ids: print("FATAL no swfront-mac in run", run); sys.exit(1)
+if name not in ids:
+    print("FATAL no %s in run %s (have: %s)" % (name, run, ", ".join(ids) or "none")); sys.exit(1)
 subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
                 "-o",dest,"https://api.github.com/repos/%s/actions/artifacts/%d/zip" % (repo, ids[name])], check=True)
-print("downloaded swfront-mac", os.path.getsize(dest), "bytes")
+print("downloaded", name, os.path.getsize(dest), "bytes")
 PY
+}
+fetch "$FRONT_RUN" swfront-mac swf.zip
 mkdir -p swf && unzip -qo swf.zip -d swf
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT"
 echo "== our frontend: $("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')"
