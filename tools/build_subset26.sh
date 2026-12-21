@@ -43,6 +43,18 @@ for f in "$D"/System/Library/Frameworks/*/Modules/*.swiftmodule; do
   n=$(basename "$f"); mkdir -p "$D/binmods/$n"
   cp "$f"/*-apple-ios.swiftmodule "$D/binmods/$n"/ 2>/dev/null
 done
+# Apple's 6.2.0 interfaces are kept, but not where the compiler will choose them: with an interface beside the
+# module, `-emit-module` type-checks the interface and our compiler segfaults on it (rc=139, 124 MB peak, no
+# message - the same crash the device showed). Moving them to <sdk>/ifaces keeps every file in the zip while
+# leaving the module as the only candidate for the search path.
+mkdir -p "$D/ifaces"
+moved=0
+while IFS= read -r f; do
+  rel=${f#$D/}
+  mkdir -p "$D/ifaces/$(dirname "$rel")"
+  mv "$f" "$D/ifaces/$rel" && moved=$((moved+1))
+done <<< "$(find "$D/usr/lib/swift" "$D/System/Library/Frameworks" "$D/System/Library/SubFrameworks" "$D/System/Library/PrivateFrameworks" -name '*-apple-ios.swiftinterface' 2>/dev/null)"
+echo "== interfaces moved out of the module directories into ifaces/: $moved"
 echo "== binmods: $(find "$D/binmods" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ') modules, $(find "$D/binmods" -name '*.swiftinterface' | wc -l | tr -d ' ') interfaces"
 echo "== binary Swift modules in the subset: $(find "$D/usr/lib/swift" -maxdepth 2 -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
 echo "== Swift.swiftmodule holds: $(ls "$D/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | tr '\n' ' ')"
