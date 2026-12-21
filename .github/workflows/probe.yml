@@ -85,6 +85,12 @@ jobs:
         if: ${{ inputs.emitter == 'xcodematrix' }}
         shell: bash
         run: bash tools/xcode_matrix.sh 2>&1 | tee probe.log
+      - name: Apple's own 6.2.4 prebuilt modules, arm64 and arm64e targets
+        if: ${{ inputs.emitter == 'prebuilt26' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/prebuilt26_probe.sh "${{ inputs.front_run }}" "${{ inputs.xcode }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
