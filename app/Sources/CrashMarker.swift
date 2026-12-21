@@ -53,9 +53,14 @@ private var crashFd: Int32 = -1
 /// the default action and re-raise.
 private func crashHandler(_ signo: Int32) {
     guard crashFd >= 0 else { return }
-    var buf = [CChar](repeating: 0, count: 96)
-    let n = snprintf(&buf, buf.count, "CRASH signal=%d\n", signo)
-    if n > 0 { _ = write(crashFd, buf, Int(n)) }
+    // No snprintf: Swift cannot call variadic C functions. Signals are 1-31, so two decimal digits at most.
+    "CRASH signal=".withCString { _ = write(crashFd, $0, strlen($0)) }
+    var buf = [CChar](repeating: 0, count: 4)
+    var n = 0
+    if signo >= 10 { buf[n] = CChar(48 + (signo / 10) % 10); n += 1 }
+    buf[n] = CChar(48 + signo % 10); n += 1
+    buf[n] = CChar(10)
+    _ = write(crashFd, buf, n + 1)
     signal(signo, SIG_DFL)
     raise(signo)
 }
