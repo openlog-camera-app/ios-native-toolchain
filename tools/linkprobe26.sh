@@ -41,6 +41,16 @@ echo "== SDK swift dylibs/tbd for iOS: $(find "$W/iPhoneOS.sdk/usr/lib/swift/iph
 ls "$W/iPhoneOS.sdk/usr/lib/swift/iphoneos" 2>/dev/null | head -8 | tr '\n' ' '; echo
 echo "== compatibility libs in the SDK: $(find "$W/iPhoneOS.sdk" -name 'libswiftCompatibility*' 2>/dev/null | wc -l | tr -d ' ')"
 
+# A binaries-only tree: the subset ships the modules with Apple's interfaces beside them, and the compiler
+# prefers the interface when both sit in one directory. This is the same tree the app gets as <sdk>/binmods.
+BIN=$W/binmods; mkdir -p "$BIN"
+for d in "$W"/iPhoneOS.sdk/usr/lib/swift/*.swiftmodule "$W"/iPhoneOS.sdk/System/Library/Frameworks/*/Modules/*.swiftmodule; do
+  [ -d "$d" ] || continue
+  n=$(basename "$d"); mkdir -p "$BIN/$n"
+  cp "$d"/*-apple-ios.swiftmodule "$BIN/$n"/ 2>/dev/null
+done
+echo "== binaries-only tree: $(find "$BIN" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ') modules, $(find "$BIN" -name '*.swiftinterface' | wc -l | tr -d ' ') interfaces"
+
 cat > "$W/main.swift" <<'EOC'
 import Foundation
 public struct Report {
@@ -55,7 +65,7 @@ echo "== compile (default invocation, binmods first on the import path)"
 t0=$(date +%s)
 ( cd "$W" && "$FRONT" -c -parse-as-library -module-name Report -target arm64-apple-ios15.0 \
     -sdk "$W/iPhoneOS.sdk" -resource-dir "$W/swiftres" -module-cache-path "$W/cache" \
-    -I "$W/iPhoneOS.sdk/binmods" -Xcc -fmodules-cache-path="$W/cache" -Xcc -isysroot -Xcc "$W/iPhoneOS.sdk" \
+    -I "$BIN" -Xcc -fmodules-cache-path="$W/cache" -Xcc -isysroot -Xcc "$W/iPhoneOS.sdk" \
     -O -Rmodule-loading main.swift -o "$W/main.o" ) > "$W/cc.log" 2>&1
 echo "   rc=$? in $(( $(date +%s) - t0 ))s"
 echo "   Swift source: $(grep -a "source:" "$W/cc.log" | grep -a "'Swift'" | head -1 | sed 's/.*source:/source:/' | cut -c1-150)"
