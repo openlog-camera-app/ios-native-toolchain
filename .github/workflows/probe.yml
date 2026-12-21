@@ -77,6 +77,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/loadmatrix_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 900 2>&1 | tee probe.log
+      - name: inspect where Xcode 26.3 keeps its iOS Swift modules
+        if: ${{ inputs.emitter == 'inspect26' }}
+        shell: bash
+        run: bash tools/inspect26.sh "${{ inputs.xcode }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
