@@ -233,6 +233,11 @@ enum ProjectBuilder {
             let optFlag = useOpt ? "-O" : "-Onone"
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cacheBase.path, "-target", target, "-sdk", t.sdk, "-resource-dir", t.swiftResourceDir,
                          "-module-name", modName, optFlag, "-enable-objc-interop", "-swift-version", "5",
+                         // Every remark names what the compiler actually did with each module: `loaded module
+                         // 'Swift'; source: ...swiftmodule` means the binary was deserialized, while `rebuilding
+                         // module 'Swift' from interface` means minutes of work on a phone. Without this line a
+                         // slow first build in the field is undiagnosable, and the log otherwise says nothing.
+                         "-Rmodule-loading",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
