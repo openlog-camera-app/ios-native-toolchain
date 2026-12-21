@@ -1,7 +1,8 @@
 #!/bin/bash
 # The swift-log module compile segfaults our frontend in seconds against the 26.2 subset (rc=139, 118 MB peak).
-# A bare rc=139 says nothing about where. This runs the same compile with core dumps enabled and prints the
-# backtrace, so the next step is a frame and not a guess.
+# Core dumps do not land on this runner, so this runs the compile under lldb and prints the stop reason and the
+# backtrace, for the app's flag set and for three variants that separate a compiler bug from a flag interaction.
+#
 # usage: backtrace_probe.sh <run holding sdk26.zip> <run holding swfront-mac>
 set -uo pipefail
 SDK_RUN=${1:?}; FRONT_RUN=${2:?}
@@ -30,30 +31,29 @@ Z=$(find sdkart \( -name 'sdk26.zip' -o -name 'sdk.zip' \) | head -1); [ -n "$Z"
 W=$ROOT/timing/work; mkdir -p "$W" && (cd "$W" && unzip -qo "$ROOT/timing/$Z")
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT"
 git clone -q --depth 1 --branch 1.18.0 https://github.com/apple/swift-log.git "$W/swift-log" || true
-mkdir -p "$W/mods" "$W/cache" "$W/cores"
 SRCS=$(find "$W/swift-log/Sources/Logging" -name '*.swift' | tr '\n' ' ')
-echo "== sources: $(echo "$SRCS" | wc -w | tr -d ' ') file(s); frontend $("$FRONT" -version | head -1)"
-ulimit -c unlimited || echo "== could not raise the core limit"
-echo "== core pattern: $(sysctl -n kern.corefile 2>/dev/null || echo '?')"
-( cd "$W" && ulimit -c unlimited && "$FRONT" -emit-module -parse-as-library -target arm64-apple-ios15.0 \
-    -sdk iPhoneOS.sdk -resource-dir swiftres -module-name Logging -swift-version 5 -enable-objc-interop \
-    -runtime-compatibility-version none -disable-autolinking-runtime-compatibility-dynamic-replacements \
-    -disable-autolinking-runtime-compatibility-concurrency -module-load-mode prefer-serialized \
-    -package-name swift_log -module-cache-path cache -I mods -I iPhoneOS.sdk/binmods \
-    -Xcc -fmodules-cache-path=cache -Xcc -isysroot -Xcc iPhoneOS.sdk -Xcc -resource-dir -Xcc swiftres/clang \
-    -emit-module-path mods/Logging.swiftmodule -Rmodule-loading $SRCS ) > /tmp/bt.log 2>&1
-echo "== rc=$?"
-echo "== cores found:"; find / -maxdepth 3 -name 'core.*' -newermt '-10 minutes' 2>/dev/null | head -5; ls -l "$W/cores" 2>/dev/null | head -3
-CORE=$(find /cores /tmp "$W" -maxdepth 2 -name 'core*' -newermt '-10 minutes' 2>/dev/null | head -1)
-if [ -n "${CORE:-}" ]; then
-  echo "== backtrace from $CORE"
-  lldb -c "$CORE" --batch -o 'bt 25' -o quit 2>&1 | grep -vE "^\s*$" | head -40
-else
-  echo "== no core written; trying lldb directly on a rerun"
-  ( cd "$W" && lldb --batch -o 'run' -o 'bt 25' -o quit -- "$FRONT" -emit-module -parse-as-library \
+echo "== frontend: $("$FRONT" -version | head -1); sources: $(echo "$SRCS" | wc -w | tr -d ' ') file(s)"
+echo "== lldb: $(command -v lldb || echo '<none>')"
+
+try() { # $1 label, rest: extra flags
+  local label=$1; shift
+  local cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
+  echo "===== $label"
+  ( cd "$W" && lldb --batch -o run -o 'bt 18' -o quit -- "$FRONT" -emit-module -parse-as-library \
       -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres -module-name Logging -swift-version 5 \
-      -enable-objc-interop -runtime-compatibility-version none -module-load-mode prefer-serialized \
-      -package-name swift_log -module-cache-path cache -I mods -I iPhoneOS.sdk/binmods \
-      -emit-module-path mods/Logging.swiftmodule $SRCS ) 2>&1 | grep -E "frame #|stop reason|SIGSEGV|EXC_BAD" | head -30
-fi
+      -enable-objc-interop -module-load-mode prefer-serialized -module-cache-path "$cache" \
+      -I mods -I iPhoneOS.sdk/binmods -Xcc -fmodules-cache-path="$cache" -Xcc -isysroot -Xcc iPhoneOS.sdk \
+      -Xcc -resource-dir -Xcc swiftres/clang -emit-module-path mods/Logging-$label.swiftmodule \
+      "$@" $SRCS ) > "/tmp/bt-$label.log" 2>&1
+  echo "   exit=$?"
+  grep -aE "stop reason|EXC_BAD|SIGSEGV|frame #|error: " "/tmp/bt-$label.log" | head -14 | sed 's/^/   /'
+  grep -ac "frame #" "/tmp/bt-$label.log" | sed 's/^/   frames: /'
+}
+
+try appflags -runtime-compatibility-version none \
+    -disable-autolinking-runtime-compatibility-dynamic-replacements \
+    -disable-autolinking-runtime-compatibility-concurrency -package-name swift_log
+try noautolink -package-name swift_log
+try onone -Onone -runtime-compatibility-version none -package-name swift_log
+try minimal
 echo "BACKTRACE_DONE"
