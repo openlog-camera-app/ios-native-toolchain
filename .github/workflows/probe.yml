@@ -81,6 +81,10 @@ jobs:
         if: ${{ inputs.emitter == 'inspect26' }}
         shell: bash
         run: bash tools/inspect26.sh "${{ inputs.xcode }}" 2>&1 | tee probe.log
+      - name: which Xcode ships an arm64 iOS Swift interface
+        if: ${{ inputs.emitter == 'xcodematrix' }}
+        shell: bash
+        run: bash tools/xcode_matrix.sh 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
