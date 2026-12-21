@@ -237,6 +237,7 @@ enum ProjectBuilder {
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cacheBase.path, "-Xcc", "-isysroot", "-Xcc", t.sdk, "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+            if let bp = SwiftStdlibModule.binarySearchPath { sargs += ["-I", bp] }
             if let md = depModulesDir { sargs += ["-I", md.path] }
             for f in depFrameworks where f.frameworkDir != nil { sargs += ["-F", f.searchDir.path] }
             // A binary slice's public headers reach the app the same way a package's do.

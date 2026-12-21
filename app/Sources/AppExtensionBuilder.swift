@@ -61,6 +61,7 @@ enum AppExtensionBuilder {
                          "-disable-autolinking-runtime-compatibility-concurrency",
                          "-Xcc", "-fmodules-cache-path=" + cache.path, "-Xcc", "-isysroot", "-Xcc", t.sdk,
                          "-Xcc", "-resource-dir", "-Xcc", t.resourceDir]
+            if let bp = SwiftStdlibModule.binarySearchPath { sargs += ["-I", bp] }
             if let md = depModulesDir { sargs += ["-I", md.path] }
             for f in depFrameworks where f.frameworkDir != nil { sargs += ["-F", f.searchDir.path] }
             for f in depFrameworks { if let h = f.headersDir { sargs += ["-I", h.path] } }

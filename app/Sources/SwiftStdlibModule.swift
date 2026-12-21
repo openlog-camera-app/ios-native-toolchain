@@ -13,7 +13,25 @@ import Foundation
 /// same module the loader would have produced itself, only unoptimized.
 enum SwiftStdlibModule {
     static var moduleDir: String { SDKManager.sdkPath + "/usr/lib/swift/Swift.swiftmodule" }
-    static var binary: String { moduleDir + "/arm64-apple-ios.swiftmodule" }
+    /// The slices Apple ships. Xcode 26's iOS SDK carries the stdlib as arm64e only, and its compiler maps that
+    /// module onto an arm64 target, so the slice name must never be assumed.
+    static let sliceNames = ["arm64-apple-ios.swiftmodule", "arm64e-apple-ios.swiftmodule"]
+    /// The first slice actually on disk, or the arm64 path (the one we would write) when none is there.
+    static var binary: String {
+        for s in sliceNames {
+            let p = moduleDir + "/" + s
+            if FileManager.default.fileExists(atPath: p) { return p }
+        }
+        return moduleDir + "/" + sliceNames[0]
+    }
+    /// A directory holding nothing but binary modules, to put ahead of the SDK on the import path. With the
+    /// interface beside the module the compiler prefers the interface and rebuilds it, which is minutes on a
+    /// phone and crashed outright on the 26.2 subset; through this path the same default invocation loads the
+    /// module in about three seconds on a cold cache.
+    static var binarySearchPath: String? {
+        let p = SDKManager.sdkPath + "/binmods"
+        return FileManager.default.fileExists(atPath: p) ? p : nil
+    }
     static var interfacePath: String { moduleDir + "/arm64-apple-ios.swiftinterface" }
     static var probeOK: URL { SDKManager.root.appendingPathComponent("swiftopt.ok") }
     /// Written when the module build itself failed, so later builds do not retry a minutes-long job.
@@ -309,9 +327,11 @@ enum SwiftStdlibModule {
                     sdk + "/System/Library/Frameworks/" + name + ".framework/Modules/" + name + ".swiftmodule",
                     sdk + "/System/Library/PrivateFrameworks/" + name + ".framework/Modules/" + name + ".swiftmodule"]
         for d in dirs {
-            let bin = d + "/arm64-apple-ios.swiftmodule"
-            if let a = try? fm.attributesOfItem(atPath: bin), let n = a[.size] as? NSNumber {
-                return "binary module (" + ByteCountFormatter.string(fromByteCount: n.int64Value, countStyle: .file) + ", loaded as is)"
+            for slice in sliceNames {
+                let bin = d + "/" + slice
+                if let a = try? fm.attributesOfItem(atPath: bin), let n = a[.size] as? NSNumber {
+                    return "binary module shipped in the subset (" + ByteCountFormatter.string(fromByteCount: n.int64Value, countStyle: .file) + "); this line is a file check, not a load"
+                }
             }
             let iface = d + "/arm64-apple-ios.swiftinterface"
             if let a = try? fm.attributesOfItem(atPath: iface), let n = a[.size] as? NSNumber {

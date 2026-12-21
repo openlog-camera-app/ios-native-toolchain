@@ -520,6 +520,9 @@ enum PackageBuilder {
                  "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                  "-disable-autolinking-runtime-compatibility-concurrency",
                  "-module-cache-path", relative(cache.path), "-I", relative(modulesDir.path),
+                 // Ahead of the SDK: a binaries-only tree, so the compiler loads the module instead of
+                 // rebuilding the interface that sits beside it in the subset.
+                 "-I", relative(SDKManager.sdkPath + "/binmods"),
                  // Clang's PCM cache and its builtin headers, on every path: without the resource dir clang looks
                  // for stddef.h where our clang was built, and without the cache path it writes PCMs somewhere
                  // nobody reads, which is a cold importer on every single invocation.

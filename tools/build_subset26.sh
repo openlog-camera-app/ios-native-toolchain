@@ -30,6 +30,20 @@ T=$(mktemp -d); unzip -q "$OUTZIP" -d "$T" || { echo "FATAL the subset zip does 
 D=$T/iPhoneOS.sdk
 mkdir -p "$D/usr/lib/swift"
 cp -R "$PM"/. "$D/usr/lib/swift/" || { echo "FATAL could not copy the prebuilt modules"; exit 1; }
+# The app puts this directory first on the import path. With the interface beside the module the compiler
+# prefers the interface and rebuilds it (minutes on a phone, and a crash on this subset); through a
+# binaries-only directory the same default invocation loads the module in about three seconds.
+mkdir -p "$D/binmods"
+for m in "$D"/usr/lib/swift/*.swiftmodule; do
+  n=$(basename "$m"); mkdir -p "$D/binmods/$n"
+  cp "$m"/*-apple-ios.swiftmodule "$D/binmods/$n"/ 2>/dev/null
+done
+for f in "$D"/System/Library/Frameworks/*/Modules/*.swiftmodule; do
+  [ -d "$f" ] || continue
+  n=$(basename "$f"); mkdir -p "$D/binmods/$n"
+  cp "$f"/*-apple-ios.swiftmodule "$D/binmods/$n"/ 2>/dev/null
+done
+echo "== binmods: $(find "$D/binmods" -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ') modules, $(find "$D/binmods" -name '*.swiftinterface' | wc -l | tr -d ' ') interfaces"
 echo "== binary Swift modules in the subset: $(find "$D/usr/lib/swift" -maxdepth 2 -name '*-apple-ios.swiftmodule' | wc -l | tr -d ' ')"
 echo "== Swift.swiftmodule holds: $(ls "$D/usr/lib/swift/Swift.swiftmodule" 2>/dev/null | tr '\n' ' ')"
 echo "== interfaces anywhere in the subset: $(find "$D" -name '*.swiftinterface' | wc -l | tr -d ' ')"
