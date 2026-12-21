@@ -95,6 +95,12 @@ jobs:
         if: ${{ inputs.emitter == 'subset26' }}
         shell: bash
         run: bash tools/build_subset26.sh "${{ inputs.xcode }}" "$PWD/sdk26.zip" 2>&1 | tee probe.log
+      - name: where the binary has to be for the default to load it
+        if: ${{ inputs.emitter == 'subsetload' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/subsetload_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
