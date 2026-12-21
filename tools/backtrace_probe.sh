@@ -35,11 +35,28 @@ SRCS=$(find "$W/swift-log/Sources/Logging" -name '*.swift' | tr '\n' ' ')
 echo "== frontend: $("$FRONT" -version | head -1); sources: $(echo "$SRCS" | wc -w | tr -d ' ') file(s)"
 echo "== lldb: $(command -v lldb || echo '<none>')"
 
+try_swiftbt() { # one variant, with Swift's own crash handler instead of lldb
+  local label=swiftbt cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
+  echo "===== $label (SWIFT_BACKTRACE=enable=yes)"
+  ( cd "$W" && env SWIFT_BACKTRACE=enable=yes,threads=all "$FRONT" -emit-module -parse-as-library \
+      -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres -module-name Logging -swift-version 5 \
+      -enable-objc-interop -runtime-compatibility-version none \
+      -disable-autolinking-runtime-compatibility-dynamic-replacements \
+      -disable-autolinking-runtime-compatibility-concurrency -package-name swift_log \
+      -module-load-mode prefer-serialized -module-cache-path "$cache" -I mods -I iPhoneOS.sdk/binmods \
+      -Xcc -fmodules-cache-path="$cache" -Xcc -isysroot -Xcc iPhoneOS.sdk -Xcc -resource-dir -Xcc swiftres/clang \
+      -emit-module-path mods/Logging-swiftbt.swiftmodule $SRCS ) > /tmp/bt-swiftbt.log 2>&1
+  echo "   exit=$?"
+  grep -aE "Thread [0-9]+ .crashed|frame #[0-9]+|Program crashed|SIGSEGV|Fatal error" /tmp/bt-swiftbt.log | head -24 | sed 's/^/   /'
+  echo "   -- raw tail:"; tail -6 /tmp/bt-swiftbt.log | sed 's/^/   /'
+}
+
+try_swiftbt
 try() { # $1 label, rest: extra flags
   local label=$1; shift
   local cache="$W/cache-$label"; rm -rf "$cache"; mkdir -p "$cache"
   echo "===== $label"
-  ( cd "$W" && lldb --batch -o run -o 'bt 18' -o quit -- "$FRONT" -emit-module -parse-as-library \
+  ( cd "$W" && perl -e 'alarm 180; exec @ARGV' lldb --batch -o run -o 'bt 18' -o quit -- "$FRONT" -emit-module -parse-as-library \
       -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk -resource-dir swiftres -module-name Logging -swift-version 5 \
       -enable-objc-interop -module-load-mode prefer-serialized -module-cache-path "$cache" \
       -I mods -I iPhoneOS.sdk/binmods -Xcc -fmodules-cache-path="$cache" -Xcc -isysroot -Xcc iPhoneOS.sdk \
@@ -53,7 +70,4 @@ try() { # $1 label, rest: extra flags
 try appflags -runtime-compatibility-version none \
     -disable-autolinking-runtime-compatibility-dynamic-replacements \
     -disable-autolinking-runtime-compatibility-concurrency -package-name swift_log
-try noautolink -package-name swift_log
-try onone -Onone -runtime-compatibility-version none -package-name swift_log
-try minimal
 echo "BACKTRACE_DONE"
