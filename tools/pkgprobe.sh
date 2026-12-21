@@ -56,4 +56,21 @@ echo "   -- Swift source: $(grep -a "source:" /tmp/pkgprobe.log | grep -a "'Swif
 echo "   -- rebuilds: $(grep -ac 'rebuilding module' /tmp/pkgprobe.log)"
 echo "   -- errors: $(grep -a 'error:' /tmp/pkgprobe.log | head -3 | tr '\n' ' ' | cut -c1-300)"
 echo "   -- last lines:"; tail -4 /tmp/pkgprobe.log
+echo "== mtimes: Swift module (usr/lib/swift) vs interface vs binmods copy"
+ls -lT "$W/iPhoneOS.sdk/usr/lib/swift/Swift.swiftmodule/" 2>/dev/null | awk '{print "   "$6" "$7" "$8" "$9" "$NF}'
+ls -lT "$W/iPhoneOS.sdk/binmods/Swift.swiftmodule/" 2>/dev/null | awk '{print "   binmods: "$6" "$7" "$8" "$9" "$NF}'
+echo "== second attempt after stamping the binary modules newer than every interface"
+find "$W/iPhoneOS.sdk/binmods" -name '*-apple-ios.swiftmodule' -exec touch {} +
+rm -rf "$W/cache2"; mkdir -p "$W/cache2"
+ARGS2=("${ARGS[@]/#-module-cache-path}")
+( cd "$W" && /usr/bin/time -l "$FRONT" -emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk iPhoneOS.sdk \
+    -resource-dir swiftres -module-name Logging -swift-version 5 -enable-objc-interop -runtime-compatibility-version none \
+    -disable-autolinking-runtime-compatibility-dynamic-replacements -disable-autolinking-runtime-compatibility-concurrency \
+    -module-load-mode prefer-serialized -package-name swift_log -module-cache-path cache2 -I mods -I iPhoneOS.sdk/binmods \
+    -Xcc -fmodules-cache-path=cache2 -Xcc -isysroot -Xcc iPhoneOS.sdk -Xcc -resource-dir -Xcc swiftres/clang \
+    -emit-module-path mods/Logging.swiftmodule -Rmodule-loading $SRCS ) > /tmp/pkgprobe2.log 2>&1
+echo "   rc=$?"
+echo "   Swift source: $(grep -a "source:" /tmp/pkgprobe2.log | grep -a "'Swift'" | head -1 | sed 's/.*source:/source:/' | cut -c1-150)"
+echo "   errors: $(grep -a 'error:' /tmp/pkgprobe2.log | head -2 | tr '\n' ' ' | cut -c1-200)"
+echo "   peak: $(grep -a 'peak memory footprint' /tmp/pkgprobe2.log | tail -1)"
 echo "PKGPROBE_DONE"
