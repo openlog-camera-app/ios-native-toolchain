@@ -86,6 +86,17 @@ for S in $SDK/System/Library/Frameworks/*.framework; do
   f=$(basename $S); [ -d $S/Modules ] || continue
   mkdir -p $D/System/Library/Frameworks/$f; cp -R $S/Modules $D/System/Library/Frameworks/$f/
 done
+# iOS 26 moved several frameworks out of Frameworks: UIKit now imports <UIUtilities/UIDefines.h> from
+# System/Library/SubFrameworks, and without those headers a plain `import UIKit` fails with
+# "'UIUtilities/UIDefines.h' file not found". Copy headers and modules for both of the other framework roots.
+for BASE in System/Library/SubFrameworks System/Library/PrivateFrameworks; do
+  for S in $SDK/$BASE/*.framework; do
+    [ -d "$S" ] || continue
+    f=$(basename $S)
+    if [ -d $S/Headers ]; then mkdir -p $D/$BASE/$f; cp -R $S/Headers $D/$BASE/$f/; fi
+    if [ -d $S/Modules ]; then mkdir -p $D/$BASE/$f; cp -R $S/Modules $D/$BASE/$f/; fi
+  done
+done
 python3 $(dirname $0)/strip_macros.py "$D" 2>&1 | tee $T/strip.log | tail -25
 # Apple's own prebuilt binary modules, if the SDK has any, would be counted as ours and would mask a
 # failed emit. Remove them so "modules installed: N" means what it says.
