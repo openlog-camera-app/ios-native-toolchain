@@ -55,7 +55,7 @@ enum AppExtensionBuilder {
             let sobj = dir.appendingPathComponent("\(modName).o").path
             let optFlag = SwiftStdlibModule.optimizationUsable ? "-O" : "-Onone"
             var sargs = ["swift-frontend", "-c", "-module-cache-path", cache.path, "-target", target, "-sdk", t.sdk,
-                         "-resource-dir", t.swiftResourceDir, "-module-name", modName, optFlag, "-enable-objc-interop",
+                         "-resource-dir", t.swiftResourceDir, "-module-name", "-module-load-mode", "prefer-serialized", modName, optFlag, "-enable-objc-interop",
                          "-swift-version", "5", "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",

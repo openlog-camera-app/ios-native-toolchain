@@ -259,7 +259,8 @@ enum PackageBuilder {
         var cModules: [String: BuiltC] = [:]
         for u in units {
             let modulePath = modulesDir.appendingPathComponent("\(u.target.name).swiftmodule")
-            var common = commonArgs(moduleName: u.target.name, modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
+            var common = commonArgs(moduleName: u.target.name, packageName: packageFlagName(u.package),
+                                    modulesDir: modulesDir, cache: cache, t: t, binaries: binaries)
             // Products this target depends on from other packages: their module names are already on -I.
             for d in u.target.deps where d.hasPrefix("product:") {
                 let product = String(d.dropFirst("product:".count))
@@ -509,8 +510,16 @@ enum PackageBuilder {
         return sw(args)
     }
 
-    private static func commonArgs(moduleName: String, modulesDir: URL, cache: URL, t: ToolRunner,
-                                   binaries: [BinaryTargets.Framework]) -> [String] {
+
+    /// `-package-name` must be stable within one build and identical for every target of the same package, or the
+    /// `package` access level does not line up between them. The package identity is exactly that.
+    private static func packageFlagName(_ identity: String) -> String {
+        let cleaned = identity.map { $0.isLetter || $0.isNumber ? $0 : "_" }
+        return cleaned.isEmpty ? "odpkg" : String(cleaned)
+    }
+
+    private static func commonArgs(moduleName: String, packageName: String = "odpkg", modulesDir: URL, cache: URL,
+                                   t: ToolRunner, binaries: [BinaryTargets.Framework]) -> [String] {
         var a = ["-target", "arm64-apple-ios15.0", "-sdk", relative(t.sdk), "-resource-dir", relative(t.swiftResourceDir),
                  "-module-name", moduleName, "-swift-version", "5", "-enable-objc-interop",
                  // Same runtime assumption as the app: without this the object autolinks swiftCompatibility56
@@ -519,6 +528,13 @@ enum PackageBuilder {
                  "-runtime-compatibility-version", "none",
                  "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                  "-disable-autolinking-runtime-compatibility-concurrency",
+                 // Prefer the binary module over the interface that sits beside it. With the interface first the
+                 // compiler type-checks Apple's stdlib interface in-process, which is minutes on a phone and
+                 // segfaulted outright on the 26.2 subset (measured: rc=139, 156 MB peak, no message).
+                 "-module-load-mode", "prefer-serialized",
+                 // swift-log and others use the `package` access level, which needs a package name or the compile
+                 // fails with "the package access level ... requires a package name".
+                 "-package-name", packageName,
                  "-module-cache-path", relative(cache.path), "-I", relative(modulesDir.path),
                  // Ahead of the SDK: a binaries-only tree, so the compiler loads the module instead of
                  // rebuilding the interface that sits beside it in the subset.

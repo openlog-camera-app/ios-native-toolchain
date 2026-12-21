@@ -41,6 +41,7 @@ ARGS=(-emit-module -parse-as-library -target arm64-apple-ios15.0 -sdk iPhoneOS.s
       -module-name Logging -swift-version 5 -enable-objc-interop -runtime-compatibility-version none
       -disable-autolinking-runtime-compatibility-dynamic-replacements
       -disable-autolinking-runtime-compatibility-concurrency
+      -module-load-mode prefer-serialized -package-name swift_log
       -module-cache-path cache -I mods -I iPhoneOS.sdk/binmods
       -Xcc -fmodules-cache-path=cache -Xcc -isysroot -Xcc iPhoneOS.sdk -Xcc -resource-dir -Xcc swiftres/clang
       -emit-module-path mods/Logging.swiftmodule -Rmodule-loading)

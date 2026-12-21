@@ -238,6 +238,7 @@ enum ProjectBuilder {
                          // module 'Swift' from interface` means minutes of work on a phone. Without this line a
                          // slow first build in the field is undiagnosable, and the log otherwise says nothing.
                          "-Rmodule-loading",
+                         "-module-load-mode", "prefer-serialized",
                          "-runtime-compatibility-version", "none",
                          "-disable-autolinking-runtime-compatibility-dynamic-replacements",
                          "-disable-autolinking-runtime-compatibility-concurrency",
