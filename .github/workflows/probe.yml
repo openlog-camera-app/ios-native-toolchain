@@ -50,6 +50,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/odswift_roundtrip2.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 900 2>&1 | tee probe.log
+      - name: odswift round trip 3 (who built the shipped module, and our own round trip)
+        if: ${{ inputs.emitter == 'odroundtrip3' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/odswift_roundtrip3.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 600 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
