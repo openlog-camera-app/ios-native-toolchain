@@ -56,6 +56,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/odswift_roundtrip3.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 600 2>&1 | tee probe.log
+      - name: module load mode (default note vs prefer-serialized)
+        if: ${{ inputs.emitter == 'loadmode' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/odloadmode_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 600 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
