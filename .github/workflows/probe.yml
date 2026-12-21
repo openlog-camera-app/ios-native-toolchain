@@ -101,6 +101,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/subsetload_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
+      - name: typecheck the app sources
+        if: ${{ inputs.emitter == 'typecheck' }}
+        shell: bash
+        run: |
+          set -x
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "sdk: $SDK"
+          swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios15.0 app/Sources/*.swift 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
