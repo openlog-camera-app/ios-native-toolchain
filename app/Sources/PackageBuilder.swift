@@ -316,7 +316,10 @@ enum PackageBuilder {
                 log("sdk modules: \(interfaceBuilds) interface build(s) run inside this compile and print nothing while they do")
             }
             let visibleModules = ((try? FileManager.default.contentsOfDirectory(atPath: modulesDir.path)) ?? []).sorted()
-            log("dep-build: \(u.package)/\(u.target.name): modules visible to this compile: " + (visibleModules.isEmpty ? "(none)" : visibleModules.joined(separator: ", ")))
+            // This lists the modules earlier targets of this build wrote into modulesDir; it is not the SDK's
+            // module set and it is empty for the first target. Saying "modules visible to this compile" made it
+            // read as "the compiler can see no modules at all", which is not what it checks.
+            log("dep-build: \(u.package)/\(u.target.name): package modules built so far: " + (visibleModules.isEmpty ? "(none - this is the first target)" : visibleModules.joined(separator: ", ")))
             log("dep-build: \(u.package)/\(u.target.name): module compile starting, footprint \(footprint())")
             try? Data().write(to: compileBusy)
             let moduleHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) module: still compiling", log: log)
