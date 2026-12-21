@@ -24,7 +24,7 @@ for m in "${MODULES[@]}"; do
       -module-name OdWarmup -swift-version 5 -enable-objc-interop -runtime-compatibility-version none \
       -disable-autolinking-runtime-compatibility-dynamic-replacements \
       -disable-autolinking-runtime-compatibility-concurrency \
-      -module-cache-path modcache -I dep-modules \
+      -module-cache-path modcache -I iPhoneOS.sdk/binmods -I dep-modules \
       -Xcc -fmodules-cache-path=modcache -Xcc -isysroot -Xcc iPhoneOS.sdk \
       -Xcc -resource-dir -Xcc swiftres/clang \
       -emit-module-path "/tmp/ship-$m.swiftmodule" "w-$m.swift" ) > "/tmp/ship-$m.log" 2>&1

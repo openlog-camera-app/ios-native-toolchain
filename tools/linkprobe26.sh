@@ -86,8 +86,8 @@ if [ -n "${LLD:-}" ] && [ -f "$W/main.o" ]; then
   echo "   linker output: $(head -6 "$W/ld.log" | tr '\n' ' ' | cut -c1-400)"
   if [ -f "$W/Report" ]; then
     echo "   == otool -L:"; otool -L "$W/Report" | head -8
-    echo "   == undefined swift runtime symbols (first 12):"
-    nm -u "$W/Report" 2>/dev/null | grep -i swift | head -12
+    echo "   == every undefined swift runtime symbol:"
+    nm -u "$W/Report" 2>/dev/null | grep -i swift | sed 's/^ *//' 
     echo "   == count of undefined swift symbols: $(nm -u "$W/Report" 2>/dev/null | grep -ci swift)"
     echo "   == compatibility libraries linked: $(otool -L "$W/Report" | grep -c swiftCompatibility)"
   fi

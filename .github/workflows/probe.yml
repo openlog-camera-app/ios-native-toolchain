@@ -119,6 +119,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/linkprobe26.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.llvm_run }}" 2>&1 | tee probe.log
+      - name: clang PCM cache against the 26.2 subset, with and without
+        if: ${{ inputs.emitter == 'cache26' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/cache26_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
