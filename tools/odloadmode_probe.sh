@@ -18,7 +18,7 @@ tok = os.environ.get("GITHUB_TOKEN",""); repo = os.environ["GITHUB_REPOSITORY"]
 out = subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
                       "https://api.github.com/repos/%s/actions/runs/%s/artifacts" % (repo, run)], capture_output=True, text=True).stdout
 ids = {a["name"]: a["id"] for a in json.loads(out).get("artifacts", [])}
-pick = name if name in ids else ("sdk.zip" if "sdk.zip" in ids else ("app-out" if "app-out" in ids else None))
+pick = name if name in ids else ("sdk.zip" if "sdk.zip" in ids else ("app-out" if "app-out" in ids else ("sdk-lift62" if "sdk-lift62" in ids else None)))
 if not pick:
     print("FATAL no %s/sdk.zip/app-out in run %s (have: %s)" % (name, run, ", ".join(ids) or "none")); sys.exit(1)
 subprocess.run(["curl","-sSL","-H","Authorization: Bearer "+tok,"-H","Accept: application/vnd.github+json",
@@ -29,7 +29,7 @@ PY
 fetch "$APP_RUN" sdk.zip app.zip
 fetch "$FRONT_RUN" swfront-mac swf.zip
 mkdir -p app swf && unzip -qo app.zip -d app && unzip -qo swf.zip -d swf
-SDKZIP=$(find app -name 'sdk.zip' | head -1)
+SDKZIP=$(find app \( -name 'sdk.zip' -o -name 'sdk-lift62.zip' \) | head -1)
 W=$ROOT/timing/work; mkdir -p "$W" && (cd "$W" && unzip -qo "$ROOT/timing/$SDKZIP" && mkdir -p modcache)
 [ -d "$W/iPhoneOS.sdk" ] || { echo "FATAL no iPhoneOS.sdk"; exit 1; }
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT"
