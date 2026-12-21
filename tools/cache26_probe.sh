@@ -25,7 +25,7 @@ PY
 fetch "$SDK_RUN" sdk26 sdkart.zip
 fetch "$FRONT_RUN" swfront-mac swf.zip
 mkdir -p sdkart swf && unzip -qo sdkart.zip -d sdkart && unzip -qo swf.zip -d swf
-Z=$(find sdkart -name 'sdk26.zip' | head -1); [ -n "$Z" ] || { echo "FATAL no sdk26.zip"; exit 1; }
+Z=$(find sdkart \( -name 'sdk26.zip' -o -name 'sdk.zip' \) | head -1); [ -n "$Z" ] || { echo "FATAL no subset zip in the artifact"; exit 1; }
 FRONT=$ROOT/timing/swf/swfront-mac/bin/swift-frontend; chmod +x "$FRONT"
 echo "== frontend: $("$FRONT" -version | head -1)"
 echo "== subset: $Z"
