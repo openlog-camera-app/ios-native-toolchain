@@ -23,6 +23,16 @@ def norm(v):
     return ".".join(parts)
 
 
+def minor(v):
+    """major.minor only.
+
+    Apple itself ships 6.2.0 interfaces beside 6.2.4 binary modules in the iOS 26.2 SDK, so a patch-level
+    difference is normal and must not fail the build. What must never happen is two different minor versions,
+    which is what the shipped subset had: 6.1.2 interfaces beside 6.2.4 modules, from two different Xcodes.
+    """
+    return ".".join(v.split(".")[:2])
+
+
 def main(argv):
     if len(argv) < 2:
         print("usage: sdk_stamp_check.py <sdk.zip> [expected-version]")
@@ -68,7 +78,7 @@ def main(argv):
             continue
         mver = norm(mm.group(1).decode())
         mod_versions[mver] += 1
-        if mver != iver:
+        if minor(mver) != minor(iver):
             mismatched.append((name, iver, mver, mm.group(2).decode("utf-8", "replace").strip()))
 
     for name in sorted(names):
@@ -93,7 +103,7 @@ def main(argv):
         if not checked_versions:
             print("   no interfaces and no modules to check")
             bad += 1
-        off = [(n, v) for n, v in checked_versions.items() if v != expected]
+        off = [(n, v) for n, v in checked_versions.items() if minor(v) != minor(expected)]
         for v in off:
             print("   UNEXPECTED stamp %s (%d files), expected %s" % (v[0], v[1], expected))
             bad += 1
