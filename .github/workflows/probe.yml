@@ -11,6 +11,9 @@ on:
       llvm_run:
         description: run id holding the swllvm-mac artifact (host LLVM/Clang + lld)
         default: '50030378952'
+      old_run:
+        description: optional run holding the previous subset, for comparison
+        default: ''
       app_run:
         description: "app run id whose app-out artifact carries sdk.zip (set = run the frontend timing probe instead of tools/probe.sh)"
         default: ''
@@ -149,6 +152,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/stage_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
+      - name: smallest file that crashes the compiler
+        if: ${{ inputs.emitter == 'minimal' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/minimal_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" "${{ inputs.old_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
