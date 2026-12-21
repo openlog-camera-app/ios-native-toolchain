@@ -71,6 +71,12 @@ jobs:
         env:
           MODULE_LIST: tools/module-list-packages.txt
         run: bash tools/lift_swift62.sh "${{ inputs.xcode }}" "$PWD/sdk-lift62.zip" 2>&1 | tee probe.log
+      - name: load matrix (Swift, Foundation, all modules x three loading modes)
+        if: ${{ inputs.emitter == 'loadmatrix' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/loadmatrix_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 900 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
