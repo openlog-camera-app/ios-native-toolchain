@@ -59,17 +59,14 @@ echo "== binaries-only tree: $(find "$BIN" -name '*-apple-ios.swiftmodule' | wc 
 
 cat > "$W/main.swift" <<'EOC'
 import Foundation
-public struct Report {
-    public static func run(_ values: [Int]) -> String {
-        let sorted = values.sorted()
-        let joined = sorted.map { String($0) }.joined(separator: ",")
-        return "\(joined) \(Date().timeIntervalSince1970 > 0)"
-    }
-}
+let values = [3, 1, 2]
+let sorted = values.sorted()
+let joined = sorted.map { String($0) }.joined(separator: ",")
+print("\(joined) \(Date().timeIntervalSince1970 > 0)")
 EOC
 echo "== compile (default invocation, binmods first on the import path)"
 t0=$(date +%s)
-( cd "$W" && "$FRONT" -c -parse-as-library -module-name Report -target arm64-apple-ios15.0 \
+( cd "$W" && "$FRONT" -c -module-name main -target arm64-apple-ios15.0 \
     -sdk "$W/iPhoneOS.sdk" -resource-dir "$W/swiftres" -module-cache-path "$W/cache" \
     -I "$BIN" -Xcc -fmodules-cache-path="$W/cache" -Xcc -isysroot -Xcc "$W/iPhoneOS.sdk" \
     -O -Rmodule-loading -runtime-compatibility-version none \
