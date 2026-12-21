@@ -292,6 +292,7 @@ enum PackageBuilder {
                 }
             }
             log("dep-build: \(u.package)/\(u.target.name): \(u.sources.count) source(s), \(u.language == .c ? "C" : "Swift")")
+            var resourceBundle: URL?
             do {
 
             if u.language == .c {
@@ -302,7 +303,6 @@ enum PackageBuilder {
                 continue
             }
             var sources = u.sources.map { $0.path }
-            var resourceBundle: URL?
             if !u.target.resources.isEmpty {
                 // SwiftPM generates this accessor for a target with resources; without it a package that uses
                 // Bundle.module does not compile at all, so the bundle and the accessor are made together.
