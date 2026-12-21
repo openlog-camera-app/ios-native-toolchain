@@ -164,4 +164,11 @@ du -sh $D/usr/lib/swift 2>/dev/null; du -sh $D/System/Library/Frameworks/*/Modul
 du -sh $D $T/clang
 (cd $T && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang swiftres)
 unzip -tq "$OUTZIP" > /dev/null || { echo "FATAL sdk.zip failed its integrity check"; exit 1; }
+# The subset that shipped for two days held 16.4 interfaces beside Apple's 6.2.4 modules: every compile judged
+# the module out of date, rebuilt the interface, and the 6.2.4 compiler refused the SDK by name. Two sources
+# went in and nothing compared them, so the comparison is now part of generation, not of a probe.
+echo "== stamp consistency: every interface against the binary module beside it"
+if ! python3 $(dirname $0)/sdk_stamp_check.py "$OUTZIP" "${SWIFT_EXPECT:-}"; then
+  echo "FATAL the subset mixes compilers: an interface stamp differs from the module beside it"; exit 1
+fi
 ls -la "$OUTZIP"
