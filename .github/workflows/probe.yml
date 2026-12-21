@@ -137,6 +137,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash tools/backtrace_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
+      - name: which swift-log file kills the compiler
+        if: ${{ inputs.emitter == 'bisect' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/bisect_probe.sh "${{ inputs.app_run }}" "${{ inputs.front_run }}" 2>&1 | tee probe.log
       - name: swift binary module (interface removed, -Rmodule-loading)
         if: ${{ inputs.emitter == 'swiftbin' }}
         shell: bash
