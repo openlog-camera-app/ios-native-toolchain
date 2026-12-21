@@ -50,10 +50,10 @@ for CASE in plain binpath only; do
   [ "$CASE" = only ] && PRE=(env SWIFT_FORCE_MODULE_LOADING=only-serialized)
   LOG=$W/$CASE.log
   t0=$(date +%s)
-  ( cd "$W" && "${PRE[@]}" "$FRONT" -c -parse-as-library -module-name P -target arm64-apple-ios15.0 \
+  ( cd "$W" && ${PRE[@]+"${PRE[@]}"} "$FRONT" -c -parse-as-library -module-name P -target arm64-apple-ios15.0 \
       -sdk "$W/iPhoneOS.sdk" -resource-dir "$W/swiftres" -module-cache-path "$CACHE" \
       -Xcc -fmodules-cache-path="$CACHE" -Xcc -isysroot -Xcc "$W/iPhoneOS.sdk" \
-      "${EXTRA[@]}" -Rmodule-loading P.swift -o "$W/$CASE.o" ) > "$LOG" 2>&1
+      ${EXTRA[@]+"${EXTRA[@]}"} -Rmodule-loading P.swift -o "$W/$CASE.o" ) > "$LOG" 2>&1
   echo "== case=$CASE rc=$? in $(( $(date +%s) - t0 ))s rebuilds=$(grep -ac 'rebuilding module' "$LOG")"
   echo "   Swift source: $(grep -a "source:" "$LOG" | grep -a "'Swift'" | head -1 | sed 's/.*source:/source:/' | cut -c1-150)"
   echo "   errors: $(grep -a 'error:' "$LOG" | head -2 | tr '\n' ' ' | cut -c1-200)"
