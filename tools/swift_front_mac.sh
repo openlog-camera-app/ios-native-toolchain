@@ -46,7 +46,12 @@ LAUNCH=""
 command -v ccache >/dev/null && LAUNCH="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
 echo "=== cmark (host)"
 sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subdirectory(api_test)\nendif()#' $CM/CMakeLists.txt || true
+# The frontend is built for SWIFT_HOST_VARIANT_ARCH (x86_64 on these images, to match the shipped macOS
+# frontend). cmark built natively on an arm64 Mac is an arm64 archive, and the x86_64 link then dies with
+# "symbol(s) not found for architecture x86_64" on _cmark_parse_document. Pin the architecture.
+HOST_ARCH=$(echo "${SWIFT_HOST_TRIPLE:-x86_64-apple-macosx15.0}" | cut -d- -f1)
 cmake -S $CM -B $W/b-cmark-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF \
+  -DCMAKE_OSX_ARCHITECTURES=$HOST_ARCH \
   -DCMAKE_INSTALL_PREFIX=$W/cmark-mac $LAUNCH 2>&1 | tail -8
 ninja -C $W/b-cmark-mac libcmark-gfm.a libcmark-gfm-extensions.a 2>&1 | tail -3
 ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark build produced no archive"; exit 1; }
@@ -102,6 +107,18 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
 CONF_RC=${PIPESTATUS[0]}
 echo "CONFIGURE_RC=$CONF_RC"
 [ -f $W/b-macsw/build.ninja ] || { echo "FATAL no build.ninja"; exit 1; }
+# SWIFT_BUILD_SWIFT_SYNTAX=ON has to be visible in the build graph. On 24 Dec a configure accepted the flag, said
+# "Not building SwiftMacros because swift-syntax is not available", and went on to build a frontend with no ASTGen
+# at all - a green-looking build that could not have answered the question it was started for. Fail loudly instead.
+if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
+  if has_match 'SwiftParser\|SwiftSyntax' bash -c "grep -c 'SwiftParser' $W/b-macsw/build.ninja"; then
+    echo "=== syntax is in the build graph: $(grep -c SwiftParser $W/b-macsw/build.ninja) SwiftParser references"
+  else
+    echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but build.ninja has no SwiftParser target: the configure degraded."
+    grep -i 'swift-syntax\|SwiftMacros' $W/b-macsw/CMakeCache.txt 2>/dev/null | head -5
+    exit 1
+  fi
+fi
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
 echo "=== stage 2: build the host frontend"
 # Run 49975371487 failed in one second with "ninja: error: unknown target 'swiftc'". The driver target is not
