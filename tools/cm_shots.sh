@@ -25,7 +25,7 @@ BID=dev.nativeipa.app
 for mode in home logs; do
   xcrun simctl terminate "$DEV" $BID 2>/dev/null || true
   xcrun simctl launch "$DEV" $BID -uidemo $mode
-  sleep 5
+  sleep 12
   xcrun simctl io "$DEV" screenshot "$ROOT/shots/${mode}.png"
 done
 ls -la "$ROOT/shots"
