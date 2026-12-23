@@ -83,7 +83,18 @@ EOP
     echo "== module emitter pinned to $HF"
   fi
   if [ -n "$HF" ]; then echo "== module emitter: $HF"; else echo "== module emission disabled: sdk.zip ships interfaces only"; fi
-  if [ "${SDK26:-0}" = "1" ]; then
+  # A machine without Xcode 26 (Codemagic's images ship 27.x only) cannot build the subset, but the subset is an
+  # input, not a product of this build: it is Xcode 26.3's own prebuilt modules plus Apple's interfaces, unchanged
+  # by anything in this repo. PREBUILT_SDK_ZIP takes it as given, and says so, rather than silently building a
+  # different subset from a different Xcode.
+  if [ -n "${PREBUILT_SDK_ZIP:-}" ]; then
+    [ -f "$PREBUILT_SDK_ZIP" ] || { echo "FATAL PREBUILT_SDK_ZIP '$PREBUILT_SDK_ZIP' is not a file"; exit 1; }
+    cp "$PREBUILT_SDK_ZIP" "$PWD/sdk.zip"
+    echo "== sdk.zip taken as given from $PREBUILT_SDK_ZIP ($(wc -c < sdk.zip | tr -d ' ') bytes)"
+    unzip -l sdk.zip | grep -q binmods || { echo "FATAL the prebuilt sdk.zip carries no binmods directory"; exit 1; }
+    unzip -l sdk.zip | grep -q 'ifaces/' || { echo "FATAL the prebuilt sdk.zip carries no ifaces directory"; exit 1; }
+    HF=""
+  elif [ "${SDK26:-0}" = "1" ]; then
     # Xcode 26's iOS SDK ships the Swift stdlib as arm64e binary modules with no interfaces, and its 6.2.4
     # frontend is the compiler the app runs. Build the subset the way Apple ships it instead of lifting
     # 16.4 interfaces under 26.3 modules: that mix is what made every compile rebuild the interface.
