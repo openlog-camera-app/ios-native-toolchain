@@ -5,13 +5,26 @@ ROOT=$PWD
 # The pin used to be "Xcode_16.4.app if present, otherwise the newest", silently. The newest Xcode is a
 # different Swift frontend, which changes what a module is emitted with and makes the serialization tag
 # a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
+# `sort -V` does not exist on macOS and `Xcode_*.app` does not match an app called Xcode.app or
+# Xcode-27.2.app, so the old fallback produced an empty path and the build died before it started. Take the
+# pin when it is there, otherwise the newest Xcode* under /Applications, otherwise whatever xcode-select
+# already points at.
 X=${XCODE_APP:-/Applications/Xcode_16.4.app}
 if [ ! -d "$X" ]; then
-  X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
-  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to $X"
+  X=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)
+  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to ${X:-nothing}"
+fi
+if [ -z "$X" ] || [ ! -d "$X" ]; then
+  P=$(xcode-select -p 2>/dev/null) && X=$(echo "$P" | sed 's#/Contents/Developer$##')
+  echo "WARN falling back to the selected developer directory: ${X:-nothing}"
 fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
-sudo xcode-select -s "$X"; xcodebuild -version
+# A hosted machine may have no passwordless sudo; DEVELOPER_DIR does the same job for cmake and xcrun.
+if ! sudo -n xcode-select -s "$X" 2>/dev/null; then
+  export DEVELOPER_DIR=$X/Contents/Developer
+  echo "note: no passwordless sudo; using DEVELOPER_DIR=$DEVELOPER_DIR"
+fi
+xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
 command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M "${CCACHE_MAXSIZE:-4G}" || true; }
 # Homebrew stopped publishing bottles for macOS Intel, so asking it for ccache makes it compile LLVM from
