@@ -68,22 +68,24 @@ case "$MODE" in
     echo "== control: binary module, exactly the flags the app uses"
     run control "$FRONT" -module-load-mode prefer-serialized
 
-    # Put the rewritten _Concurrency interface where the compiler will actually choose it: beside its module in
-    # binmods, which is the directory the app puts on the import path. The interface in ifaces/ has the same text
-    # but is parked out of reach, which is why `prefer-interface` alone changed nothing.
-    IFACE=$(find "$SDK" -path '*_Concurrency.swiftmodule*' -name '*-apple-ios.swiftinterface' | head -1)
-    echo "== source interface: ${IFACE:-none}"
-    if [ -n "$IFACE" ]; then
-      echo "== #isolation in it: $(grep -c '#isolation' "$IFACE")"
-      DST="$SDK/binmods/_Concurrency.swiftmodule"
-      mkdir -p "$DST"
-      cp "$IFACE" "$DST/" || { echo "FAIL: cannot copy the interface beside the module"; exit 1; }
-      ls "$DST" | head -5
-      echo "== with the rewritten interface beside the module, prefer-interface"
-      run iface-beside "$FRONT" -module-load-mode prefer-interface
-    else
-      echo "FAIL: no _Concurrency interface in the subset"
-    fi
+    # Put the rewritten interfaces back where the compiler will actually choose them. build_subset26.sh moved
+    # every *-apple-ios.swiftinterface out of the module directories into ifaces/ precisely so the compiler could
+    # not pick them, which is why `prefer-interface` alone changed nothing: there was nothing to prefer. Restoring
+    # them all (prefer-interface asks for an interface for every module, not just the one that matters) is the
+    # real test of whether the rewritten default removes the crash.
+    IFCONC=$(find "$SDK/ifaces" -path '*_Concurrency.swiftmodule*' -name '*-apple-ios.swiftinterface' | head -1)
+    echo "== _Concurrency interface in ifaces/: ${IFCONC:-none}"
+    [ -n "$IFCONC" ] && echo "== #isolation in it: $(grep -c '#isolation' "$IFCONC")"
+    echo "== #isolation across every parked interface: $(grep -rl '#isolation' "$SDK/ifaces" 2>/dev/null | wc -l | tr -d ' ') file(s)"
+    restored=0
+    while IFS= read -r f; do
+      rel=${f#"$SDK/ifaces/"}
+      mkdir -p "$SDK/$(dirname "$rel")"
+      cp "$f" "$SDK/$rel" && restored=$((restored+1))
+    done <<< "$(find "$SDK/ifaces" -name '*-apple-ios.swiftinterface' 2>/dev/null)"
+    echo "== interfaces restored beside their modules: $restored"
+    echo "== with the rewritten interfaces in place, prefer-interface"
+    run iface-beside "$FRONT" -module-load-mode prefer-interface
     ;;
 
   run)
