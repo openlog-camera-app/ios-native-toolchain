@@ -69,6 +69,15 @@ ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark b
 # That is the Swift-in-Swift sources going through C++ interop with the host 6.1.2 compiler. The tree has a real
 # option for it, SWIFT_ENABLE_SWIFT_IN_SWIFT (default ON); turning it off builds the frontend from C++ only, which
 # is a supported configuration, and keeps the stage's purpose intact: a 6.2.4 compiler and a 6.2.4 stdlib.
+# SWIFT_BUILD_SWIFT_SYNTAX is the capability switch: with it OFF the frontend cannot expand macros at all
+# ("ASTGen/SwiftParser is not supported"), and a caller-side default that is a macro - #isolation is one - has no
+# expansion to synthesize. ON needs the swift-syntax sources beside the checkout.
+SYNTAX_EXTRA=""
+if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
+  [ -d "$HOME/sw/swift-syntax" ] || { echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but no swift-syntax at $HOME/sw/swift-syntax"; exit 1; }
+  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax"
+  echo "=== syntax ON: $SYNTAX_EXTRA"
+fi
 echo "=== configure: host compiler, iOS stdlib"
 cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
@@ -83,13 +92,13 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
   -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
-  -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
+  -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=${SWIFT_BUILD_SWIFT_SYNTAX:-OFF} -DSWIFT_BUILD_EXAMPLES=OFF \
   -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=x86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
   -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=x86_64 -DSWIFT_SDKS="OSX;IOS" \
   -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
   -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_Swift_COMPILER=$HOST_SWIFTC -DCMAKE_MACOSX_BUNDLE=OFF \
   -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
-  $LAUNCH 2>&1 | tail -60
+  $SYNTAX_EXTRA $LAUNCH 2>&1 | tail -60
 CONF_RC=${PIPESTATUS[0]}
 echo "CONFIGURE_RC=$CONF_RC"
 [ -f $W/b-macsw/build.ninja ] || { echo "FATAL no build.ninja"; exit 1; }
