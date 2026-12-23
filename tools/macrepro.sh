@@ -68,6 +68,20 @@ for kb in 8192 65536; do
   echo "whole kb=$kb rc=$rc $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' "whole-$kb.log" | cut -c1-200)" | tee -a whole.txt
 done
 
+echo "== whole target with -dump-ast at 64 MB: the last declaration printed names the function it was in"
+cache=$PWD/cache-ast; rm -rf "$cache"; mkdir -p "$cache"
+( ulimit -s 65536 2>/dev/null
+  "$FRONT" -dump-ast "${FLAGS[@]}" -module-cache-path "$cache" $(find "$SRC" -name '*.swift') ) > ast.log 2>&1
+echo "dump-ast rc=$?" | tee -a whole.txt
+tail -40 ast.log > ast-tail.txt
+cat ast-tail.txt
+
+echo "== whole target, typecheck only, 64 MB (no codegen, no module emission)"
+cache=$PWD/cache-tc; rm -rf "$cache"; mkdir -p "$cache"
+( ulimit -s 65536 2>/dev/null
+  "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$cache" $(find "$SRC" -name '*.swift') ) > typecheck.log 2>&1
+echo "typecheck rc=$?" | tee -a whole.txt
+
 echo "== per file, 64 MB (the way the app compiles a package: one file per call)"
 cache=$PWD/cache-per; rm -rf "$cache"; mkdir -p "$cache"
 for f in $(find "$SRC" -name '*.swift' | sort); do
@@ -173,6 +187,10 @@ done | tee assertions.txt
   echo "## module inputs"; cat modules.txt 2>/dev/null
   echo
   echo "## minimisation"; cat mini.txt
+  echo
+  echo "## dump-ast tail (last declaration before the crash)"; cat ast-tail.txt 2>/dev/null
+  echo
+  echo "## typecheck rc"; grep "typecheck rc" whole.txt
 } > repro.txt
 cat repro.txt
 echo "REPRO_DONE"
