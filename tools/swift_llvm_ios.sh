@@ -13,7 +13,7 @@ fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
 sudo xcode-select -s "$X"; xcodebuild -version
 export CCACHE_DIR=${CCACHE_DIR:-$HOME/ccache-sw}
-command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M 4G || true; }
+command -v ccache >/dev/null && { mkdir -p "$CCACHE_DIR"; ccache -M "${CCACHE_MAXSIZE:-4G}" || true; }
 # Homebrew stopped publishing bottles for macOS Intel, so asking it for ccache makes it compile LLVM from
 # source: one run spent 3h35m on that alone and was killed at its step limit without reaching the Swift build.
 # ccache is a speed-up, not a requirement, so use it only when the machine already has it. (macOS bash 3.2:
@@ -26,6 +26,26 @@ if command -v ccache >/dev/null; then
 else
   echo "ccache: not installed on this machine; building without it rather than compiling it from source"
 fi
+# A hosted build is capped (Codemagic kills at 120 minutes and then shows nothing), so the big ninja gets a
+# deadline of its own: the script stops it while it can still print what finished, upload the log and let the
+# cache save. NINJA_BUDGET_SEC=0 keeps the old behaviour.
+run_with_deadline () {  # run_with_deadline <budget seconds> <cmd...>
+  local budget=$1; shift
+  if [ "$budget" -le 0 ]; then "$@"; return $?; fi
+  local start=$SECONDS
+  "$@" & local pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - start)) -ge "$budget" ]; then
+      echo "DEADLINE_HIT after $((SECONDS - start))s: stopping pid $pid"
+      kill -TERM "$pid" 2>/dev/null; sleep 3; kill -KILL "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 5
+  done
+  wait "$pid"
+}
+
 S=$HOME/sw/llvm-project
 ls $S | head -30; git -C $S log -1 --oneline | head -2
 W=$HOME/work; mkdir -p $W
@@ -46,11 +66,18 @@ cmake -S $S/llvm -B $W/b-ios -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_A
   -DCLANG_TABLEGEN=$W/b-nat/bin/clang-tblgen -DLLVM_HOST_TRIPLE=arm64-apple-ios15.0 -DLLVM_INCLUDE_UTILS=OFF -DCMAKE_MACOSX_BUNDLE=OFF \
   -DLLVM_BUILD_TOOLS=OFF -DCMAKE_INSTALL_PREFIX=$OUT -DCMAKE_C_FLAGS="-include $ROOT/od_prelude.h" -DCMAKE_CXX_FLAGS="-include $ROOT/od_prelude.h" || exit 1
 sed -i '' 's/-Wl,-z,defs//g; s/ -lrt / /g; s/ -lrt$//g; s/-Wl,--gc-sections//g; s/ --gc-sections//g' $W/b-ios/build.ninja
-time ninja -C $W/b-ios llvm-libraries clang-libraries clang-resource-headers > ninja.log 2>&1
+NINJA_START=$SECONDS
+run_with_deadline "${NINJA_BUDGET_SEC:-0}" ninja -C $W/b-ios llvm-libraries clang-libraries clang-resource-headers > ninja.log 2>&1
 NINJA_RC=$?
+NINJA_SECS=$((SECONDS - NINJA_START))
 tail -40 ninja.log
-echo "NINJA_RC=$NINJA_RC"
-if [ "$NINJA_RC" -ne 0 ]; then echo "FATAL ninja failed"; exit 1; fi
+echo "NINJA_RC=$NINJA_RC NINJA_SECS=$NINJA_SECS"
+if [ "$NINJA_RC" -ne 0 ]; then
+  echo "FATAL ninja failed or ran out of its budget (rc=$NINJA_RC) after ${NINJA_SECS}s"
+  grep -c '^\[' ninja.log 2>/dev/null || true
+  exit 1
+fi
+echo "== install phase"
 ninja -C $W/b-ios -t targets all | grep -E "^install-(llvm|clang)(-libraries|-headers|-cmake-exports)|^install-cmake-exports|^install-clang-resource" | head -20
 time ninja -C $W/b-ios install-llvm-libraries install-clang-libraries install-llvm-headers install-clang-headers install-cmake-exports install-clang-cmake-exports 2>&1 | tail -15
 find $OUT -maxdepth 3 | head -40; du -sh $OUT; ls $OUT/lib | wc -l
