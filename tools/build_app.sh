@@ -96,8 +96,12 @@ EOP
     [ -f "$PREBUILT_SDK_ZIP" ] || { echo "FATAL PREBUILT_SDK_ZIP '$PREBUILT_SDK_ZIP' is not a file"; exit 1; }
     cp "$PREBUILT_SDK_ZIP" "$PWD/sdk.zip"
     echo "== sdk.zip taken as given from $PREBUILT_SDK_ZIP ($(wc -c < sdk.zip | tr -d ' ') bytes)"
-    unzip -l sdk.zip | grep -q binmods || { echo "FATAL the prebuilt sdk.zip carries no binmods directory"; exit 1; }
-    unzip -l sdk.zip | grep -q 'ifaces/' || { echo "FATAL the prebuilt sdk.zip carries no ifaces directory"; exit 1; }
+    # grep -q closes the pipe on the first match, unzip then dies of SIGPIPE, and pipefail turns that into a
+    # failed pipeline even though the match succeeded. List once into a file and grep the file.
+    unzip -l sdk.zip > "$PWD/sdkzip-list.txt" 2>&1 || { echo "FATAL sdk.zip is not a readable zip"; exit 1; }
+    grep -q 'binmods/' sdkzip-list.txt || { echo "FATAL the prebuilt sdk.zip carries no binmods directory"; exit 1; }
+    grep -q 'ifaces/' sdkzip-list.txt || { echo "FATAL the prebuilt sdk.zip carries no ifaces directory"; exit 1; }
+    echo "== sdk.zip carries binmods and ifaces"
     HF=""
   elif [ "${SDK26:-0}" = "1" ]; then
     # Xcode 26's iOS SDK ships the Swift stdlib as arm64e binary modules with no interfaces, and its 6.2.4
