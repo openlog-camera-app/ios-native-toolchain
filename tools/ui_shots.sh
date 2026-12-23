@@ -21,7 +21,7 @@ xcrun simctl install $DEV "$APP"
 BID=dev.nativeipa.app
 for ap in light dark; do
   xcrun simctl ui $DEV appearance $ap
-  for mode in home running success error snippet; do
+  for mode in home running success error snippet logs; do
     xcrun simctl terminate $DEV $BID 2>/dev/null || true
     xcrun simctl launch $DEV $BID -uidemo $mode
     sleep 4

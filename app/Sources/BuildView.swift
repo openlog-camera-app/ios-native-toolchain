@@ -5,6 +5,7 @@ struct BuildView: View {
     var onClose: () -> Void
     @State private var showShare = false
     @State private var showLogShare = false
+    @State private var showLogs = false
     @State private var logOpen = false
     @State private var copied = false
 
@@ -31,6 +32,7 @@ struct BuildView: View {
         .navigationViewStyle(.stack)
         .sheet(isPresented: $showShare) { if let u = session.ipaURL { ShareSheet(url: u) } }
         .sheet(isPresented: $showLogShare) { ShareSheet(url: session.logFileURL) }
+        .sheet(isPresented: $showLogs) { LogsView() }
         .onAppear { if session.error != nil { logOpen = true } }
     }
 
@@ -133,6 +135,7 @@ struct BuildView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                 Button { UIPasteboard.general.string = session.log; copied = true } label: { Label("Copy log", systemImage: "doc.on.doc").font(.footnote) }.padding(.top, 6)
                 Button { showLogShare = true } label: { Label("Share log file", systemImage: "square.and.arrow.up").font(.footnote) }.padding(.top, 6)
+                Button { showLogs = true } label: { Label("All logs", systemImage: "folder").font(.footnote) }.padding(.top, 6)
             } label: { Label("Build log", systemImage: "text.alignleft").font(.headline) }
         }
     }

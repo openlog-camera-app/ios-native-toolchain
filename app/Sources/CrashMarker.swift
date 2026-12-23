@@ -26,6 +26,9 @@ enum CrashMarker {
         alt.ss_size = size
         alt.ss_flags = 0
         guard sigaltstack(&alt, nil) == 0 else { return }
+        // Each launch opens a block of its own, so the app can tell what the most recent run wrote (and whether
+        // that run ended on a signal) instead of showing every marker the app has ever written.
+        writeLine("RUN " + ISO8601DateFormatter().string(from: Date()))
         for sig in [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP] {
             var action = sigaction()
             // The single-argument handler form: a C function pointer, which a Swift closure cannot be.
@@ -40,8 +43,12 @@ enum CrashMarker {
     /// A plain line for the build log, in non-signal context: what the compiler was doing and how much stack the
     /// thread actually got. Safe to call from anywhere.
     static func note(_ text: String) {
+        writeLine("MARK " + text)
+    }
+
+    private static func writeLine(_ text: String) {
         guard crashFd >= 0 else { return }
-        let line = "MARK " + text + "\n"
+        let line = text + "\n"
         _ = line.withCString { write(crashFd, $0, strlen($0)) }
     }
 }

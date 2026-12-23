@@ -78,23 +78,12 @@ final class BuildSession: ObservableObject, Identifiable {
     /// was cancelled or that crashed left nothing behind and a 20-minute device run's evidence was lost. The file
     /// sits in Documents, which the app already exposes to the Files app (UIFileSharingEnabled and
     /// LSSupportsOpeningDocumentsInPlace in project.base.yml).
-    let logFileURL: URL = {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("build-logs", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmmss"
-        return dir.appendingPathComponent("build-\(f.string(from: Date())).log")
-    }()
+    let logFileURL: URL = RunLogs.newBuildLogURL()
+    /// One descriptor, open for the life of the session, written with write(2) on every line. The log used to be
+    /// reopened per line through FileHandle and, on a failure, the closing ERROR line was never written at all.
+    private lazy var logWriter = RunLogWriter(url: logFileURL)
     private func appendToLogFile(_ line: String) {
-        let data = (line + "\n").data(using: .utf8) ?? Data()
-        if let h = try? FileHandle(forWritingTo: logFileURL) {
-            h.seekToEndOfFile()
-            try? h.write(contentsOf: data)
-            try? h.close()
-        } else {
-            try? data.write(to: logFileURL, options: .atomic)
-        }
+        logWriter.append(line)
     }
     deinit {
         // The flag is process-wide. If this session is torn down while a build is still running, the screen
@@ -166,6 +155,9 @@ final class BuildSession: ObservableObject, Identifiable {
         source = src; t0 = Date()
         running = true
         UIApplication.shared.isIdleTimerDisabled = true
+        // First line of the file, so a log found after a crash says which run it is and on what system.
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        appendToLogFile("run \(stamp) ios \(UIDevice.current.systemVersion) app \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") log \(logFileURL.lastPathComponent)")
         handle("build running: the screen is kept awake until this finishes. iOS suspends the app if you switch away, and the build stops there.")
         let line: (String) -> Void = { [weak self] s in DispatchQueue.main.async { self?.handle(s) } }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -212,6 +204,8 @@ final class BuildSession: ObservableObject, Identifiable {
                     if let i = self.steps.firstIndex(where: { $0.state == .active }) { self.steps[i].state = .failed }
                     else if let i = self.steps.firstIndex(where: { $0.state == .pending }) { self.steps[i].state = .failed }
                     self.log += "ERROR: \(error.localizedDescription)\n"
+                    // The file is the copy that survives; it must carry the failure line too.
+                    self.appendToLogFile("ERROR: \(error.localizedDescription)")
                     store.add(RecentBuild(name: self.projectName == "Project" ? src.label : self.projectName, source: src.label, date: Date(), ok: false, ipaFile: nil))
                 }
             }

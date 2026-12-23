@@ -53,6 +53,9 @@ struct HomeView: View {
     @State private var showSnippet = false
     @State private var session: BuildSession?
     @State private var shareURL: URL?
+    @State private var showLogs = false
+    @State private var lastLog: RunLogFile?
+    @State private var crashLine: String?
 
     var validURL: Bool { !ProjectImport.githubZipURLs(url).isEmpty }
 
@@ -63,6 +66,7 @@ struct HomeView: View {
                     header
                     inputCard
                     toolchainCard
+                    logsCard
                     recents
                 }.padding(16)
             }
@@ -80,8 +84,42 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showSnippet) { SnippetEditorView() }
         .sheet(item: $shareURL) { ShareSheet(url: $0) }
-        .fullScreenCover(item: $session) { s in BuildView(session: s, onClose: { session = nil }) }
-        .onAppear { applyDemo() }
+        .sheet(isPresented: $showLogs) { LogsView() }
+        .fullScreenCover(item: $session) { s in BuildView(session: s, onClose: { session = nil; refreshLogs() }) }
+        .onAppear { applyDemo(); refreshLogs() }
+    }
+
+    /// The last run's evidence, read at launch. A crash ends this app without an alert, so the log has to be
+    /// findable from the home screen after the fact: this row is that way in, and the Files app sees the same
+    /// folder.
+    var logsCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Last run log", systemImage: "doc.text.magnifyingglass").font(.headline)
+                if let f = lastLog {
+                    Text(f.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text("\(ByteCountFormatter.string(fromByteCount: Int64(f.size), countStyle: .file)) · \(f.modified.formatted(date: .abbreviated, time: .standard))")
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Text("No build has run yet. Every build writes its log here as it goes.")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                if let c = crashLine {
+                    Label("The last run ended on a signal: \(c). The log below is the run that died.", systemImage: "exclamationmark.octagon.fill")
+                        .font(.caption).foregroundColor(.red)
+                }
+                Button { showLogs = true } label: {
+                    Label("Open logs and share", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(Color(.tertiarySystemGroupedBackground)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    func refreshLogs() {
+        lastLog = RunLogs.newestBuildLog
+        crashLine = RunLogs.lastRunCrashLine
     }
 
     var header: some View {
@@ -172,6 +210,27 @@ struct HomeView: View {
         if r.source.hasPrefix("http") { url = r.source; run(.github(r.source, "")) } else { showImporter = true }
     }
 
+    /// Screenshots of the log screens need files to list, and a fresh simulator has none.
+    func seedDemoLogs() {
+        let dir = RunLogs.directory
+        let newest = dir.appendingPathComponent("build-20261223-101500.log")
+        let older = dir.appendingPathComponent("build-20261222-184000.log")
+        let body = "run 2026-12-23T10:15:00Z ios 18.6 app 0.1 log build-20261223-101500.log\n"
+            + "download https://codeload.github.com/apple/swift-log/zip/refs/tags/1.6.4\n"
+            + "extracted 128 entries\n"
+            + "project: swift-log [spm] bundle=com.apple.swift-log; 34 Swift file(s)\n"
+            + "clang Sources/Logging/Logger.swift\n"
+            + "clang Sources/Logging/LogHandler.swift\n"
+        try? body.write(to: newest, atomically: true, encoding: .utf8)
+        try? ("run 2026-12-22T18:40:00Z ios 18.6 app 0.1 log build-20261222-184000.log\n"
+            + "download https://github.com/kouky/iOS-SpriteKit-Pong\n"
+            + "compiled 4 file(s) in 1.25s\n").write(to: older, atomically: true, encoding: .utf8)
+        try? ("RUN 2026-12-23T10:15:00Z\n"
+            + "MARK stack requested=67108864 actual=67108864\n"
+            + "CRASH signal=11\n")
+            .write(to: dir.appendingPathComponent(RunLogs.crashMarkerName), atomically: true, encoding: .utf8)
+    }
+
     func run(_ src: BuildSource) {
         let s = BuildSession(); session = s
         s.start(src, store: store)
@@ -188,6 +247,7 @@ struct HomeView: View {
             ]
         }
         if mode == "snippet" { showSnippet = true }
+        if mode == "logs" { seedDemoLogs(); refreshLogs(); showLogs = true }
         if ["running", "success", "error"].contains(mode) { session = BuildSession.demo(mode) }
     }
 }
