@@ -6,11 +6,13 @@ ROOT=$PWD
 # a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
 X=${XCODE_APP:-/Applications/Xcode_16.4.app}
 if [ ! -d "$X" ]; then
-  # macOS sort has no -V. With pipefail the failed pipeline killed the script right here, silently, before it
-  # printed anything - which is why a Codemagic build came back with an empty log and rc=1.
-  X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort | tail -1)
+  # Two traps here, both of which ended the script silently under `set -euo pipefail` before it printed anything:
+  # the glob was Xcode_*.app, which matches nothing on an image whose app is Xcode-27.2.app, and a failing
+  # pipeline in a command substitution is fatal under pipefail. Say which Xcode was picked, and never leave X empty.
+  X=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1 || true)
   [ -n "$X" ] || X=/Applications/Xcode.app
   echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to $X"
+  [ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
 fi
 if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
 sudo xcode-select -s "$X"; xcodebuild -version; xcodebuild -version
