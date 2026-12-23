@@ -26,6 +26,7 @@ enum CrashMarker {
         guard crashFd >= 0 else { return }
         // Fixed buffers, allocated once, so the handler never allocates.
         if let raw = calloc(1, invocationCap) { invocationBuf = raw.assumingMemoryBound(to: CChar.self) }
+        if let raw = calloc(1, breadcrumbCap) { breadcrumbBuf = raw.assumingMemoryBound(to: CChar.self) }
         if let raw = malloc(32) { scratch = raw.assumingMemoryBound(to: CChar.self) }
         crashFrames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: frameCap)
         for i in 0..<frameCap { crashFrames?[i] = nil }
@@ -71,6 +72,24 @@ enum CrashMarker {
         }
     }
 
+    /// What the compiler is doing right now: package, file, subset and an abbreviated argv. Updated before every
+    /// call and every file, because at crash time the handler cannot look anything up.
+    static func setBreadcrumb(package: String?, file: String?, subset: String?) {
+        guard let buf = breadcrumbBuf else { return }
+        var parts: [String] = []
+        if let package = package { parts.append("package=" + package) }
+        if let file = file { parts.append("file=" + file) }
+        if let subset = subset { parts.append("subset=" + subset) }
+        let s = parts.joined(separator: " ")
+        let n = min(s.utf8.count, breadcrumbCap - 1)
+        s.withCString { src in
+            buf.withMemoryRebound(to: UInt8.self, capacity: breadcrumbCap) { dst in
+                _ = memcpy(dst, src, n)
+                dst[n] = 0
+            }
+        }
+    }
+
     private static func writeLine(_ text: String) {
         guard crashFd >= 0 else { return }
         let line = text + "\n"
@@ -82,6 +101,8 @@ enum CrashMarker {
 private var crashFd: Int32 = -1
 private let invocationCap = 2048
 private var invocationBuf: UnsafeMutablePointer<CChar>? = nil
+private let breadcrumbCap = 1024
+private var breadcrumbBuf: UnsafeMutablePointer<CChar>? = nil
 private let frameCap = 16
 private var crashFrames: UnsafeMutablePointer<UnsafeMutableRawPointer?>? = nil
 /// One scratch buffer for number formatting: the handler must not allocate, so nothing here builds an Array.
@@ -166,8 +187,41 @@ private func crashHandler(_ signo: Int32, _ info: UnsafeMutablePointer<siginfo_t
             k += 1
         }
     }
+    // Registers from the interrupted context: the pc settles trap-versus-fault, and the instruction bytes at it
+    // settle it for good - a brk is a software trap, a load or store is not.
+    if let ctx = ctx {
+        let uc = ctx.assumingMemoryBound(to: ucontext_t.self).pointee
+        if let mc = uc.uc_mcontext {
+            let ss = mc.pointee.__ss
+            sigWrite(" pc=")
+            sigWriteHex(UInt(truncatingIfNeeded: ss.__pc))
+            sigWrite(" sp=")
+            sigWriteHex(UInt(truncatingIfNeeded: ss.__sp))
+            sigWrite(" lr=")
+            sigWriteHex(UInt(truncatingIfNeeded: ss.__lr))
+            sigWrite(" insn=")
+            if let p = UnsafeRawPointer(bitPattern: UInt(truncatingIfNeeded: ss.__pc)) {
+                let bytes = p.assumingMemoryBound(to: UInt8.self)
+                var pair = (CChar(0), CChar(0))
+                for k in 0..<4 {
+                    let hi = Int(bytes[k] >> 4), lo = Int(bytes[k] & 0xF)
+                    pair.0 = CChar(hi < 10 ? 48 + hi : 87 + hi)
+                    pair.1 = CChar(lo < 10 ? 48 + lo : 87 + lo)
+                    withUnsafeBytes(of: &pair) { _ = write(crashFd, $0.baseAddress, 2) }
+                }
+            }
+        }
+    }
+    let t = pthread_self()
+    sigWrite(" stack=[")
+    sigWriteHex(UInt(bitPattern: pthread_get_stackaddr_np(t)))
+    sigWrite(" size=")
+    sigWriteHex(UInt(pthread_get_stacksize_np(t)))
+    sigWrite("]")
     sigWrite(" last=")
     if let buf = invocationBuf { sigWrite(buf) }
+    sigWrite(" crumb=")
+    if let buf = breadcrumbBuf { sigWrite(buf) }
     sigWrite("\n")
     signal(signo, SIG_DFL)
     raise(signo)

@@ -251,6 +251,7 @@ enum PackageBuilder {
                     let warn = staleTicks >= 18 ? "  <-- the cache has not changed for \(staleTicks * 10)s" : ""
                     return "cpu +\(String(format: "%.0f", cpuSeconds() - warmCPU))s, building \(buildingModules(cache)); \(snap)\(warn)"
                 }, log: log)
+                CrashMarker.setBreadcrumb(package: "sdk warmup", file: "import \(mod)", subset: "sdk \(SDKManager.sdkVersion)")
                 let (rc, out) = frontend(sw, args)
                 hb.stop()
                 log("sdk warmup: \(mod) rc=\(rc); module cache: " + cacheSnapshot(cache))
@@ -347,6 +348,10 @@ enum PackageBuilder {
             try? Data().write(to: compileBusy)
             let moduleHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) module: still compiling", log: log)
             let moduleStart = Date()
+            // What the crash marker will print if this call traps: package, target, every file in it, and the subset.
+            CrashMarker.setBreadcrumb(package: "\(u.package)/\(u.target.name)",
+                                      file: sources.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ","),
+                                      subset: "sdk \(SDKManager.sdkVersion)")
             var (rc, out) = frontend(sw, moduleArgs)
             moduleHeartbeat.stop()
             try? fm.removeItem(at: compileBusy)
@@ -362,6 +367,9 @@ enum PackageBuilder {
             try? Data().write(to: compileBusy)
             let objectHeartbeat = CompileHeartbeat(label: "dep-build: \(u.package)/\(u.target.name) object: still compiling", log: log)
             let objectStart = Date()
+            CrashMarker.setBreadcrumb(package: "\(u.package)/\(u.target.name)",
+                                      file: sources.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ","),
+                                      subset: "sdk \(SDKManager.sdkVersion)")
             (rc, out) = frontend(sw, objArgs)
             objectHeartbeat.stop()
             try? fm.removeItem(at: compileBusy)
