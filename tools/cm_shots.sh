@@ -25,7 +25,20 @@ BID=dev.nativeipa.app
 for mode in home logs; do
   xcrun simctl terminate "$DEV" $BID 2>/dev/null || true
   xcrun simctl launch "$DEV" $BID -uidemo $mode
-  sleep 12
+  sleep 15
   xcrun simctl io "$DEV" screenshot "$ROOT/shots/${mode}.png"
+  # A blank capture is a real answer only if the app really drew nothing: relaunch once and look again, so a slow
+  # first launch cannot be mistaken for a broken screen.
+  size=$(stat -f%z "$ROOT/shots/${mode}.png" 2>/dev/null || echo 0)
+  echo "$mode first capture: $size bytes"
+  if [ "$size" -lt 40000 ]; then
+    echo "$mode looks blank; relaunching once"
+    xcrun simctl terminate "$DEV" $BID 2>/dev/null || true
+    sleep 2
+    xcrun simctl launch "$DEV" $BID -uidemo $mode
+    sleep 15
+    xcrun simctl io "$DEV" screenshot "$ROOT/shots/${mode}.png"
+    echo "$mode second capture: $(stat -f%z "$ROOT/shots/${mode}.png" 2>/dev/null || echo 0) bytes"
+  fi
 done
 ls -la "$ROOT/shots"
