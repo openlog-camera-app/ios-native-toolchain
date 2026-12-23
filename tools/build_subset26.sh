@@ -6,10 +6,11 @@
 # modulemaps and clang resources come from build_sdk.sh, and the Swift modules come from that prebuilt tree,
 # copied into the SDK's own usr/lib/swift where the compiler looks for them.
 #
-# usage: build_subset26.sh [xcode path] [out.zip]
+# usage: build_subset26.sh [xcode path] [out.zip] [expected swift version]
 set -uo pipefail
 X=${1:-/Applications/Xcode_26.3.app}
 OUTZIP=${2:-$PWD/sdk26.zip}
+STAMP=${3:-6.2.4}
 case "$OUTZIP" in /*) ;; *) OUTZIP="$PWD/$OUTZIP" ;; esac
 export DEVELOPER_DIR=$X/Contents/Developer
 SDK=$(xcrun --sdk iphoneos --show-sdk-path) || { echo "FATAL no iPhoneOS SDK under $X"; exit 1; }
@@ -63,7 +64,7 @@ rm -f "$OUTZIP"
 ( cd "$T" && zip -qry -X "$OUTZIP" iPhoneOS.sdk clang swiftres ) || { echo "FATAL rezip failed"; exit 1; }
 unzip -tq "$OUTZIP" > /dev/null || { echo "FATAL the subset zip fails its integrity check"; exit 1; }
 echo "== subset zip: $(stat -f%z "$OUTZIP" 2>/dev/null || stat -c%s "$OUTZIP") bytes"
-python3 "$HERE/sdk_stamp_check.py" "$OUTZIP" 6.2.4 || { echo "FATAL stamp check failed"; exit 1; }
+python3 "$HERE/sdk_stamp_check.py" "$OUTZIP" "$STAMP" || { echo "FATAL stamp check failed"; exit 1; }
 
 echo "== can the subset alone compile for arm64, with no -I?"
 W=$T/probe; mkdir -p "$W"
