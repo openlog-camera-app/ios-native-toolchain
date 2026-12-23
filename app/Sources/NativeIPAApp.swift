@@ -105,7 +105,7 @@ struct HomeView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if let c = crashLine {
-                    Label("The last run ended on a signal: \(c). The log below is the run that died.", systemImage: "exclamationmark.octagon.fill")
+                    Label("The last run ended on a signal (\(c)). The newest log is the run that died.", systemImage: "exclamationmark.octagon.fill")
                         .font(.caption).foregroundColor(.red)
                 }
                 Button { showLogs = true } label: {
@@ -119,7 +119,7 @@ struct HomeView: View {
 
     func refreshLogs() {
         lastLog = RunLogs.newestBuildLog
-        crashLine = RunLogs.lastRunCrashLine
+        crashLine = RunLogs.lastRunCrashLine.map { $0.replacingOccurrences(of: "CRASH ", with: "") }
     }
 
     var header: some View {

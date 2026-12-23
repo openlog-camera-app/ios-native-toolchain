@@ -56,17 +56,27 @@ enum RunLogs {
 
     static var newestBuildLog: RunLogFile? { files().first { !$0.isCrashMarker } }
 
-    /// The lines of the most recent launch's marker block. Each launch starts with a RUN line, so only what
-    /// follows the last RUN line belongs to this app run.
-    static var lastRunMarkers: [String] {
+    /// The marker lines grouped by launch: each block starts at a RUN line. The last block is the app that is
+    /// running now, so the block before it is the run that ended.
+    static var markerBlocks: [[String]] {
         let path = directory.appendingPathComponent(crashMarkerName)
         guard let data = try? Data(contentsOf: path) else { return [] }
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
-        guard let start = lines.lastIndex(where: { $0.hasPrefix("RUN ") }) else { return lines }
-        return Array(lines[start...])
+        var blocks: [[String]] = []
+        for l in lines {
+            if l.hasPrefix("RUN ") { blocks.append([l]) } else if !blocks.isEmpty { blocks[blocks.count - 1].append(l) }
+        }
+        return blocks
     }
 
-    static var lastRunCrashLine: String? { lastRunMarkers.first { $0.hasPrefix("CRASH") } }
+    /// A signal line from the previous launch, or nil. Read from the block before the current one: this app
+    /// writes its own RUN line at startup, so the newest block is always the one running now.
+    static var lastRunCrashLine: String? {
+        let blocks = markerBlocks
+        guard blocks.count >= 2 else { return nil }
+        return blocks[blocks.count - 2].first { $0.hasPrefix("CRASH") }
+    }
+
     static var lastRunCrashed: Bool { lastRunCrashLine != nil }
 }
 
@@ -88,7 +98,7 @@ final class RunLogWriter {
             guard let base = p.baseAddress else { return }
             var off = 0
             while off < p.count {
-                let n = Darwin.write(fd, base + off, p.count - off)
+                let n = write(fd, base + off, p.count - off)
                 if n <= 0 { break }
                 off += n
             }
@@ -141,15 +151,11 @@ struct LogDetailView: View {
     let file: RunLogFile
     @State private var share = false
     @State private var copied = false
+    @State private var shown = ""
 
     /// A long build log is tens of thousands of lines. The screen shows the end of it, which is where the
     /// answer is; Share sends the whole file.
-    private var shown: String {
-        let t = file.text
-        let cap = 200_000
-        if t.count <= cap { return t }
-        return "[showing the last \(cap) characters of \(t.count). Share sends the whole file.]\n\n" + String(t.suffix(cap))
-    }
+    private static let displayCap = 60_000
 
     var body: some View {
         ScrollView {
@@ -158,6 +164,12 @@ struct LogDetailView: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
+        }
+        .onAppear {
+            let t = file.text
+            shown = t.count <= Self.displayCap
+                ? t
+                : "[showing the last \(Self.displayCap) characters of \(t.count). Share sends the whole file.]\n\n" + String(t.suffix(Self.displayCap))
         }
         .navigationTitle(file.name)
         .navigationBarTitleDisplayMode(.inline)
