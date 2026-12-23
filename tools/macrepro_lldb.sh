@@ -62,10 +62,11 @@ FILES=$(find "$SRC" -name '*.swift')
 
 : > lldb.txt
 
-# Does the stack limit we ask for actually take? macOS refuses 65536 KB; the hard limit is usually 65532.
+# Does the stack limit we ask for actually take? This image reports a hard limit of 65520 KB, so 65532 and
+# 65536 are both refused and every earlier "64 MB" run silently kept 8176 KB.
 echo "== stack limits" | tee -a lldb.txt
 echo "soft now: $(ulimit -s)  hard: $(ulimit -Hs)" | tee -a lldb.txt
-for kb in 8192 65532 65536; do
+for kb in 8192 65520 65532 65536; do
   got=$( ( ulimit -s "$kb" 2>/dev/null; ulimit -s ) )
   echo "requested $kb KB -> applied $got KB" | tee -a lldb.txt
 done
@@ -85,18 +86,18 @@ run_plain () {  # run_plain <tag> <kb> <extra flags...>
 
 echo "== plain runs" | tee -a lldb.txt
 run_plain v5-8mb    8192  -swift-version 5
-run_plain v5-64mb   65532 -swift-version 5
-run_plain v6-64mb   65532 -swift-version 6
+run_plain v5-64mb   65520 -swift-version 5
+run_plain v6-64mb   65520 -swift-version 6
 
 echo "== under lldb: the crashing configuration, backtrace of the faulting thread" | tee -a lldb.txt
 cache=$PWD/cache-lldb; rm -rf "$cache"; mkdir -p "$cache"
 if command -v lldb >/dev/null; then
-  ( ulimit -s 65532 2>/dev/null
+  ( ulimit -s 65520 2>/dev/null
     lldb -b \
-      -o "settings set interpreter.echo-comment false" \
       -o run \
       -o "process status" \
       -o "thread backtrace all" \
+      -o "register read pc sp fp lr" \
       -o "frame variable" \
       -o quit \
       -- "$FRONT" -emit-module "${BASE[@]}" -swift-version 5 -module-cache-path "$cache" \
