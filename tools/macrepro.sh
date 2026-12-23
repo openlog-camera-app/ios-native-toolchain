@@ -170,20 +170,30 @@ for f in mini/case*.swift; do
 done
 echo "MINI_DONE"
 
-echo "== bisect Logger.swift by prefix, typecheck only, 64 MB"
+echo "== bisect Logger.swift: the full file in both modes, then prefixes every 50 lines with -emit-module"
 L=$SRC/Logger.swift
 if [ -f "$L" ]; then
   LINES=$(wc -l < "$L" | tr -d ' ')
   echo "Logger.swift has $LINES lines"
   mkdir -p bisect
   : > bisect.txt
-  for n in 100 200 300 400 600 800 1000 1200 1400 $(seq 1500 100 "$LINES"); do
-    [ "$n" -lt "$LINES" ] || continue
+  cache=$PWD/cache-b; rm -rf "$cache"; mkdir -p "$cache"
+  # Baseline: the whole file on its own, in both modes. The first pass at this only tested prefixes that all
+  # stopped short of the end of the file, so it proved nothing about the file itself.
+  ( ulimit -s 65536 2>/dev/null
+    "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$cache" "$L" ) > bisect/full-typecheck.log 2>&1
+  echo "full -typecheck rc=$?" >> bisect.txt
+  ( ulimit -s 65536 2>/dev/null
+    "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" -emit-module-path mods/Logger-alone.swiftmodule "$L" ) > bisect/full-emitmodule.log 2>&1
+  echo "full -emit-module rc=$?" >> bisect.txt
+  # Prefixes every 50 lines, and the full file at the end.
+  for n in $(seq 50 50 "$LINES") "$LINES"; do
     head -n "$n" "$L" > "bisect/L-$n.swift"
     ( ulimit -s 65536 2>/dev/null
-      "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$PWD/cache-b" "bisect/L-$n.swift" ) > "bisect/L-$n.log" 2>&1
+      "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" -emit-module-path "mods/L-$n.swiftmodule" "bisect/L-$n.swift" ) > "bisect/L-$n.log" 2>&1
     echo "prefix=$n rc=$?" >> bisect.txt
   done
+  grep -v "rc=1$" bisect.txt || true
   cat bisect.txt
 else
   echo "no Logger.swift" | tee bisect.txt
