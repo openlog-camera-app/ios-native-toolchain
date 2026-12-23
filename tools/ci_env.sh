@@ -92,3 +92,24 @@ has_match () {  # has_match <pattern> <command...>
 first_line () {  # first_line <command...>
   "$@" 2>/dev/null | sed -n '1p'
 }
+
+# A hosted build is capped (Codemagic kills at 120 minutes and then shows nothing), so a long ninja gets a budget
+# of its own: it stops while the script can still print what finished, upload the log and let the cache save.
+# NINJA_BUDGET_SEC=0 keeps the old behaviour.
+run_with_deadline () {  # run_with_deadline <budget seconds> <command...>
+  local budget=$1 start pid
+  shift
+  if [ "$budget" -le 0 ]; then "$@"; return $?; fi
+  start=$SECONDS
+  "$@" & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $((SECONDS - start)) -ge "$budget" ]; then
+      echo "DEADLINE_HIT after $((SECONDS - start))s: stopping pid $pid"
+      kill -TERM "$pid" 2>/dev/null; sleep 3; kill -KILL "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+      return 124
+    fi
+    sleep 5
+  done
+  wait "$pid"
+}

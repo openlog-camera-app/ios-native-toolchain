@@ -113,8 +113,9 @@ for t in swiftc swift-driver; do
 done
 echo "=== frontend targets to build: $FRONTEND_TARGETS"
 S2=$(date +%s)
-time ninja -C $W/b-macsw $FRONTEND_TARGETS > $ROOT/macC.log 2>&1
+run_with_deadline "${NINJA_BUDGET_SEC:-0}" ninja -C $W/b-macsw $FRONTEND_TARGETS > $ROOT/macC.log 2>&1
 NINJA_RC=$?
+echo "NINJA_SECONDS=$(( $(date +%s) - S2 ))"
 grep -A12 "FAILED:" $ROOT/macC.log | grep -v warning | head -60; tail -5 $ROOT/macC.log
 echo "NINJA_RC=$NINJA_RC"
 [ "$NINJA_RC" -eq 0 ] || { echo "FATAL stage 2 ninja failed"; exit 1; }
