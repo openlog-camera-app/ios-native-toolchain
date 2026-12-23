@@ -170,6 +170,25 @@ for f in mini/case*.swift; do
 done
 echo "MINI_DONE"
 
+echo "== bisect Logger.swift by prefix, typecheck only, 64 MB"
+L=$SRC/Logger.swift
+if [ -f "$L" ]; then
+  LINES=$(wc -l < "$L" | tr -d ' ')
+  echo "Logger.swift has $LINES lines"
+  mkdir -p bisect
+  : > bisect.txt
+  for n in 100 200 300 400 600 800 1000 1200 1400 $(seq 1500 100 "$LINES"); do
+    [ "$n" -lt "$LINES" ] || continue
+    head -n "$n" "$L" > "bisect/L-$n.swift"
+    ( ulimit -s 65536 2>/dev/null
+      "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$PWD/cache-b" "bisect/L-$n.swift" ) > "bisect/L-$n.log" 2>&1
+    echo "prefix=$n rc=$?" >> bisect.txt
+  done
+  cat bisect.txt
+else
+  echo "no Logger.swift" | tee bisect.txt
+fi
+
 echo "== any log mentioning an assertion or an unreachable"
 grep -al -E 'Assertion failed|UNREACHABLE executed' *.log 2>/dev/null | while read -r l; do
   echo "--- $l"; grep -a -m3 -E 'Assertion failed|UNREACHABLE executed' "$l" | cut -c1-300
@@ -191,6 +210,8 @@ done | tee assertions.txt
   echo "## dump-ast tail (last declaration before the crash)"; cat ast-tail.txt 2>/dev/null
   echo
   echo "## typecheck rc"; grep "typecheck rc" whole.txt
+  echo
+  echo "## Logger.swift prefix bisect"; cat bisect.txt 2>/dev/null
 } > repro.txt
 cat repro.txt
 echo "REPRO_DONE"
