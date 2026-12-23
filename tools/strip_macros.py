@@ -360,8 +360,15 @@ def main(root):
     if iso_left:
         for lo in iso_left[:20]:
             print('WARN #isolation left in ' + lo)
-        fatal.append('%d #isolation use(s) remain after the patch; every one of them is a "macros are not '
-                     'supported in this compiler" error on the phone' % len(iso_left))
+        msg = ('%d #isolation use(s) remain after the patch; every one of them is a "macros are not '
+               'supported in this compiler" error on the phone' % len(iso_left))
+        # A diagnostic build may go on with these, because the question it is asking (does this compiler
+        # version still trap on this package) does not depend on them. It must never be a quiet pass: the
+        # override is named in the log, and a shipped subset is built without it.
+        if os.environ.get('STRIP_ALLOW_ISOLATION_LEFTOVER') == '1':
+            print('OVERRIDE STRIP_ALLOW_ISOLATION_LEFTOVER=1: going on with ' + msg)
+        else:
+            fatal.append(msg)
     if leftovers:
         for lo in leftovers[:10]:
             print('WARN unhandled truncatingIfNeeded site: ' + lo)
