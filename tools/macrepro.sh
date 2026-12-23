@@ -57,15 +57,21 @@ FLAGS=(-parse-as-library -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "
 
 : > perfile.txt
 : > whole.txt
-echo "== whole target, 8 MB then 64 MB"
-for kb in 8192 65536; do
+# A refused ulimit used to leave the run at 8 MB without saying so, which made "8 MB and 64 MB both die"
+# meaningless. macOS refuses 65536 KB (hard limit 65532), so ask for the applied limit and prove it applied.
+echo "== whole target: default stack, then the largest the machine allows"
+echo "soft $(ulimit -s) KB, hard $(ulimit -Hs) KB"
+for kb in 8192 65532; do
   cache=$PWD/cache-$kb; rm -rf "$cache"; mkdir -p "$cache"
   ( ulimit -s "$kb" 2>/dev/null
+    applied=$(ulimit -s)
+    if [ "$applied" != "$kb" ]; then echo "STACK LIMIT REFUSED: asked $kb KB, kept $applied KB" >&2; exit 99; fi
+    echo "stack: asked $kb KB, applied $applied KB" > "stack-$kb.txt"
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" \
       -emit-module-path "mods/Logging-$kb.swiftmodule" $(find "$SRC" -name '*.swift') ) \
     > "whole-$kb.log" 2>&1
   rc=$?
-  echo "whole kb=$kb rc=$rc $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' "whole-$kb.log" | cut -c1-200)" | tee -a whole.txt
+  echo "whole kb=$kb $(cat "stack-$kb.txt" 2>/dev/null) rc=$rc $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump|STACK LIMIT REFUSED' "whole-$kb.log" | cut -c1-200)" | tee -a whole.txt
 done
 
 echo "== whole target with prefer-interface: can an interface (where #isolation is rewritten) replace the binary module"
