@@ -68,6 +68,26 @@ for kb in 8192 65536; do
   echo "whole kb=$kb rc=$rc $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' "whole-$kb.log" | cut -c1-200)" | tee -a whole.txt
 done
 
+echo "== whole target with prefer-interface: can an interface (where #isolation is rewritten) replace the binary module"
+cache=$PWD/cache-pi; rm -rf "$cache"; mkdir -p "$cache"
+( ulimit -s 65536 2>/dev/null
+  "$FRONT" -emit-module "${FLAGS[@]}" -module-load-mode prefer-interface -module-cache-path "$cache" \
+    -emit-module-path mods/Logging-pi.swiftmodule $(find "$SRC" -name '*.swift') ) > whole-prefer-interface.log 2>&1
+echo "whole prefer-interface rc=$?" | tee -a whole.txt
+
+echo "== whole target with the binmods directory moved away entirely"
+if [ -d "$SDK/binmods" ]; then
+  mv "$SDK/binmods" "$SDK/binmods-off"
+  cache=$PWD/cache-nb; rm -rf "$cache"; mkdir -p "$cache"
+  ( ulimit -s 65536 2>/dev/null
+    "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" \
+      -emit-module-path mods/Logging-nb.swiftmodule $(find "$SRC" -name '*.swift') ) > whole-nobinmods.log 2>&1
+  echo "whole no-binmods rc=$?" | tee -a whole.txt
+  mv "$SDK/binmods-off" "$SDK/binmods"
+else
+  echo "no binmods directory to move" | tee -a whole.txt
+fi
+
 echo "== whole target with -dump-ast at 64 MB: the last declaration printed names the function it was in"
 cache=$PWD/cache-ast; rm -rf "$cache"; mkdir -p "$cache"
 ( ulimit -s 65536 2>/dev/null
