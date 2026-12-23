@@ -2,10 +2,13 @@
 # Stage C: Swift frontend static libs for iOS arm64 (CMake standalone against the stage-B LLVM/Clang install).
 set -uo pipefail
 ROOT=$PWD
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+
 if [ "${SKIP_STAGE_B:-0}" = "1" ]; then
   echo "=== stage B skipped: using the swllvm-ios install downloaded for this job"
 else
-  bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; grep -n "FAILED\|error:\|No space\|ninja: " $ROOT/stageB.log | head -20 | cut -c1-250; df -h $HOME | tail -1; command -v ccache >/dev/null && ccache -s | head -6 || true
+  bash tools/swift_llvm_ios.sh > $ROOT/stageB.log 2>&1; echo "stageB rc=$?"; tail -3 $ROOT/stageB.log; sed -n '/FAILED\|error:\|No space\|ninja: /p' $ROOT/stageB.log | sed -n '1,20p' | cut -c1-250; df -h $HOME | tail -1; command -v ccache >/dev/null && ccache -s | head -6 || true
 fi
 W=$HOME/work; OUT=$ROOT/swllvm-ios; SW=$HOME/sw/swift; CM=$HOME/sw/cmark
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "stage B install missing"; exit 1; }
@@ -47,7 +50,7 @@ for d in llvm clang; do mkdir -p $OUT/include/$d/Config; for h in $W/b-ios/inclu
 mkdir -p $OUT/share/clang; [ -e $OUT/share/clang/features.json ] || echo "{\"features\":[]}" > $OUT/share/clang/features.json
 time ninja -C $W/b-sw -k 0 swiftFrontendTool > $ROOT/ninja.log 2>&1
 NINJA_RC=$?
-grep -A12 "FAILED:" $ROOT/ninja.log | grep -v warning | head -90; tail -3 $ROOT/ninja.log
+sed -n '/FAILED:/,+12p' $ROOT/ninja.log | grep -v warning | sed -n '1,90p'; tail -3 $ROOT/ninja.log
 echo "NINJA_RC=$NINJA_RC"
 # This used to read PIPESTATUS after a grep pipeline, so it reported the grep's status and the job stayed
 # green through a failed frontend build. Fail here instead.

@@ -6,13 +6,14 @@
 #
 # usage: macrepro_lldb.sh <sdk.zip> <swfront-mac.zip or a dir holding bin/swift-frontend> <outdir> [package-ref]
 set -uo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
 SDKZIP=${1:?sdk.zip}
 FRONTSRC=${2:?swfront-mac zip or dir}
 OUT=${3:-lldbrepro}
 REF=${4:-1.18.0}
 rm -rf "$OUT"; mkdir -p "$OUT"; cd "$OUT" || exit 1
 
-echo "== machine"; sw_vers; uname -m
+ci_header
 
 if [ -d "$FRONTSRC" ]; then
   FRONT=$FRONTSRC/bin/swift-frontend
@@ -66,7 +67,7 @@ FILES=$(find "$SRC" -name '*.swift')
 # 65536 are both refused and every earlier "64 MB" run silently kept 8176 KB.
 echo "== stack limits" | tee -a lldb.txt
 echo "soft now: $(ulimit -s)  hard: $(ulimit -Hs)" | tee -a lldb.txt
-for kb in 8192 65520 65532 65536; do
+for kb in 8192 "$(max_stack_kb)" 65532 65536; do
   got=$( ( ulimit -s "$kb" 2>/dev/null; ulimit -s ) )
   echo "requested $kb KB -> applied $got KB" | tee -a lldb.txt
 done
@@ -86,13 +87,13 @@ run_plain () {  # run_plain <tag> <kb> <extra flags...>
 
 echo "== plain runs" | tee -a lldb.txt
 run_plain v5-8mb    8192  -swift-version 5
-run_plain v5-64mb   65520 -swift-version 5
-run_plain v6-64mb   65520 -swift-version 6
+run_plain v5-64mb   "$(max_stack_kb)" -swift-version 5
+run_plain v6-64mb   "$(max_stack_kb)" -swift-version 6
 
 echo "== under lldb: the crashing configuration, backtrace of the faulting thread" | tee -a lldb.txt
 cache=$PWD/cache-lldb; rm -rf "$cache"; mkdir -p "$cache"
 if command -v lldb >/dev/null; then
-  ( ulimit -s 65520 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     lldb -b \
       -o run \
       -o "process status" \

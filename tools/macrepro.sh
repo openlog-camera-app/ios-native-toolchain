@@ -6,6 +6,8 @@
 #
 # usage: macrepro.sh <sdk.zip> <swfront-mac.zip or a dir holding bin/swift-frontend> <outdir> [package-ref]
 set -uo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
 SDKZIP=${1:?sdk.zip}
 FRONTSRC=${2:?swfront-mac zip or dir}
 OUT=${3:-repro}
@@ -58,14 +60,14 @@ FLAGS=(-parse-as-library -target arm64-apple-ios15.0 -sdk "$SDK" -resource-dir "
 : > perfile.txt
 : > whole.txt
 # A refused ulimit used to leave the run at 8 MB without saying so, which made "8 MB and 64 MB both die"
-# meaningless. macOS refuses 65536 KB (hard limit 65532), so ask for the applied limit and prove it applied.
-echo "== whole target: default stack, then the largest the machine allows"
+# meaningless. macOS refuses 65536 KB (this image's hard limit is 65520), so ask for the applied limit and
+# prove it applied. MAX_KB is what the kernel will actually grant.
+MAX_KB=$(max_stack_kb)
+echo "== whole target: default stack, then the largest the machine allows ($MAX_KB KB)"
 echo "soft $(ulimit -s) KB, hard $(ulimit -Hs) KB"
-for kb in 8192 65532; do
+for kb in 8192 "$MAX_KB"; do
   cache=$PWD/cache-$kb; rm -rf "$cache"; mkdir -p "$cache"
-  ( ulimit -s "$kb" 2>/dev/null
-    applied=$(ulimit -s)
-    if [ "$applied" != "$kb" ]; then echo "STACK LIMIT REFUSED: asked $kb KB, kept $applied KB" >&2; exit 99; fi
+  ( applied=$(ask_stack_kb "$kb") || exit 99
     echo "stack: asked $kb KB, applied $applied KB" > "stack-$kb.txt"
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" \
       -emit-module-path "mods/Logging-$kb.swiftmodule" $(find "$SRC" -name '*.swift') ) \
@@ -76,7 +78,7 @@ done
 
 echo "== whole target with prefer-interface: can an interface (where #isolation is rewritten) replace the binary module"
 cache=$PWD/cache-pi; rm -rf "$cache"; mkdir -p "$cache"
-( ulimit -s 65536 2>/dev/null
+( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
   "$FRONT" -emit-module "${FLAGS[@]}" -module-load-mode prefer-interface -module-cache-path "$cache" \
     -emit-module-path mods/Logging-pi.swiftmodule $(find "$SRC" -name '*.swift') ) > whole-prefer-interface.log 2>&1
 echo "whole prefer-interface rc=$?" | tee -a whole.txt
@@ -85,7 +87,7 @@ echo "== whole target with the binmods directory moved away entirely"
 if [ -d "$SDK/binmods" ]; then
   mv "$SDK/binmods" "$SDK/binmods-off"
   cache=$PWD/cache-nb; rm -rf "$cache"; mkdir -p "$cache"
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" \
       -emit-module-path mods/Logging-nb.swiftmodule $(find "$SRC" -name '*.swift') ) > whole-nobinmods.log 2>&1
   echo "whole no-binmods rc=$?" | tee -a whole.txt
@@ -96,7 +98,7 @@ fi
 
 echo "== whole target with -dump-ast at 64 MB: the last declaration printed names the function it was in"
 cache=$PWD/cache-ast; rm -rf "$cache"; mkdir -p "$cache"
-( ulimit -s 65536 2>/dev/null
+( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
   "$FRONT" -dump-ast "${FLAGS[@]}" -module-cache-path "$cache" $(find "$SRC" -name '*.swift') ) > ast.log 2>&1
 echo "dump-ast rc=$?" | tee -a whole.txt
 tail -40 ast.log > ast-tail.txt
@@ -104,7 +106,7 @@ cat ast-tail.txt
 
 echo "== whole target, typecheck only, 64 MB (no codegen, no module emission)"
 cache=$PWD/cache-tc; rm -rf "$cache"; mkdir -p "$cache"
-( ulimit -s 65536 2>/dev/null
+( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
   "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$cache" $(find "$SRC" -name '*.swift') ) > typecheck.log 2>&1
 echo "typecheck rc=$?" | tee -a whole.txt
 
@@ -112,7 +114,7 @@ echo "== per file, 64 MB (the way the app compiles a package: one file per call)
 cache=$PWD/cache-per; rm -rf "$cache"; mkdir -p "$cache"
 for f in $(find "$SRC" -name '*.swift' | sort); do
   b=$(basename "$f")
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" \
       -emit-module-path "mods/one-$b.swiftmodule" "$f" ) > "per-$b.log" 2>&1
   rc=$?
@@ -130,7 +132,7 @@ done
 if [ -n "$APPLE" ]; then
   echo "apple frontend: $APPLE"
   "$APPLE" --version 2>&1 | head -2
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$APPLE" -emit-module "${FLAGS[@]}" -module-cache-path "$PWD/cache-apple" \
       -emit-module-path "mods/Logging-apple.swiftmodule" $(find "$SRC" -name '*.swift') ) > whole-apple.log 2>&1
   echo "whole apple rc=$? $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' whole-apple.log | cut -c1-200)" | tee -a whole.txt
@@ -188,7 +190,7 @@ SW
 : > mini.txt
 for f in mini/case*.swift; do
   b=$(basename "$f")
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$PWD/cache-mini" \
       -emit-module-path "mods/$b.swiftmodule" "$f" ) > "mini-$b.log" 2>&1
   rc=$?
@@ -206,16 +208,16 @@ if [ -f "$L" ]; then
   cache=$PWD/cache-b; rm -rf "$cache"; mkdir -p "$cache"
   # Baseline: the whole file on its own, in both modes. The first pass at this only tested prefixes that all
   # stopped short of the end of the file, so it proved nothing about the file itself.
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$FRONT" -typecheck "${FLAGS[@]}" -module-cache-path "$cache" "$L" ) > bisect/full-typecheck.log 2>&1
   echo "full -typecheck rc=$?" >> bisect.txt
-  ( ulimit -s 65536 2>/dev/null
+  ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
     "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" -emit-module-path mods/Logger-alone.swiftmodule "$L" ) > bisect/full-emitmodule.log 2>&1
   echo "full -emit-module rc=$?" >> bisect.txt
   # Prefixes every 50 lines, and the full file at the end.
   for n in $(seq 50 50 "$LINES") "$LINES"; do
     head -n "$n" "$L" > "bisect/L-$n.swift"
-    ( ulimit -s 65536 2>/dev/null
+    ( ask_stack_kb "$(max_stack_kb)" >/dev/null || exit 99
       "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$cache" -emit-module-path "mods/L-$n.swiftmodule" "bisect/L-$n.swift" ) > "bisect/L-$n.log" 2>&1
     echo "prefix=$n rc=$?" >> bisect.txt
   done

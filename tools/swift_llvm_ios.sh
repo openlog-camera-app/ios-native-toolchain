@@ -2,23 +2,17 @@
 # Stage B: native tblgens + iOS arm64 LLVM/Clang static libs from the Swift fork (~/sw/llvm-project), installed to $OUT.
 set -uo pipefail
 ROOT=$PWD
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+
 # The pin used to be "Xcode_16.4.app if present, otherwise the newest", silently. The newest Xcode is a
 # different Swift frontend, which changes what a module is emitted with and makes the serialization tag
 # a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
-# `sort -V` does not exist on macOS and `Xcode_*.app` does not match an app called Xcode.app or
-# Xcode-27.2.app, so the old fallback produced an empty path and the build died before it started. Take the
-# pin when it is there, otherwise the newest Xcode* under /Applications, otherwise whatever xcode-select
-# already points at.
-X=${XCODE_APP:-/Applications/Xcode_16.4.app}
-if [ ! -d "$X" ]; then
-  X=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1)
-  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to ${X:-nothing}"
-fi
-if [ -z "$X" ] || [ ! -d "$X" ]; then
-  P=$(xcode-select -p 2>/dev/null) && X=$(echo "$P" | sed 's#/Contents/Developer$##')
-  echo "WARN falling back to the selected developer directory: ${X:-nothing}"
-fi
-if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
+# The Xcode lookup lives in ci_env.sh: the pin when it exists, else the newest Xcode* under /Applications, else
+# whatever xcode-select reports. `sort -V` does not exist on macOS and `Xcode_*.app` does not match an app called
+# Xcode.app or Xcode-27.2.app, which is how this script died in two seconds on its first run.
+ci_header
+X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+echo "xcode selected: $X"
 # A hosted machine may have no passwordless sudo; DEVELOPER_DIR does the same job for cmake and xcrun.
 if ! sudo -n xcode-select -s "$X" 2>/dev/null; then
   export DEVELOPER_DIR=$X/Contents/Developer

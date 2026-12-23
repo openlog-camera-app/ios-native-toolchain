@@ -6,13 +6,12 @@
 # this builds for the machine doing the building, not for the phone.
 set -uo pipefail
 ROOT=$PWD
-X=${XCODE_APP:-/Applications/Xcode_16.4.app}
-if [ ! -d "$X" ]; then
-  X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
-  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to $X"
-fi
-[ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
-sudo xcode-select -s "$X"; xcodebuild -version
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+echo "xcode selected: $X"
+sudo -n xcode-select -s "$X" 2>/dev/null || { export DEVELOPER_DIR=$X/Contents/Developer; echo "note: no passwordless sudo; DEVELOPER_DIR=$DEVELOPER_DIR"; }
+xcodebuild -version
 which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake || true
 # ccache is optional, but a native build reuses object files between attempts far better than a cross build.
 command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ccache >/dev/null 2>&1 || true

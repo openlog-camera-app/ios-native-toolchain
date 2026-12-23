@@ -3,8 +3,11 @@
 # minus the optimization level) get accepted by the compiler, and does it remove the -O performance
 # diagnostic? Apple's swiftc stands in for our on-device frontend here, which is the same 6.1.2 source.
 set -uo pipefail
-X=$(ls -d /Applications/Xcode_16.4.app 2>/dev/null || ls -d /Applications/Xcode_*.app | sort -V | tail -1)
-sudo xcode-select -s "$X"
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+echo "xcode selected: $X"
+sudo -n xcode-select -s "$X" 2>/dev/null || { export DEVELOPER_DIR=$X/Contents/Developer; echo "note: no passwordless sudo; DEVELOPER_DIR=$DEVELOPER_DIR"; }
 xcodebuild -version
 swiftc --version 2>&1 | head -2
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)

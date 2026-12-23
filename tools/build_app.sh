@@ -1,21 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 ROOT=$PWD
-# The pin used to be "Xcode_16.4.app if present, otherwise the newest", silently. The newest Xcode is a
-# different Swift frontend, which changes what a module is emitted with and makes the serialization tag
-# a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
-X=${XCODE_APP:-/Applications/Xcode_16.4.app}
-if [ ! -d "$X" ]; then
-  # Two traps here, both of which ended the script silently under `set -euo pipefail` before it printed anything:
-  # the glob was Xcode_*.app, which matches nothing on an image whose app is Xcode-27.2.app, and a failing
-  # pipeline in a command substitution is fatal under pipefail. Say which Xcode was picked, and never leave X empty.
-  X=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort | tail -1 || true)
-  [ -n "$X" ] || X=/Applications/Xcode.app
-  echo "WARN ${XCODE_APP:-/Applications/Xcode_16.4.app} is not installed; falling back to $X"
-  [ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
-fi
-if [ -z "$X" ] || [ ! -d "$X" ]; then echo "FATAL no Xcode under /Applications"; exit 1; fi
-sudo xcode-select -s "$X"; xcodebuild -version; xcodebuild -version
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+# The newest Xcode is a different Swift frontend, which changes what a module is emitted with and makes the
+# serialization tag a claim rather than a fact. Keep the pin, and say out loud when it is not the pinned one.
+# The lookup itself lives in ci_env.sh: no `sort -V`, no glob that assumes a naming convention.
+ci_header
+X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+echo "xcode selected: $X"
+sudo -n xcode-select -s "$X" 2>/dev/null || { export DEVELOPER_DIR=$X/Contents/Developer; echo "note: no passwordless sudo; DEVELOPER_DIR=$DEVELOPER_DIR"; }
+xcodebuild -version
 which xcodegen || brew install xcodegen
 mkdir -p outapp
 cd app

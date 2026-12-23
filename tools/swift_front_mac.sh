@@ -6,10 +6,12 @@
 # One configure, two targets, so the second build reuses everything the first compiled.
 set -uo pipefail
 ROOT=$PWD
-X=${XCODE_APP:-/Applications/Xcode_16.4.app}
-[ -d "$X" ] || X=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
-[ -d "$X" ] || { echo "FATAL no Xcode under /Applications"; exit 1; }
-sudo xcode-select -s "$X"; xcodebuild -version
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+echo "xcode selected: $X"
+sudo -n xcode-select -s "$X" 2>/dev/null || { export DEVELOPER_DIR=$X/Contents/Developer; echo "note: no passwordless sudo; DEVELOPER_DIR=$DEVELOPER_DIR"; }
+xcodebuild -version
 OUT=$ROOT/swllvm-mac; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
 SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL host LLVM install missing at $OUT"; exit 1; }
@@ -97,7 +99,8 @@ echo "=== stage 2: build the host frontend"
 # called swiftc in this tree, so build the targets that exist rather than assuming names.
 FRONTEND_TARGETS="swift-frontend"
 for t in swiftc swift-driver; do
-  if ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1 | grep -qx "$t"; then FRONTEND_TARGETS="$FRONTEND_TARGETS $t"; fi
+  # No `| grep -q` under pipefail: has_match reads the producer to the end, so no SIGPIPE.
+  if has_match "^$t\$" bash -c "ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1"; then FRONTEND_TARGETS="$FRONTEND_TARGETS $t"; fi
 done
 echo "=== frontend targets to build: $FRONTEND_TARGETS"
 S2=$(date +%s)

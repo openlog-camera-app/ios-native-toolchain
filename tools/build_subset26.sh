@@ -8,7 +8,13 @@
 #
 # usage: build_subset26.sh [xcode path] [out.zip] [expected swift version]
 set -uo pipefail
-X=${1:-/Applications/Xcode_26.3.app}
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+# The default used to be a hardcoded Xcode_26.3.app, which is not the name of the app on a Codemagic image.
+X=${1:-}
+[ -n "$X" ] || X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
+[ -d "$X" ] || { echo "FATAL no Xcode at $X"; exit 1; }
+echo "xcode selected: $X"
 OUTZIP=${2:-$PWD/sdk26.zip}
 STAMP=${3:-6.2.4}
 case "$OUTZIP" in /*) ;; *) OUTZIP="$PWD/$OUTZIP" ;; esac

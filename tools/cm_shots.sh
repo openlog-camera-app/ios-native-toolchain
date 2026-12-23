@@ -3,6 +3,9 @@
 # toolchain: project.base.yml alone builds it, and -uidemo seeds the screens with data.
 set -uo pipefail
 ROOT=$PWD
+. "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
+ci_header
+
 mkdir -p shots
 cd app
 cp project.base.yml project.yml
@@ -15,7 +18,9 @@ tail -5 sim-build.log
 APP=$(find simbuild -name NativeIPA.app -path '*Debug-iphonesimulator*' | head -1)
 echo "APP=$APP"
 [ -n "$APP" ] || { echo "FAIL: no simulator app built"; exit 0; }
-DEV=$(xcrun simctl list devices available | grep -E 'iPhone [0-9]+' | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+# `simctl | grep | head -1` takes SIGPIPE from simctl under pipefail; read the list first, then pick.
+DEVLIST=$(xcrun simctl list devices available 2>/dev/null || true)
+DEV=$(printf '%s\n' "$DEVLIST" | grep -E 'iPhone [0-9]+' | sed -n '1p' | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
 [ -n "$DEV" ] || { echo "FAIL: no simulator device"; xcrun simctl list devices available | head -20; exit 0; }
 echo "DEVICE=$DEV"
 xcrun simctl boot "$DEV" || true
