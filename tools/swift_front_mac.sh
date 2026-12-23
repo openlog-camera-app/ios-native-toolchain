@@ -12,6 +12,13 @@ X=$(pick_xcode) || { echo "FATAL no Xcode under $XCODE_ROOT"; exit 1; }
 echo "xcode selected: $X"
 sudo -n xcode-select -s "$X" 2>/dev/null || { export DEVELOPER_DIR=$X/Contents/Developer; echo "note: no passwordless sudo; DEVELOPER_DIR=$DEVELOPER_DIR"; }
 xcodebuild -version
+# The host frontend is built for this machine by default. It used to be pinned to x86_64 to match the shipped
+# macOS frontend, which only made sense on an Intel runner: on an arm64 machine it drags every native dependency
+# into a cross-arch build (cmark came out arm64 and the x86_64 link died on _cmark_parse_document) and puts
+# Rosetta between us and the thing we are measuring. HOST_ARCH overrides it when a cross build is wanted.
+HOST_ARCH=${HOST_ARCH:-$(uname -m)}
+HOST_TRIPLE=${HOST_TRIPLE:-${HOST_ARCH}-apple-macosx15.0}
+echo "=== host arch: $HOST_ARCH  host triple: $HOST_TRIPLE"
 OUT=$ROOT/swllvm-mac; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
 SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL host LLVM install missing at $OUT"; exit 1; }
@@ -49,7 +56,6 @@ sed -i.bak 's#add_subdirectory(api_test)#if(NOT CMAKE_CROSSCOMPILING)\n add_subd
 # The frontend is built for SWIFT_HOST_VARIANT_ARCH (x86_64 on these images, to match the shipped macOS
 # frontend). cmark built natively on an arm64 Mac is an arm64 archive, and the x86_64 link then dies with
 # "symbol(s) not found for architecture x86_64" on _cmark_parse_document. Pin the architecture.
-HOST_ARCH=$(echo "${SWIFT_HOST_TRIPLE:-x86_64-apple-macosx15.0}" | cut -d- -f1)
 cmake -S $CM -B $W/b-cmark-mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_SHARED=OFF \
   -DCMAKE_OSX_ARCHITECTURES=$HOST_ARCH \
   -DCMAKE_INSTALL_PREFIX=$W/cmark-mac $LAUNCH 2>&1 | tail -8
@@ -77,10 +83,21 @@ ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark b
 # SWIFT_BUILD_SWIFT_SYNTAX is the capability switch: with it OFF the frontend cannot expand macros at all
 # ("ASTGen/SwiftParser is not supported"), and a caller-side default that is a macro - #isolation is one - has no
 # expansion to synthesize. ON needs the swift-syntax sources beside the checkout.
+# The top of swift's CMakeLists.txt makes these two inseparable:
+#   option(SWIFT_ENABLE_SWIFT_IN_SWIFT ... ON)
+#   if(SWIFT_ENABLE_SWIFT_IN_SWIFT) ... else() set(BOOTSTRAPPING_MODE OFF) set(SWIFT_BUILD_SWIFT_SYNTAX OFF) endif()
+# That plain set() overrides a -DSWIFT_BUILD_SWIFT_SYNTAX=ON on the command line, which is why a syntax build with
+# Swift-in-Swift turned off configures happily and then reports "Not building SwiftMacros because swift-syntax is
+# not available" - the flag never took effect. Swift-in-Swift ON is a prerequisite, and it needs a host compiler
+# new enough to build the compiler's own Swift sources through C++ interop.
 SYNTAX_EXTRA=""
 if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
   [ -d "$HOME/sw/swift-syntax" ] || { echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but no swift-syntax at $HOME/sw/swift-syntax"; exit 1; }
-  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax"
+  if [ "${SWIFT_ENABLE_SWIFT_IN_SWIFT:-ON}" != "ON" ]; then
+    echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON with SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF: swift's own CMakeLists forces syntax OFF in that case (set(SWIFT_BUILD_SWIFT_SYNTAX OFF) in the else() branch), so the build would silently have no ASTGen."
+    exit 1
+  fi
+  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax -DSWIFT_ENABLE_SWIFT_IN_SWIFT=ON"
   echo "=== syntax ON: $SYNTAX_EXTRA"
 fi
 echo "=== configure: host compiler, iOS stdlib"
@@ -93,13 +110,13 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
   -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
-  -DSWIFT_ENABLE_SWIFT_IN_SWIFT=OFF \
+  -DSWIFT_ENABLE_SWIFT_IN_SWIFT=${SWIFT_ENABLE_SWIFT_IN_SWIFT:-OFF} \
   -DSWIFT_INCLUDE_TOOLS=ON -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
   -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
   -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
   -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=${SWIFT_BUILD_SWIFT_SYNTAX:-OFF} -DSWIFT_BUILD_EXAMPLES=OFF \
-  -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=x86_64 -DSWIFT_HOST_TRIPLE=x86_64-apple-macosx15.0 \
-  -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=x86_64 -DSWIFT_SDKS="OSX;IOS" \
+  -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=$HOST_ARCH -DSWIFT_HOST_TRIPLE=$HOST_TRIPLE \
+  -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=$HOST_ARCH -DSWIFT_SDKS="OSX;IOS" \
   -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
   -DBOOTSTRAPPING_MODE=HOSTTOOLS -DCMAKE_Swift_COMPILER=$HOST_SWIFTC -DCMAKE_MACOSX_BUNDLE=OFF \
   -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
