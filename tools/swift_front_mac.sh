@@ -128,8 +128,11 @@ echo "CONFIGURE_RC=$CONF_RC"
 # "Not building SwiftMacros because swift-syntax is not available", and went on to build a frontend with no ASTGen
 # at all - a green-looking build that could not have answered the question it was started for. Fail loudly instead.
 if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
-  if has_match 'SwiftParser\|SwiftSyntax' bash -c "grep -c 'SwiftParser' $W/b-macsw/build.ninja"; then
-    echo "=== syntax is in the build graph: $(grep -c SwiftParser $W/b-macsw/build.ninja) SwiftParser references"
+  # has_match greps the producer's OUTPUT for the pattern, and `grep -c` produces a number, so wrapping a count in
+  # has_match always answers no. Count first, then test the number.
+  NPARSER=$(grep -c 'SwiftParser' "$W/b-macsw/build.ninja" 2>/dev/null || true)
+  if [ "${NPARSER:-0}" -gt 0 ]; then
+    echo "=== syntax is in the build graph: $NPARSER SwiftParser references"
   else
     echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but build.ninja has no SwiftParser target: the configure degraded."
     grep -i 'swift-syntax\|SwiftMacros' $W/b-macsw/CMakeCache.txt 2>/dev/null | head -5
