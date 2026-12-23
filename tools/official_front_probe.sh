@@ -52,6 +52,8 @@ if [ ! -d official-pkg ]; then
   echo "== expanding the pkg"
   pkgutil --expand-full swift-6.2.4.pkg official-pkg || { echo "FAIL: pkgutil cannot expand the pkg"; exit 1; }
 fi
+# The pkg is 1.7 GB and the expanded tree several more; once the frontend is out we do not need the pkg at all.
+[ -d official-pkg ] && rm -f swift-6.2.4.pkg
 OFFICIAL=$(find official-pkg -type f -name swift-frontend -path '*/usr/bin/*' 2>/dev/null | head -1)
 [ -n "$OFFICIAL" ] || OFFICIAL=$(find official-pkg -type f -name swift-frontend 2>/dev/null | head -1)
 [ -n "$OFFICIAL" ] || { echo "FAIL: no swift-frontend inside the official pkg"; find official-pkg -maxdepth 4 -type d | head -20; exit 1; }
