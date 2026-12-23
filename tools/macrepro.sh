@@ -81,6 +81,81 @@ for f in $(find "$SRC" -name '*.swift' | sort); do
   echo "$b rc=$rc $line" | tee -a perfile.txt
 done
 
+
+echo "== the same compile through Apple's frontend, for comparison"
+APPLE=""
+for d in /Applications/Xcode*.app; do
+  [ -x "$d/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend" ] && APPLE="$d/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend"
+done
+if [ -n "$APPLE" ]; then
+  echo "apple frontend: $APPLE"
+  "$APPLE" --version 2>&1 | head -2
+  ( ulimit -s 65536 2>/dev/null
+    "$APPLE" -emit-module "${FLAGS[@]}" -module-cache-path "$PWD/cache-apple" \
+      -emit-module-path "mods/Logging-apple.swiftmodule" $(find "$SRC" -name '*.swift') ) > whole-apple.log 2>&1
+  echo "whole apple rc=$? $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' whole-apple.log | cut -c1-200)" | tee -a whole.txt
+  echo "== module inputs, both frontends" > modules.txt
+  { echo "our sdk: $SDK"; echo "resource dir: $RES"; echo "binmods count: $(ls "$SDK/binmods" 2>/dev/null | wc -l)";
+    echo "usr/lib/swift modules: $(find "$RES" -maxdepth 2 -name '*.swiftmodule' | wc -l)";
+    echo "our frontend: $("$FRONT" --version 2>&1 | head -1)"; echo "apple frontend: $("$APPLE" --version 2>&1 | head -1)"; } | tee -a modules.txt
+else
+  echo "no Apple frontend on this image" | tee -a whole.txt
+fi
+
+echo "== minimisation: a do/catch with try await calling a function with a caller-side default"
+mkdir -p mini
+cat > mini/case1.swift <<'SW'
+func work() async throws {}
+func caller(file: String = #fileID, fn: String = #function, line: UInt = #line) {}
+func test() async throws {
+    do {
+        try await work()
+        caller()
+    } catch {
+    }
+}
+SW
+cat > mini/case2.swift <<'SW'
+func work2() async throws {}
+func caller2(file: String = #fileID, fn: String = #function, line: UInt = #line) {}
+func test2() async throws {
+    do {
+        try await work2()
+        caller2(file: "f", fn: "g", line: 1)
+    } catch {
+    }
+}
+SW
+cat > mini/case3.swift <<'SW'
+func work3() async throws {}
+func caller3(file: String = #fileID, fn: String = #function, line: UInt = #line) {}
+func test3() async throws {
+    try await work3()
+    caller3()
+}
+SW
+cat > mini/case4.swift <<'SW'
+func work4() async throws {}
+func caller4(isolation: isolated (any Actor)? = #isolation) {}
+func test4() async throws {
+    do {
+        try await work4()
+        caller4()
+    } catch {
+    }
+}
+SW
+: > mini.txt
+for f in mini/case*.swift; do
+  b=$(basename "$f")
+  ( ulimit -s 65536 2>/dev/null
+    "$FRONT" -emit-module "${FLAGS[@]}" -module-cache-path "$PWD/cache-mini" \
+      -emit-module-path "mods/$b.swiftmodule" "$f" ) > "mini-$b.log" 2>&1
+  rc=$?
+  echo "$b rc=$rc $(grep -a -m1 -E 'error:|Assertion|UNREACHABLE|Stack dump' "mini-$b.log" | cut -c1-200)" | tee -a mini.txt
+done
+echo "MINI_DONE"
+
 echo "== any log mentioning an assertion or an unreachable"
 grep -al -E 'Assertion failed|UNREACHABLE executed' *.log 2>/dev/null | while read -r l; do
   echo "--- $l"; grep -a -m3 -E 'Assertion failed|UNREACHABLE executed' "$l" | cut -c1-300
@@ -94,6 +169,10 @@ done | tee assertions.txt
   echo "## per file"; cat perfile.txt
   echo
   echo "## assertion / unreachable lines"; cat assertions.txt
+  echo
+  echo "## module inputs"; cat modules.txt 2>/dev/null
+  echo
+  echo "## minimisation"; cat mini.txt
 } > repro.txt
 cat repro.txt
 echo "REPRO_DONE"
