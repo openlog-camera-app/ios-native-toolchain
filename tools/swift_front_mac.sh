@@ -43,6 +43,14 @@ done
 # sources being built (27.2 ships 6.4.2, these sources are 6.2.4), and SwiftCompilerSources goes through C++
 # interop, which is exactly where version skew bites. HOST_SWIFTC lets a matching release toolchain be used.
 HOST_SWIFTC=${HOST_SWIFTC:-$(xcrun -f swiftc)}
+# Swift-source host libraries (SwiftSyntax among them, and SwiftDemangle) are built with a Swift compiler, so the
+# build needs one on its native-tools path. Without it the configure dies in AddSwift.cmake:472
+# (get_filename_component with an empty argument) from _add_swift_runtime_link_flags. Point the build at the same
+# compiler that builds SwiftCompilerSources.
+NSW=$W/nativeswift; mkdir -p "$NSW"
+for t in swiftc swift-frontend swift; do ln -sf "$HOST_SWIFTC" "$NSW/$t" 2>/dev/null || true; done
+echo "=== native swift tools: $NSW -> $HOST_SWIFTC"
+"$NSW/swiftc" --version 2>&1 | head -2
 echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
 echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
 # Run 49925361034 failed CMake's Swift try-compile with "unable to load standard library for target
@@ -143,6 +151,7 @@ cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
   -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
   -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
+  -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$NSW \
   -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
   -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
   -DSWIFT_ENABLE_SWIFT_IN_SWIFT=${SWIFT_ENABLE_SWIFT_IN_SWIFT:-OFF} \
