@@ -1,0 +1,39 @@
+name: macprobe-arm64
+# The arm64 macOS runner probe. macos-15 is the arm64 image, and arm64 is the machine our host frontend is built
+# for, so an Intel result does not transfer. This also fetches the official swift.org 6.2.4 toolchain and prints
+# the version of the swiftc inside it, because that download and pkgutil expand is the plumbing the matching-host
+# attempt depends on. Two minutes of work, and it says whether the pool serves us at all today.
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: the runner
+        shell: bash
+        run: |
+          echo "arm64 runner ok $(date -u)"
+          uname -a
+          echo "arch: $(uname -m)"
+          xcodebuild -version
+          sw_vers
+      - name: the official 6.2.4 toolchain
+        shell: bash
+        run: |
+          set -uo pipefail
+          URL=https://download.swift.org/swift-6.2.4-release/xcode/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE-osx.pkg
+          START=$(date +%s)
+          curl -fsSL --retry 3 "$URL" -o "$RUNNER_TEMP/host.pkg"
+          RC=$?
+          BYTES=$(stat -f%z "$RUNNER_TEMP/host.pkg" 2>/dev/null || echo 0)
+          echo "curl rc=$RC bytes=$BYTES seconds=$(( $(date +%s) - START ))"
+          if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
+          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
+          echo "pkgutil rc=$?"
+          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
+          chmod +x "$S"
+          echo "swiftc: $S"
+          "$S" --version 2>&1 | head -2
+          echo "OFFICIAL_TOOLCHAIN_OK"
