@@ -1,0 +1,78 @@
+name: macloop
+# The probe driver. A single long job on a Linux runner that dispatches one macOS arm64 probe per cycle, sleeps, and
+# repeats until its budget is spent. Linux runners are being given out; the macOS pool is not.
+#
+# Why a loop and not an event chain: a workflow_run trigger on probe completion was tried on 24 December and it
+# carries exactly one link. The first probe, dispatched by hand, completed at 14:23:15Z and fired macwatch two
+# seconds later. That macwatch dispatched the next probe with GITHUB_TOKEN, and when THAT probe completed at
+# 14:38:31Z nothing fired at all - GitHub suppresses further triggers for runs created by GITHUB_TOKEN. A loop does
+# not depend on events at all, so it is the shape that survives.
+#
+# One cycle: if syntax-on-arm64 is queued or running, stop - the real attempt is the point and probing would only
+# compete with it. If a probe already has a machine, wait rather than dispatch another. Otherwise cancel any probe
+# still sitting queued, dispatch exactly one fresh probe, and sleep for the cycle length, which is the 15 minutes a
+# refused probe takes to be cancelled. So the macOS queue stays one deep and the cadence is about four probes an
+# hour, driven by this job rather than by GitHub's best-effort cron scheduler.
+#
+# Free on a public repo. The 6-hour job cap is why the budget below stops at 5h30m and the cron restarts it.
+on:
+  schedule:
+    - cron: '7 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: macloop
+  cancel-in-progress: false
+jobs:
+  loop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CYCLE_SECONDS: '900'
+      BUDGET_SECONDS: '19800'
+    steps:
+      - name: dispatch one probe per cycle until the budget is spent
+        shell: bash
+        run: |
+          set -uo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          START=$(date +%s)
+          N=0
+          echo "== loop start $(date -u) cycle ${CYCLE_SECONDS}s budget ${BUDGET_SECONDS}s"
+          while :; do
+            ELAPSED=$(( $(date +%s) - START ))
+            if [ "$ELAPSED" -ge "${BUDGET_SECONDS}" ]; then
+              echo "BUDGET_SPENT after $N cycles at $(date -u)"
+              break
+            fi
+            REAL=$(gh run list --repo "$REPO" --workflow syntax-on-arm64.yml --limit 30 --json status \
+                     --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending")] | length' 2>/dev/null || echo unknown)
+            if [ "$REAL" != "0" ] && [ "$REAL" != "unknown" ]; then
+              echo "STOP: the real attempt is in flight, the loop has done its job"
+              break
+            fi
+            if ! gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status > /tmp/probes.json 2>/dev/null; then
+              echo "WARN: cannot list probes, retrying after the cycle"; sleep "${CYCLE_SECONDS}"; continue
+            fi
+            RUNNING=$(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(sum(1 for r in d if r['status']=='in_progress'))")
+            if [ "$RUNNING" -gt 0 ]; then
+              echo "a probe has a machine at $(date -u); waiting for it to hand over"
+              sleep 60
+              continue
+            fi
+            for id in $(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(' '.join(str(r['databaseId']) for r in d if r['status']=='queued'))"); do
+              echo "cancelling queued probe $id so the queue stays one deep"
+              gh run cancel "$id" --repo "$REPO" || echo "WARN: could not cancel $id"
+            done
+            if gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main; then
+              N=$((N+1))
+              echo "CYCLE $N dispatched at $(date -u) elapsed ${ELAPSED}s"
+            else
+              echo "WARN: dispatch failed at $(date -u)"
+            fi
+            sleep "${CYCLE_SECONDS}"
+          done
+          echo "== loop end $(date -u) cycles=$N"
