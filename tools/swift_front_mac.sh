@@ -39,7 +39,10 @@ for t in clang clang++; do
     [ -n "$src" ] && { ln -sf "$src" $NATIVE/$t; echo "=== linked $NATIVE/$t -> $(basename "$src")"; }
   fi
 done
-HOST_SWIFTC=$(xcrun -f swiftc)
+# The compiler that builds the compiler's own Swift sources. Xcode's swiftc is a different release from the
+# sources being built (27.2 ships 6.4.2, these sources are 6.2.4), and SwiftCompilerSources goes through C++
+# interop, which is exactly where version skew bites. HOST_SWIFTC lets a matching release toolchain be used.
+HOST_SWIFTC=${HOST_SWIFTC:-$(xcrun -f swiftc)}
 echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
 echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
 # Run 49925361034 failed CMake's Swift try-compile with "unable to load standard library for target
