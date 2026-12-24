@@ -4,15 +4,16 @@ name: macprobe-arm64
 # version of the swiftc inside it, because that download and pkgutil expand is the plumbing the matching-host
 # attempt depends on.
 #
-# It runs on a schedule as well as on demand. GitHub's macOS pool has been refusing jobs since 22:50 on 23
-# December - "The job was not acquired by Runner of type hosted even after multiple attempts", plus a notice that
-# arm64 queue times are long under capacity pressure - so the only way to find a window is to keep asking, cheaply.
-# A probe that gets a machine hands the window straight to syntax-on-arm64, because a free arm64 runner is the
+# GitHub's macOS pool has been refusing jobs since 22:50 on 23 December - "The job was not acquired by Runner of
+# type hosted even after multiple attempts", plus a notice that arm64 queue times are long under capacity pressure
+# - so the only way to find a window is to keep asking, cheaply, which macwatch.yml does every five minutes. A
+# probe that gets a machine hands the window straight to syntax-on-arm64, because a free arm64 runner is the
 # scarce thing here and waiting for someone to notice would waste it.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 */2 * * *'
+# No cron here. The cadence belongs to macwatch.yml, which runs every five minutes on a Linux runner, keeps the
+# macOS queue exactly one deep, and dispatches this probe only when nothing is outstanding. Two schedulers on the
+# same workflow would stack probes, which is the thing we are avoiding.
 permissions:
   contents: read
   actions: write
