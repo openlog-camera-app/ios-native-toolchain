@@ -93,14 +93,46 @@ ls $W/b-cmark-mac/src/*.a $W/b-cmark-mac/extensions/*.a || { echo "FATAL cmark b
 # Swift-in-Swift turned off configures happily and then reports "Not building SwiftMacros because swift-syntax is
 # not available" - the flag never took effect. Swift-in-Swift ON is a prerequisite, and it needs a host compiler
 # new enough to build the compiler's own Swift sources through C++ interop.
+# swift's CMakeLists turns syntax off whenever Swift-in-Swift is off (root CMakeLists 357-374). That is a policy,
+# not a technical dependency of the SwiftSyntax libraries, which are pure Swift host libraries built with the host
+# compiler. With SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 that one line is patched out of the tree, visibly, so a
+# frontend can be built with ASTGen and no SwiftCompilerSources at all.
+if [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" = "1" ]; then
+  CL=$SW/CMakeLists.txt
+  [ -f "$CL" ] || { echo "FATAL no $CL to patch"; exit 1; }
+  python3 - "$CL" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = "  set(BOOTSTRAPPING_MODE OFF)\n  set(SWIFT_BUILD_SWIFT_SYNTAX OFF)\n"
+new = ("  set(BOOTSTRAPPING_MODE OFF)\n"
+       "  # PATCHED for the on-device toolchain: syntax is wanted without Swift-in-Swift.\n"
+       "  # set(SWIFT_BUILD_SWIFT_SYNTAX OFF)\n")
+if new in s:
+    print("PATCH: already applied")
+elif old in s:
+    open(p, "w").write(s.replace(old, new, 1))
+    print("PATCH: applied - the else() branch no longer forces SWIFT_BUILD_SWIFT_SYNTAX OFF")
+else:
+    print("PATCH: FAILED - the expected two lines are not in CMakeLists.txt")
+    sys.exit(3)
+PYEOF
+  [ $? -eq 0 ] || { echo "FATAL could not patch CMakeLists.txt"; exit 1; }
+fi
+
 SYNTAX_EXTRA=""
 if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
   [ -d "$HOME/sw/swift-syntax" ] || { echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but no swift-syntax at $HOME/sw/swift-syntax"; exit 1; }
-  if [ "${SWIFT_ENABLE_SWIFT_IN_SWIFT:-ON}" != "ON" ]; then
-    echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON with SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF: swift's own CMakeLists forces syntax OFF in that case (set(SWIFT_BUILD_SWIFT_SYNTAX OFF) in the else() branch), so the build would silently have no ASTGen."
+  if [ "${SWIFT_ENABLE_SWIFT_IN_SWIFT:-ON}" != "ON" ] && [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" != "1" ]; then
+    echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON with SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF: swift's own CMakeLists forces syntax OFF in that case (set(SWIFT_BUILD_SWIFT_SYNTAX OFF) in the else() branch), so the build would silently have no ASTGen. Set SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 to patch that line out."
     exit 1
   fi
-  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax -DSWIFT_ENABLE_SWIFT_IN_SWIFT=ON"
+  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax"
+  if [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" = "1" ]; then
+    echo "=== syntax ON without Swift-in-Swift: the CMakeLists policy line is patched out"
+  else
+    SYNTAX_EXTRA="$SYNTAX_EXTRA -DSWIFT_ENABLE_SWIFT_IN_SWIFT=ON"
+  fi
   echo "=== syntax ON: $SYNTAX_EXTRA"
 fi
 echo "=== configure: host compiler, iOS stdlib"
