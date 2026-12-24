@@ -1,0 +1,226 @@
+name: syntax-on-arm64
+# The matching-host attempt, on the machine it is actually for. macos-15 is arm64, which is what the host frontend
+# we ship is built for, so a result here transfers and an Intel result does not. This is the arm64 equivalent of
+# the Codemagic workflow syntax-on-front in the private repo, which cannot run because that account's macOS
+# allowance is spent (250 minutes a month, codemagic.io/pricing).
+#
+# What it answers, in order: does SwiftCompilerSources/AST.o compile when the compiler building it is the matching
+# swift.org 6.2.4 release rather than Xcode 27.2's 6.4.2; does the frontend then still contain the string
+# "ASTGen/SwiftParser is not supported"; and what rc does swift-log 1.18.0's Logging target give through it.
+#
+# The two numbers that matter are written first in the job summary, before any prose. Every stage traces to its own
+# log and publishes it, and the ccache and each built install are checkpointed as they are produced, so a runner
+# taken away mid-job does not lose the earlier work.
+#
+# sdk.zip is built here with build_sdk.sh and deliberately NOT uploaded: it contains Apple SDK files and must not
+# be redistributed from a public repo.
+on:
+  workflow_dispatch:
+    inputs:
+      ninja_budget_b:
+        description: ninja budget in seconds for the host LLVM and Clang stage
+        default: '3600'
+      ninja_budget_c:
+        description: ninja budget in seconds for the frontend stage
+        default: '4800'
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 330
+    env:
+      SWIFT_TAG: swift-6.2.4-RELEASE
+      OFFICIAL_PKG: https://download.swift.org/swift-6.2.4-release/xcode/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE-osx.pkg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Header
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "== start $(date -u)"
+          uname -a
+          echo "arch: $(uname -m)"
+          xcodebuild -version
+          sw_vers
+          df -h "$HOME" | tail -1
+          echo "ninja budgets: b=${{ inputs.ninja_budget_b }}s c=${{ inputs.ninja_budget_c }}s"
+
+      - name: Preconditions and sources
+        shell: bash
+        run: |
+          set -uo pipefail
+          which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install ccache || echo "WARN no ccache"
+          ccache --version | head -1 || true
+          mkdir -p "$HOME/sw"
+          clone () {  # clone <dir> <url> <branch>
+            if [ -d "$HOME/sw/$1/.git" ]; then echo "== $1 already present"; return 0; fi
+            local t0=$SECONDS
+            git clone -q --depth 1 --branch "$3" "$2" "$HOME/sw/$1" || { echo "FAIL: cannot clone $1 at $3"; return 1; }
+            echo "clone $1 took $((SECONDS - t0))s"
+          }
+          clone llvm-project https://github.com/swiftlang/llvm-project.git "$SWIFT_TAG" || exit 1
+          clone swift https://github.com/swiftlang/swift.git "$SWIFT_TAG" || exit 1
+          clone swift-syntax https://github.com/swiftlang/swift-syntax.git release/6.2 || exit 1
+          clone cmark https://github.com/swiftlang/swift-cmark.git gfm || exit 1
+          for d in llvm-project swift swift-syntax cmark; do echo "$d: $(git -C "$HOME/sw/$d" log -1 --oneline 2>/dev/null)"; done
+
+      - name: Host LLVM and Clang 6.2.4, from source
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/hostllvm.log") 2>&1
+          export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
+          command -v ccache >/dev/null && { ccache -M 4G || true; ccache -z || true; }
+          START=$(date +%s)
+          NINJA_BUDGET_SEC=${{ inputs.ninja_budget_b }} bash tools/swift_llvm_mac.sh
+          RC=$?
+          echo "HOST_LLVM_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
+          grep -E 'FATAL|FIND_PACKAGE_RC|DEADLINE_HIT|install size' hostllvm.log | tail -6 || true
+          test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake && echo "HOST_LLVM_INSTALL_OK" || echo "HOST_LLVM_INSTALL_MISSING"
+
+      - name: Checkpoint the ccache and the host LLVM install
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/ccache-sw
+            ~/sw
+          key: syntax-arm64-ccache-${{ github.run_id }}-b
+
+      - name: Publish the host LLVM install and its log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swllvm-mac
+          path: |
+            swllvm-mac
+            hostllvm.log
+          retention-days: 14
+
+      - name: The official 6.2.4 host compiler
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/hostcompiler.log") 2>&1
+          START=$(date +%s)
+          curl -fsSL --retry 3 "$OFFICIAL_PKG" -o "$RUNNER_TEMP/host.pkg"
+          RC=$?
+          echo "curl rc=$RC bytes=$(stat -f%z "$RUNNER_TEMP/host.pkg" 2>/dev/null || echo 0) seconds=$(( $(date +%s) - START ))"
+          if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
+          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
+          echo "pkgutil rc=$?"
+          rm -f "$RUNNER_TEMP/host.pkg"
+          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
+          chmod +x "$S"
+          echo "host swiftc: $S"
+          "$S" --version 2>&1 | head -2
+          echo "HOST_SWIFTC=$S" >> "$GITHUB_ENV"
+          echo "HOST_COMPILER_OK"
+
+      - name: The frontend with SWIFT_BUILD_SWIFT_SYNTAX=ON and Swift-in-Swift ON
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/syntaxbuild.log") 2>&1
+          export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
+          command -v ccache >/dev/null && { ccache -M 3G || true; ccache -z || true; }
+          START=$(date +%s)
+          SWIFT_BUILD_SWIFT_SYNTAX=ON SWIFT_ENABLE_SWIFT_IN_SWIFT=ON \
+            STDLIB=0 NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
+            bash tools/swift_front_mac.sh
+          RC=$?
+          echo "SYNTAX_BUILD_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
+          grep -E 'CONFIGURE_RC=|NINJA_RC=|NINJA_SECONDS=|DEADLINE_HIT|FATAL|native swift tools|host swiftc' syntaxbuild.log | tail -10 || true
+          if [ -x swfront-mac/bin/swift-frontend ]; then
+            echo "FRONTEND_BUILT"
+            if grep -a -q 'ASTGen/SwiftParser is not supported' swfront-mac/bin/swift-frontend; then
+              echo "PARSER_STRING_PRESENT"
+            else
+              echo "PARSER_STRING_ABSENT"
+            fi
+          else
+            echo "FRONTEND_MISSING"
+          fi
+
+      - name: Checkpoint the ccache and publish the frontend
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swfront-mac
+          path: |
+            swfront-mac
+            syntaxbuild.log
+            hostcompiler.log
+          retention-days: 14
+
+      - name: Save the ccache after the frontend stage
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/ccache-sw
+          key: syntax-arm64-ccache-${{ github.run_id }}-c
+
+      - name: Build the SDK subset with the frontend we built
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/sdk.log") 2>&1
+          RES=$(ls -d "$PWD"/swllvm-mac/lib/clang/*/include 2>/dev/null | head -1)
+          echo "clang resource include: $RES"
+          if [ ! -x swfront-mac/bin/swift-frontend ]; then echo "SKIP: no frontend was produced"; exit 1; fi
+          bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
+          echo "SDK_RC=$?"
+          ls -la "$PWD/sdk.zip" || true
+
+      - name: The Logging target through the frontend we built
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/syntaxrun.log") 2>&1
+          if [ ! -x swfront-mac/bin/swift-frontend ]; then echo "SKIP: no frontend was produced"; echo "LOGGING_RC=skip" >> "$GITHUB_ENV"; exit 0; fi
+          if [ ! -f sdk.zip ]; then echo "SKIP: no sdk.zip"; echo "LOGGING_RC=skip" >> "$GITHUB_ENV"; exit 0; fi
+          bash tools/syntax_on_probe.sh run "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend" 1.18.0
+          RC=$?
+          echo "LOGGING_RC=$RC" >> "$GITHUB_ENV"
+          echo "run rc=$RC"
+
+      - name: Publish the run logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-logs
+          path: |
+            syntaxrun.log
+            sdk.log
+            probe-run
+          retention-days: 14
+
+      - name: The two numbers
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          BIN=swfront-mac/bin/swift-frontend
+          if [ -x "$BIN" ]; then
+            if grep -a -q 'ASTGen/SwiftParser is not supported' "$BIN"; then STRING="yes - the parser is still absent"; else STRING="no - the parser is in the binary"; fi
+          else
+            STRING="unknown - no frontend was produced"
+          fi
+          RC=${LOGGING_RC:-unknown}
+          {
+            echo "## Result"
+            echo ""
+            echo "| question | answer |"
+            echo "| --- | --- |"
+            echo "| binary still contains \"ASTGen/SwiftParser is not supported\" | $STRING |"
+            echo "| swift-log 1.18.0 Logging target rc | $RC |"
+            echo ""
+            echo "Everything below is supporting detail."
+            echo ""
+            echo "---"
+            echo ""
+            grep -E 'HOST_LLVM_RC=|HOST_LLVM_INSTALL_|CONFIGURE_RC=|NINJA_RC=|NINJA_SECONDS=|SYNTAX_BUILD_RC=|FRONTEND_|PARSER_STRING_|host swiftc|native swift tools|SDK_RC=|^run rc=' *.log 2>/dev/null | tail -30 || echo "no logs to summarise"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "summary written"
