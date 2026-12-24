@@ -1,0 +1,54 @@
+name: macwatch
+# The cadence for the macOS arm64 probe, and the only place it lives. This runs on a Linux runner, which GitHub is
+# still giving out, so it keeps working while the macOS pool refuses every job.
+#
+# Every five minutes it makes the macOS queue exactly one deep: it cancels any probe still sitting queued from an
+# earlier cycle, then dispatches one fresh probe if nothing is queued or running. A probe that has actually been
+# given a machine is never touched - that is the win, and it dispatches the real attempt itself.
+#
+# Five minutes is the floor: GitHub's scheduler will not fire a cron more often than that, and hammering the
+# dispatch API faster is how an account gets flagged for abuse.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: keep exactly one probe outstanding
+        shell: bash
+        run: |
+          set -uo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          echo "== $(date -u)"
+          if gh run list --repo "$REPO" --workflow syntax-on-arm64.yml --limit 30 --json status \
+               --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending")] | length' > /tmp/real.txt 2>/dev/null; then
+            REAL=$(cat /tmp/real.txt)
+          else
+            REAL=unknown
+          fi
+          echo "syntax-on-arm64 queued or running: $REAL"
+          if [ "$REAL" != "0" ] && [ "$REAL" != "unknown" ]; then
+            echo "SKIP: the real attempt is in flight, so probing would only compete with it"
+            exit 0
+          fi
+          gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status > /tmp/probes.json 2>/dev/null || { echo "FAIL: cannot list probes"; exit 1; }
+          RUNNING=$(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(sum(1 for r in d if r['status']=='in_progress'))")
+          echo "probes running on a machine: $RUNNING"
+          if [ "$RUNNING" -gt 0 ]; then
+            echo "SKIP: a probe already has a machine, which is the thing we were waiting for"
+            exit 0
+          fi
+          for id in $(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(' '.join(str(r['databaseId']) for r in d if r['status']=='queued'))"); do
+            echo "cancelling queued probe $id so the queue stays one deep"
+            gh run cancel "$id" --repo "$REPO" || echo "WARN: could not cancel $id"
+          done
+          gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main
+          echo "DISPATCHED macprobe-arm64 on main"
