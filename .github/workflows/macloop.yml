@@ -8,7 +8,8 @@ name: macloop
 # 14:38:31Z nothing fired at all - GitHub suppresses further triggers for runs created by GITHUB_TOKEN. A loop does
 # not depend on events at all, so it is the shape that survives.
 #
-# One cycle: if syntax-on-arm64 is queued or running, stop - the real attempt is the point and probing would only
+# One cycle, rotating the runner image macos-15 -> macos-14 -> macos-15-intel so that every hour asks three
+# different queues rather than the same one four times. If syntax-on-arm64 is queued or running, stop - the real attempt is the point and probing would only
 # compete with it. If a probe already has a machine, wait rather than dispatch another. Otherwise cancel any probe
 # still sitting queued, dispatch exactly one fresh probe, and sleep for the cycle length, which is the 15 minutes a
 # refused probe takes to be cancelled. So the macOS queue stays one deep and the cadence is about four probes an
@@ -67,9 +68,14 @@ jobs:
               echo "cancelling queued probe $id so the queue stays one deep"
               gh run cancel "$id" --repo "$REPO" || echo "WARN: could not cancel $id"
             done
-            if gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main; then
+            # Rotate the image: capacity is per-image and there is no reason to believe arm64 macos-15 frees up
+            # first. macos-15 leads the rotation because it is the image the real attempt is written for.
+            IMAGES="macos-15 macos-14 macos-15-intel"
+            IDX=$(( N % 3 ))
+            IMG=$(echo $IMAGES | cut -d" " -f$(( IDX + 1 )))
+            if gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main -f runner="$IMG"; then
               N=$((N+1))
-              echo "CYCLE $N dispatched at $(date -u) elapsed ${ELAPSED}s"
+              echo "CYCLE $N dispatched at $(date -u) elapsed ${ELAPSED}s image $IMG"
             else
               echo "WARN: dispatch failed at $(date -u)"
             fi
