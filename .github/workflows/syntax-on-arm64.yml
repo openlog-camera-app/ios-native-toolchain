@@ -1,8 +1,8 @@
 name: syntax-on-arm64
-# The matching-host attempt, on the machine it is actually for. macos-15 is arm64, which is what the host frontend
-# we ship is built for, so a result here transfers and an Intel result does not. This is the arm64 equivalent of
-# the Codemagic workflow syntax-on-front in the private repo, which cannot run because that account's macOS
-# allowance is spent (250 minutes a month, codemagic.io/pricing).
+# The matching-host attempt. It runs on whichever macOS image answered the probe: macos-15 by default, macos-14 or
+# macos-15-intel when that is what the pool gave us. macos-15 and macos-14 are arm64, which is what the host
+# frontend we ship is built for. macos-15-intel is x86_64: a frontend built there answers the compiler-build
+# question but is not the arm64 binary we ship, and its summary says so.
 #
 # What it answers, in order: does SwiftCompilerSources/AST.o compile when the compiler building it is the matching
 # swift.org 6.2.4 release rather than Xcode 27.2's 6.4.2; does the frontend then still contain the string
@@ -17,6 +17,14 @@ name: syntax-on-arm64
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: runner image to run on
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-14
+          - macos-15-intel
       ninja_budget_b:
         description: ninja budget in seconds for the host LLVM and Clang stage
         default: '3600'
@@ -25,7 +33,7 @@ on:
         default: '4800'
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 330
     env:
       SWIFT_TAG: swift-6.2.4-RELEASE
@@ -37,7 +45,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          echo "== start $(date -u)"
+          echo "== start $(date -u) on image ${{ inputs.runner }}"
           uname -a
           echo "arch: $(uname -m)"
           xcodebuild -version
@@ -86,7 +94,7 @@ jobs:
           path: |
             ~/ccache-sw
             ~/sw
-          key: syntax-arm64-ccache-${{ github.run_id }}-b
+          key: syntax-${{ inputs.runner }}-ccache-${{ github.run_id }}-b
 
       - name: Publish the host LLVM install and its log
         if: always()
@@ -160,7 +168,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/ccache-sw
-          key: syntax-arm64-ccache-${{ github.run_id }}-c
+          key: syntax-${{ inputs.runner }}-ccache-${{ github.run_id }}-c
 
       - name: Build the SDK subset with the frontend we built
         shell: bash
@@ -209,6 +217,7 @@ jobs:
             STRING="unknown - no frontend was produced"
           fi
           RC=${LOGGING_RC:-unknown}
+          ARCH=$(uname -m)
           {
             echo "## Result"
             echo ""
@@ -216,7 +225,12 @@ jobs:
             echo "| --- | --- |"
             echo "| binary still contains \"ASTGen/SwiftParser is not supported\" | $STRING |"
             echo "| swift-log 1.18.0 Logging target rc | $RC |"
+            echo "| image and arch this ran on | ${{ inputs.runner }} / $ARCH |"
             echo ""
+            if [ "$ARCH" != "arm64" ]; then
+              echo "This ran on an x86_64 image. The answers above describe the compiler build, not the arm64 frontend we ship."
+              echo ""
+            fi
             echo "Everything below is supporting detail."
             echo ""
             echo "---"
