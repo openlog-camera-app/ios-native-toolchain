@@ -9,8 +9,15 @@ name: syntax-on-arm64
 # "ASTGen/SwiftParser is not supported"; and what rc does swift-log 1.18.0's Logging target give through it.
 #
 # The two numbers that matter are written first in the job summary, before any prose. Every stage traces to its own
-# log and publishes it, and the ccache and each built install are checkpointed as they are produced, so a runner
-# taken away mid-job does not lose the earlier work.
+# log, prints its own wall-clock duration, and publishes it, so a stage that hits its own deadline still leaves
+# behind what it built and a line saying which budget stopped it.
+#
+# Host LLVM and Clang are NOT built here by default. The official 6.2.4 toolchain that this job already downloads
+# ships LLVM and Clang of the same generation, built by the same project, including lib/cmake/llvm and
+# lib/cmake/clang, so the frontend configures against those and only the llvm-project source tree is used, for
+# LLVM_BUILD_MAIN_SRC_DIR and LLVM_BUILD_MAIN_INCLUDE_DIR. A preflight checks the packages and the tablegen tools
+# the build needs; if any is missing, or host_llvm_from_source is true, the stage falls back to building LLVM from
+# source with its own budget and says so in the log.
 #
 # sdk.zip is built here with build_sdk.sh and deliberately NOT uploaded: it contains Apple SDK files and must not
 # be redistributed from a public repo.
@@ -25,12 +32,16 @@ on:
           - macos-15
           - macos-14
           - macos-15-intel
-      ninja_budget_b:
-        description: ninja budget in seconds for the host LLVM and Clang stage
+      host_llvm_from_source:
+        description: build host LLVM and Clang from source instead of using the official toolchain's own build
+        type: boolean
+        default: false
+      ninja_budget_b_source:
+        description: ninja budget in seconds for the from-source host LLVM and Clang stage, used only when that path runs
         default: '3600'
       ninja_budget_c:
         description: ninja budget in seconds for the frontend stage
-        default: '4800'
+        default: '12000'
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
@@ -51,7 +62,8 @@ jobs:
           xcodebuild -version
           sw_vers
           df -h "$HOME" | tail -1
-          echo "ninja budgets: b=${{ inputs.ninja_budget_b }}s c=${{ inputs.ninja_budget_c }}s"
+          echo "host LLVM: ${{ inputs.host_llvm_from_source }} (from-source budget ${{ inputs.ninja_budget_b_source }}s)"
+          echo "frontend budget: ${{ inputs.ninja_budget_c }}s"
 
       - name: Preconditions and sources
         shell: bash
@@ -77,19 +89,83 @@ jobs:
           clone cmark https://github.com/swiftlang/swift-cmark.git gfm || exit 1
           for d in llvm-project swift swift-syntax cmark; do echo "$d: $(git -C "$HOME/sw/$d" log -1 --oneline 2>/dev/null)"; done
 
-      - name: Host LLVM and Clang 6.2.4, from source
+      - name: The official 6.2.4 host compiler
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/hostcompiler.log") 2>&1
+          START=$(date +%s)
+          curl -fsSL --retry 3 "$OFFICIAL_PKG" -o "$RUNNER_TEMP/host.pkg"
+          RC=$?
+          echo "curl rc=$RC bytes=$(stat -f%z "$RUNNER_TEMP/host.pkg" 2>/dev/null || echo 0) seconds=$(( $(date +%s) - START ))"
+          if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
+          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
+          echo "pkgutil rc=$?"
+          rm -f "$RUNNER_TEMP/host.pkg"
+          # No -type f: it skips symlinks, and this search found nothing although pkgutil --expand-full returned 0
+          # (probe run 51842714865). usr/bin/swiftc is a symlink into the same directory, which -type f hides.
+          S=$(find "$RUNNER_TEMP/host-pkg" -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
+          chmod +x "$S"
+          TC=$(cd "$(dirname "$S")/../.." && pwd)
+          echo "host swiftc: $S"
+          echo "host toolchain root: $TC"
+          "$S" --version 2>&1 | head -2
+          echo "HOST_SWIFTC=$S" >> "$GITHUB_ENV"
+          echo "HOST_TC=$TC" >> "$GITHUB_ENV"
+          echo "STAGE host-compiler DURATION_SECONDS=$(( $(date +%s) - START ))"
+          echo "HOST_COMPILER_OK"
+
+      - name: "Host LLVM and Clang: the official toolchain's own build, or from source"
         shell: bash
         run: |
           set -uo pipefail
           exec > >(tee -a "$GITHUB_WORKSPACE/hostllvm.log") 2>&1
+          START=$(date +%s)
           export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
           command -v ccache >/dev/null && { ccache -M 4G || true; ccache -z || true; }
-          START=$(date +%s)
-          NINJA_BUDGET_SEC=${{ inputs.ninja_budget_b }} bash tools/swift_llvm_mac.sh
-          RC=$?
-          echo "HOST_LLVM_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
-          grep -E 'FATAL|FIND_PACKAGE_RC|DEADLINE_HIT|install size' hostllvm.log | tail -6 || true
-          test -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake && echo "HOST_LLVM_INSTALL_OK" || echo "HOST_LLVM_INSTALL_MISSING"
+          U="$HOST_TC/usr"
+          MISSING=""
+          for f in lib/cmake/llvm/LLVMConfig.cmake lib/cmake/clang/ClangConfig.cmake \
+                   include/llvm/Config/llvm-config.h bin/llvm-tblgen bin/clang-tblgen; do
+            [ -e "$U/$f" ] && echo "present: $f" || MISSING="$MISSING $f"
+          done
+          echo "official toolchain usr: $U"
+          if [ "${{ inputs.host_llvm_from_source }}" = "true" ]; then
+            MODE=source
+            echo "MODE: from source, because host_llvm_from_source=true"
+          elif [ -z "$MISSING" ]; then
+            MODE=official
+            echo "MODE: the official toolchain's own LLVM and Clang, the same 6.2.4 generation as the frontend"
+          else
+            MODE=source
+            echo "MODE: from source, because the official toolchain does not satisfy the configure:"
+            echo "  missing:$MISSING"
+          fi
+          if [ "$MODE" = "official" ]; then
+            echo "LLVM package: $(grep -m1 -oE 'LLVM_PACKAGE_VERSION[^)]*' "$U/lib/cmake/llvm/LLVMConfig.cmake" || echo unknown)"
+            echo "clang resource include: $(ls -d "$U"/lib/clang/*/include 2>/dev/null | head -1)"
+            echo "HOST_LLVM_ROOT=$U" >> "$GITHUB_ENV"
+            echo "HOST_LLVM_MODE=official" >> "$GITHUB_ENV"
+          else
+            BUDGET=${{ inputs.ninja_budget_b_source }}
+            echo "budget: ninja_budget_b_source=${BUDGET}s"
+            NINJA_BUDGET_SEC=$BUDGET bash tools/swift_llvm_mac.sh
+            RC=$?
+            echo "HOST_LLVM_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
+            if [ "$RC" = "124" ]; then
+              echo "DEADLINE: the from-source LLVM stage was stopped by its own budget ninja_budget_b_source=${BUDGET}s after $(( $(date +%s) - START ))s; what it built is published below."
+            fi
+            grep -E 'FATAL|FIND_PACKAGE_RC|DEADLINE_HIT|install size' hostllvm.log | tail -6 || true
+            if [ ! -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake ]; then
+              echo "FAIL: the from-source LLVM stage produced no install"
+              echo "HOST_LLVM_MODE=failed" >> "$GITHUB_ENV"
+              exit 1
+            fi
+            echo "HOST_LLVM_ROOT=$GITHUB_WORKSPACE/swllvm-mac" >> "$GITHUB_ENV"
+            echo "HOST_LLVM_MODE=source" >> "$GITHUB_ENV"
+          fi
+          echo "STAGE host-llvm mode=$MODE DURATION_SECONDS=$(( $(date +%s) - START ))"
 
       - name: Checkpoint the ccache and the host LLVM install
         if: always()
@@ -108,28 +184,8 @@ jobs:
           path: |
             swllvm-mac
             hostllvm.log
+          if-no-files-found: warn
           retention-days: 14
-
-      - name: The official 6.2.4 host compiler
-        shell: bash
-        run: |
-          set -uo pipefail
-          exec > >(tee -a "$GITHUB_WORKSPACE/hostcompiler.log") 2>&1
-          START=$(date +%s)
-          curl -fsSL --retry 3 "$OFFICIAL_PKG" -o "$RUNNER_TEMP/host.pkg"
-          RC=$?
-          echo "curl rc=$RC bytes=$(stat -f%z "$RUNNER_TEMP/host.pkg" 2>/dev/null || echo 0) seconds=$(( $(date +%s) - START ))"
-          if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
-          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
-          echo "pkgutil rc=$?"
-          rm -f "$RUNNER_TEMP/host.pkg"
-          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
-          if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
-          chmod +x "$S"
-          echo "host swiftc: $S"
-          "$S" --version 2>&1 | head -2
-          echo "HOST_SWIFTC=$S" >> "$GITHUB_ENV"
-          echo "HOST_COMPILER_OK"
 
       - name: The frontend with SWIFT_BUILD_SWIFT_SYNTAX=ON and Swift-in-Swift ON
         shell: bash
@@ -141,9 +197,14 @@ jobs:
           START=$(date +%s)
           SWIFT_BUILD_SWIFT_SYNTAX=ON SWIFT_ENABLE_SWIFT_IN_SWIFT=ON \
             STDLIB=0 NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
+            HOST_LLVM_ROOT="$HOST_LLVM_ROOT" \
             bash tools/swift_front_mac.sh
           RC=$?
           echo "SYNTAX_BUILD_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
+          echo "STAGE frontend mode=$HOST_LLVM_MODE DURATION_SECONDS=$(( $(date +%s) - START ))"
+          if [ "$RC" = "124" ]; then
+            echo "DEADLINE: the frontend stage was stopped by its own budget ninja_budget_c=${{ inputs.ninja_budget_c }}s after $(( $(date +%s) - START ))s; what it built is published below."
+          fi
           grep -E 'CONFIGURE_RC=|NINJA_RC=|NINJA_SECONDS=|DEADLINE_HIT|FATAL|native swift tools|host swiftc' syntaxbuild.log | tail -10 || true
           if [ -x swfront-mac/bin/swift-frontend ]; then
             echo "FRONTEND_BUILT"
@@ -179,11 +240,14 @@ jobs:
         run: |
           set -uo pipefail
           exec > >(tee -a "$GITHUB_WORKSPACE/sdk.log") 2>&1
-          RES=$(ls -d "$PWD"/swllvm-mac/lib/clang/*/include 2>/dev/null | head -1)
+          START=$(date +%s)
+          RES=$(ls -d "$HOST_LLVM_ROOT"/lib/clang/*/include 2>/dev/null | head -1)
+          echo "host LLVM root: $HOST_LLVM_ROOT"
           echo "clang resource include: $RES"
+          if [ -z "$RES" ]; then echo "FAIL: no clang resource include under $HOST_LLVM_ROOT/lib/clang/*/include"; exit 1; fi
           if [ ! -x swfront-mac/bin/swift-frontend ]; then echo "SKIP: no frontend was produced"; exit 1; fi
           bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
-          echo "SDK_RC=$?"
+          echo "SDK_RC=$? DURATION_SECONDS=$(( $(date +%s) - START ))"
           ls -la "$PWD/sdk.zip" || true
 
       - name: The Logging target through the frontend we built
@@ -193,10 +257,11 @@ jobs:
           exec > >(tee -a "$GITHUB_WORKSPACE/syntaxrun.log") 2>&1
           if [ ! -x swfront-mac/bin/swift-frontend ]; then echo "SKIP: no frontend was produced"; echo "LOGGING_RC=skip" >> "$GITHUB_ENV"; exit 0; fi
           if [ ! -f sdk.zip ]; then echo "SKIP: no sdk.zip"; echo "LOGGING_RC=skip" >> "$GITHUB_ENV"; exit 0; fi
+          START=$(date +%s)
           bash tools/syntax_on_probe.sh run "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend" 1.18.0
           RC=$?
           echo "LOGGING_RC=$RC" >> "$GITHUB_ENV"
-          echo "run rc=$RC"
+          echo "run rc=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
 
       - name: Publish the run logs
         if: always()
@@ -230,6 +295,8 @@ jobs:
             echo "| binary still contains \"ASTGen/SwiftParser is not supported\" | $STRING |"
             echo "| swift-log 1.18.0 Logging target rc | $RC |"
             echo "| image and arch this ran on | ${{ inputs.runner }} / $ARCH |"
+            echo "| host LLVM and Clang came from | ${HOST_LLVM_MODE:-unknown} |"
+            echo "| budgets | from-source host LLVM ${{ inputs.ninja_budget_b_source }}s, frontend ${{ inputs.ninja_budget_c }}s |"
             echo ""
             if [ "$ARCH" != "arm64" ]; then
               echo "This ran on an x86_64 image. The answers above describe the compiler build, not the arm64 frontend we ship."
