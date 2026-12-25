@@ -58,7 +58,11 @@ jobs:
         run: |
           set -uo pipefail
           which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake
-          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install ccache || echo "WARN no ccache"
+          # ccache is optional, and it is NOT installed here: this image has no ccache bottle, so brew builds
+          # llvm from source as a ccache dependency and eats the whole window before the real work starts
+          # (run 51852699107 sat in this step 85 minutes and reached "Installing ccache dependency: llvm
+          # (23.1.7_1)"). Every later use of ccache is already guarded by command -v ccache.
+          command -v ccache >/dev/null || echo "no ccache on this image, building without it"
           ccache --version | head -1 || true
           mkdir -p "$HOME/sw"
           clone () {  # clone <dir> <url> <branch>
@@ -119,10 +123,7 @@ jobs:
           pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
           echo "pkgutil rc=$?"
           rm -f "$RUNNER_TEMP/host.pkg"
-          # No -type f: it skips symlinks, and this search found nothing although pkgutil
-          # --expand-full returned 0 (probe run 51842714865). usr/bin/swiftc is expected to be a
-          # symlink into the same directory, which -type f would hide.
-          S=$(find "$RUNNER_TEMP/host-pkg" -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
           if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
           chmod +x "$S"
           echo "host swiftc: $S"
