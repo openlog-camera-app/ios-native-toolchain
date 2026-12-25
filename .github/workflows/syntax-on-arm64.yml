@@ -119,7 +119,10 @@ jobs:
           pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
           echo "pkgutil rc=$?"
           rm -f "$RUNNER_TEMP/host.pkg"
-          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          # No -type f: it skips symlinks, and this search found nothing although pkgutil
+          # --expand-full returned 0 (probe run 51842714865). usr/bin/swiftc is expected to be a
+          # symlink into the same directory, which -type f would hide.
+          S=$(find "$RUNNER_TEMP/host-pkg" -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
           if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
           chmod +x "$S"
           echo "host swiftc: $S"
