@@ -1,30 +1,38 @@
 name: macprobe-arm64
-# The arm64 macOS runner probe. macos-15 is the arm64 image, and arm64 is the machine our host frontend is built
-# for, so an Intel result does not transfer. It fetches the official swift.org 6.2.4 toolchain and prints the
-# version of the swiftc inside it, because that download and pkgutil expand is the plumbing the matching-host
-# attempt depends on.
+# The macOS runner probe, rotated across images because capacity is per-image and there is no reason to believe
+# arm64 macos-15 frees up first. macos-15 is first in the rotation because it is the image the real attempt is
+# written for; macos-14 is also arm64; macos-15-intel is x86_64, which is still a real machine and still tells us
+# whether SwiftCompilerSources compiles under a matching 6.2.4 host, but a frontend built there is not the arm64
+# frontend we ship, so a result from it is evidence about the compiler build and not about the shipped binary.
 #
-# GitHub's macOS pool has been refusing jobs since 22:50 on 23 December - "The job was not acquired by Runner of
-# type hosted even after multiple attempts", plus a notice that arm64 queue times are long under capacity pressure
-# - so the only way to find a window is to keep asking, cheaply, which macwatch.yml does every five minutes. A
-# probe that gets a machine hands the window straight to syntax-on-arm64, because a free arm64 runner is the
-# scarce thing here and waiting for someone to notice would waste it.
+# The probe records which image it asked for and which machine it actually got, and a run on an image other than
+# macos-15 is not a failure: it hands the window to the real attempt on that image.
+#
+# It also fetches the official swift.org 6.2.4 toolchain and prints the version of the swiftc inside it, because
+# that download and pkgutil expand is the plumbing the matching-host attempt depends on.
 on:
   workflow_dispatch:
-# No cron here. The cadence belongs to macwatch.yml, which runs every five minutes on a Linux runner, keeps the
-# macOS queue exactly one deep, and dispatches this probe only when nothing is outstanding. Two schedulers on the
-# same workflow would stack probes, which is the thing we are avoiding.
+    inputs:
+      runner:
+        description: runner image to ask for
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-14
+          - macos-15-intel
 permissions:
   contents: read
   actions: write
 jobs:
   probe:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 20
     steps:
       - name: the runner
         shell: bash
         run: |
+          echo "requested image: ${{ inputs.runner }}"
           echo "arm64 runner ok $(date -u)"
           uname -a
           echo "arch: $(uname -m)"
@@ -56,13 +64,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          echo "a runner arrived at $(date -u); looking for a real attempt already in flight"
+          IMAGE="${{ inputs.runner }}"
+          echo "a machine answered at $(date -u) for image $IMAGE; arch $(uname -m)"
           BUSY=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow syntax-on-arm64.yml --limit 30 \
                    --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress")] | length' 2>/dev/null)
           echo "syntax-on-arm64 queued or in progress: ${BUSY:-unknown}"
           if [ "${BUSY:-unknown}" = "0" ]; then
-            gh workflow run syntax-on-arm64.yml --repo "$GITHUB_REPOSITORY" --ref overlay-modules
-            echo "DISPATCHED syntax-on-arm64 on overlay-modules"
+            gh workflow run syntax-on-arm64.yml --repo "$GITHUB_REPOSITORY" --ref overlay-modules -f runner="$IMAGE"
+            echo "DISPATCHED syntax-on-arm64 on overlay-modules for image $IMAGE"
           else
             echo "SKIP: the real attempt is already queued or running, or the count could not be read"
           fi
