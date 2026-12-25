@@ -19,7 +19,10 @@ xcodebuild -version
 HOST_ARCH=${HOST_ARCH:-$(uname -m)}
 HOST_TRIPLE=${HOST_TRIPLE:-${HOST_ARCH}-apple-macosx15.0}
 echo "=== host arch: $HOST_ARCH  host triple: $HOST_TRIPLE"
-OUT=$ROOT/swllvm-mac; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
+# The host LLVM/Clang this build configures against. Default: the install stage B produced here. HOST_LLVM_ROOT
+# lets the workflow point it at the official swift.org 6.2.4 toolchain's usr/ instead, which ships LLVM and Clang
+# of the same generation built by the same project - the shape that skips a two-hour LLVM build.
+OUT=${HOST_LLVM_ROOT:-$ROOT/swllvm-mac}; FRONT=$ROOT/swfront-mac; STD=$ROOT/swios-stdlib
 SW=$HOME/sw/swift; CM=$HOME/sw/cmark; W=$HOME/work
 [ -f $OUT/lib/cmake/llvm/LLVMConfig.cmake ] || { echo "FATAL host LLVM install missing at $OUT"; exit 1; }
 # An artifact download does not preserve the executable bit (run 50010758478: "llvm-tblgen: Permission denied").
