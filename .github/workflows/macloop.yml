@@ -9,11 +9,20 @@ name: macloop
 # not depend on events at all, so it is the shape that survives.
 #
 # One cycle, rotating the runner image macos-15 -> macos-14 -> macos-15-intel so that every hour asks three
-# different queues rather than the same one four times. If syntax-on-arm64 is queued or running, stop - the real attempt is the point and probing would only
-# compete with it. If a probe already has a machine, wait rather than dispatch another. Otherwise cancel any probe
-# still sitting queued, dispatch exactly one fresh probe, and sleep for the cycle length, which is the 15 minutes a
-# refused probe takes to be cancelled. So the macOS queue stays one deep and the cadence is about four probes an
-# hour, driven by this job rather than by GitHub's best-effort cron scheduler.
+# different queues rather than the same one four times. The loop stops only when a syntax-on-arm64 job is actually
+# on a machine (in_progress). A merely queued attempt is not work in flight: it is indistinguishable from a probe
+# that was never dispatched, GitHub cancels it after about fifteen minutes if nothing is free, and waiting on it
+# idles the loop for exactly the window we are trying to catch. So a queued attempt for the image this cycle is
+# about to probe is cancelled as stale first, and an attempt queued for a different image is left alone, because a
+# second machine on a different image is worth having a second attempt behind it.
+#
+# If a probe already has a machine, wait rather than dispatch another. Otherwise cancel any probe still sitting
+# queued, dispatch exactly one fresh probe, and sleep for the cycle length, which is the 15 minutes a refused probe
+# takes to be cancelled. So the macOS queue stays one deep and the cadence is about four probes an hour, driven by
+# this job rather than by GitHub's best-effort cron scheduler.
+#
+# Every state change logs one EVENT line (loop-start, stop, cancel-stale-attempt, keep-attempt, dispatch,
+# budget-spent, warn), so a gap in the record is visible in the log instead of inferred from timestamps.
 #
 # Free on a public repo. The 6-hour job cap is why the budget below stops at 5h30m and the cron restarts it.
 on:
@@ -42,43 +51,98 @@ jobs:
           REPO="$GITHUB_REPOSITORY"
           START=$(date +%s)
           N=0
-          echo "== loop start $(date -u) cycle ${CYCLE_SECONDS}s budget ${BUDGET_SECONDS}s"
+          IMAGES="macos-15 macos-14 macos-15-intel"
+          log() { echo "EVENT $1 at $(date -u) ${2:-}"; }
+
+          # One line per queued-or-running syntax-on-arm64 run: "<run id> <status>".
+          syntax_runs() {
+            gh run list --repo "$REPO" --workflow syntax-on-arm64.yml --limit 30 --json databaseId,status \
+              --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending") | "\(.databaseId) \(.status)"'
+          }
+          # The runner image a syntax run asked for, read from its job labels. "unknown" means leave it alone.
+          run_image() {
+            gh api "/repos/$REPO/actions/runs/$1/jobs" --jq '.jobs[0].labels[0]' 2>/dev/null || echo unknown
+          }
+
+          log loop-start "cycle=${CYCLE_SECONDS}s budget=${BUDGET_SECONDS}s"
           while :; do
             ELAPSED=$(( $(date +%s) - START ))
             if [ "$ELAPSED" -ge "${BUDGET_SECONDS}" ]; then
-              echo "BUDGET_SPENT after $N cycles at $(date -u)"
+              log budget-spent "cycles=$N elapsed=${ELAPSED}s"
               break
             fi
-            REAL=$(gh run list --repo "$REPO" --workflow syntax-on-arm64.yml --limit 30 --json status \
-                     --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending")] | length' 2>/dev/null || echo unknown)
-            if [ "$REAL" != "0" ] && [ "$REAL" != "unknown" ]; then
-              echo "STOP: the real attempt is in flight, the loop has done its job"
+
+            if ! RUNS=$(syntax_runs 2>/dev/null); then
+              log warn "cannot list syntax-on-arm64 runs, retrying after the cycle"
+              sleep "${CYCLE_SECONDS}"
+              continue
+            fi
+
+            # A real attempt on a machine is the point: stop and let it have the whole window.
+            INPROG=$(printf '%s\n' "$RUNS" | awk '$2 == "in_progress" {print $1}')
+            if [ -n "$INPROG" ]; then
+              log stop "syntax-on-arm64 on a machine: $(echo $INPROG)"
               break
             fi
+            # Anything else listed there is queued without a machine.
+            QUEUED_ATTEMPTS=$(printf '%s\n' "$RUNS" | awk 'NF == 2 && $2 != "in_progress" {print $1}')
+
             if ! gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status > /tmp/probes.json 2>/dev/null; then
-              echo "WARN: cannot list probes, retrying after the cycle"; sleep "${CYCLE_SECONDS}"; continue
+              log warn "cannot list probes, retrying after the cycle"
+              sleep "${CYCLE_SECONDS}"
+              continue
             fi
             RUNNING=$(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(sum(1 for r in d if r['status']=='in_progress'))")
             if [ "$RUNNING" -gt 0 ]; then
-              echo "a probe has a machine at $(date -u); waiting for it to hand over"
+              log probe-on-a-machine "waiting for it to hand over"
               sleep 60
               continue
             fi
             for id in $(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(' '.join(str(r['databaseId']) for r in d if r['status']=='queued'))"); do
-              echo "cancelling queued probe $id so the queue stays one deep"
-              gh run cancel "$id" --repo "$REPO" || echo "WARN: could not cancel $id"
+              if gh run cancel "$id" --repo "$REPO"; then
+                log cancel-stale-probe "id=$id"
+              else
+                log warn "could not cancel probe $id"
+              fi
             done
+
             # Rotate the image: capacity is per-image and there is no reason to believe arm64 macos-15 frees up
             # first. macos-15 leads the rotation because it is the image the real attempt is written for.
-            IMAGES="macos-15 macos-14 macos-15-intel"
             IDX=$(( N % 3 ))
             IMG=$(echo $IMAGES | cut -d" " -f$(( IDX + 1 )))
+
+            # A queued attempt for the image we are about to probe is stale: no machine picked it up. Cancel it and
+            # let the probe earn a fresh one. An attempt on another image stays queued - a second machine there is
+            # worth having a second attempt behind it.
+            ACQUIRED=0
+            for id in $QUEUED_ATTEMPTS; do
+              img=$(run_image "$id")
+              if [ "$img" != "$IMG" ]; then
+                log keep-attempt "id=$id image=$img this_cycle=$IMG"
+                continue
+              fi
+              st=$(gh api "/repos/$REPO/actions/runs/$id" --jq '.status' 2>/dev/null || echo unknown)
+              if [ "$st" = "in_progress" ]; then
+                log stop "attempt $id was acquired on $IMG while this cycle was checking"
+                ACQUIRED=1
+                break
+              fi
+              if gh run cancel "$id" --repo "$REPO"; then
+                log cancel-stale-attempt "id=$id image=$IMG status=$st"
+              else
+                log warn "could not cancel stale attempt $id on $IMG"
+              fi
+            done
+            if [ "$ACQUIRED" = "1" ]; then
+              break
+            fi
+
             if gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main -f runner="$IMG"; then
               N=$((N+1))
-              echo "CYCLE $N dispatched at $(date -u) elapsed ${ELAPSED}s image $IMG"
+              log dispatch "probe=$N image=$IMG elapsed=${ELAPSED}s"
             else
-              echo "WARN: dispatch failed at $(date -u)"
+              log warn "probe dispatch failed image=$IMG"
             fi
             sleep "${CYCLE_SECONDS}"
           done
-          echo "== loop end $(date -u) cycles=$N"
+          log loop-end "cycles=$N elapsed=$(( $(date +%s) - START ))s"
