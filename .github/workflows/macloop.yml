@@ -52,18 +52,19 @@ jobs:
           START=$(date +%s)
           N=0
           IMAGES="macos-15 macos-14 macos-15-intel"
+          STAGE1=host-llvm-mac.yml
+          STAGE2=syntax-on-arm64.yml
           log() { echo "EVENT $1 at $(date -u) ${2:-}"; }
 
-          # One line per queued-or-running stage run: "<run id> <status>". Both stages count: host-llvm-mac builds
-          # the host LLVM install, syntax-on-arm64 builds the frontend, and a window spent on either is a window not
-          # to interrupt.
+          # One line per queued-or-running stage run: "<run id> <status> <workflow>". Both stages count: a window
+          # spent on either is a window not to interrupt.
           stage_runs() {
-            for wf in host-llvm-mac.yml syntax-on-arm64.yml; do
-              gh run list --repo "$REPO" --workflow "$wf" --limit 30 --json databaseId,status \
-                --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending") | "\(.databaseId) \(.status)"' || return 1
+            for wf in "$STAGE1" "$STAGE2"; do
+              gh run list --repo "$REPO" --workflow "$wf" --limit 30 --json databaseId,status,workflowName \
+                --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending") | "\(.databaseId) \(.status) \(.workflowName)"' || return 1
             done
           }
-          # The runner image a syntax run asked for, read from its job labels. "unknown" means leave it alone.
+          # The runner image a run asked for, read from its job labels. "unknown" means leave it alone.
           run_image() {
             gh api "/repos/$REPO/actions/runs/$1/jobs" --jq '.jobs[0].labels[0]' 2>/dev/null || echo unknown
           }
@@ -82,14 +83,27 @@ jobs:
               continue
             fi
 
-            # A real attempt on a machine is the point, whichever stage it is: stop and let it have the whole window.
+            # A stage on a machine is the point: stop and let it have the whole window.
             INPROG=$(printf '%s\n' "$RUNS" | awk '$2 == "in_progress" {print $1}')
             if [ -n "$INPROG" ]; then
               log stop "a stage is on a machine: $(echo $INPROG)"
               break
             fi
-            # Anything else listed there is queued without a machine.
-            QUEUED_ATTEMPTS=$(printf '%s\n' "$RUNS" | awk 'NF == 2 && $2 != "in_progress" {print $1}')
+            QUEUED_S1=$(printf '%s\n' "$RUNS" | awk 'NF == 3 && $3 == "host-llvm-mac" {print $1}')
+            QUEUED_S2=$(printf '%s\n' "$RUNS" | awk 'NF == 3 && $3 == "syntax-on-arm64" {print $1}')
+
+            # A queued stage 1 is PROTECTED, never stale. It is the only thing that can produce the LLVM install that
+            # stage 2 links against, it can only run when its own image frees up, and on a pool this starved its
+            # queue position is worth more than anything a probe could catch. So: leave it queued, and do not probe
+            # its image at all, because a probe on that image is exactly what it is waiting for.
+            PROTECTED_IMAGES=""
+            PROTECTED_NOTE=""
+            for id in $QUEUED_S1; do
+              img=$(run_image "$id")
+              PROTECTED_IMAGES="$PROTECTED_IMAGES $img"
+              PROTECTED_NOTE="$PROTECTED_NOTE ${img}=${id}"
+              log keep-stage1 "id=$id image=$img protected: not cancelled, and that image is not probed"
+            done
 
             if ! gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status > /tmp/probes.json 2>/dev/null; then
               log warn "cannot list probes, retrying after the cycle"
@@ -110,16 +124,30 @@ jobs:
               fi
             done
 
-            # Rotate the image: capacity is per-image and there is no reason to believe arm64 macos-15 frees up
-            # first. macos-15 leads the rotation because it is the image the real attempt is written for.
-            IDX=$(( N % 3 ))
-            IMG=$(echo $IMAGES | cut -d" " -f$(( IDX + 1 )))
+            # This cycle's image: the next in the rotation that has no protected stage 1 queued. Rotation matters
+            # because capacity is per-image; protection matters more, because stage 1 is the long pole.
+            IMG=""
+            for off in 0 1 2; do
+              IDX=$(( (N + off) % 3 ))
+              CAND=$(echo $IMAGES | cut -d" " -f$(( IDX + 1 )))
+              case " $PROTECTED_IMAGES " in
+                *" $CAND "*)
+                  log skip-image-protected "image=$CAND reason=queued-stage1$(echo $PROTECTED_NOTE)"
+                  continue ;;
+              esac
+              IMG=$CAND
+              break
+            done
+            if [ -z "$IMG" ]; then
+              log wait-protected "every image has a protected stage 1 queued; nothing to probe this cycle"
+              sleep "${CYCLE_SECONDS}"
+              continue
+            fi
 
-            # A queued attempt for the image we are about to probe is stale: no machine picked it up. Cancel it and
-            # let the probe earn a fresh one. An attempt on another image stays queued - a second machine there is
-            # worth having a second attempt behind it.
+            # Stale-cancel applies to stage 2 only: a queued frontend attempt is cheap to recreate and its value is
+            # only the window it might catch. A queued stage 1 is not.
             ACQUIRED=0
-            for id in $QUEUED_ATTEMPTS; do
+            for id in $QUEUED_S2; do
               img=$(run_image "$id")
               if [ "$img" != "$IMG" ]; then
                 log keep-attempt "id=$id image=$img this_cycle=$IMG"
