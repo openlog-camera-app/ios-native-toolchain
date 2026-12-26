@@ -51,10 +51,7 @@ jobs:
           if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
           pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
           echo "pkgutil rc=$?"
-          # No -type f: it skips symlinks, and this search found nothing although pkgutil
-          # --expand-full returned 0 (run 51842714865). usr/bin/swiftc is expected to be a
-          # symlink into the same directory, which -type f would hide.
-          S=$(find "$RUNNER_TEMP/host-pkg" -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
+          S=$(find "$RUNNER_TEMP/host-pkg" -type f -name swiftc -path '*/usr/bin/*' 2>/dev/null | head -1)
           if [ -z "$S" ]; then echo "FAIL: no swiftc inside the official pkg"; exit 1; fi
           chmod +x "$S"
           echo "swiftc: $S"
@@ -68,13 +65,32 @@ jobs:
         run: |
           set -uo pipefail
           IMAGE="${{ inputs.runner }}"
-          echo "a machine answered at $(date -u) for image $IMAGE; arch $(uname -m)"
-          BUSY=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow syntax-on-arm64.yml --limit 30 \
+          ARCH=$(uname -m)
+          echo "a machine answered at $(date -u) for image $IMAGE; arch $ARCH"
+          # Which stage this window is for. If no host LLVM install is published for this architecture, the window
+          # goes to stage 1 (host-llvm-mac), which builds one and publishes it. If one exists, the window goes to
+          # stage 2 (syntax-on-arm64), which downloads it and starts at minute zero. An LLVM install cannot be linked
+          # across architectures, so the lookup is per architecture and a mismatch is never offered.
+          INSTALLS=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=swllvm-mac-$ARCH&per_page=10" \
+            --jq '[.artifacts[] | select(.expired == false)] | length' 2>/dev/null || echo unknown)
+          echo "host LLVM installs published for $ARCH: ${INSTALLS:-unknown}"
+          BUSY1=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow host-llvm-mac.yml --limit 30 \
                    --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress")] | length' 2>/dev/null)
-          echo "syntax-on-arm64 queued or in progress: ${BUSY:-unknown}"
-          if [ "${BUSY:-unknown}" = "0" ]; then
-            gh workflow run syntax-on-arm64.yml --repo "$GITHUB_REPOSITORY" --ref overlay-modules -f runner="$IMAGE"
-            echo "DISPATCHED syntax-on-arm64 on overlay-modules for image $IMAGE"
+          BUSY2=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow syntax-on-arm64.yml --limit 30 \
+                   --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress")] | length' 2>/dev/null)
+          echo "stage 1 queued or in progress: ${BUSY1:-unknown}  stage 2: ${BUSY2:-unknown}"
+          if [ "${INSTALLS:-unknown}" = "0" ] || [ "${INSTALLS:-unknown}" = "unknown" ]; then
+            if [ "${BUSY1:-unknown}" = "0" ]; then
+              gh workflow run host-llvm-mac.yml --repo "$GITHUB_REPOSITORY" --ref overlay-modules -f runner="$IMAGE"
+              echo "DISPATCHED host-llvm-mac on overlay-modules for image $IMAGE (no install published for $ARCH)"
+            else
+              echo "SKIP stage 1: one is already queued or running, or the count could not be read"
+            fi
           else
-            echo "SKIP: the real attempt is already queued or running, or the count could not be read"
+            if [ "${BUSY2:-unknown}" = "0" ]; then
+              gh workflow run syntax-on-arm64.yml --repo "$GITHUB_REPOSITORY" --ref overlay-modules -f runner="$IMAGE"
+              echo "DISPATCHED syntax-on-arm64 on overlay-modules for image $IMAGE (an install for $ARCH is published)"
+            else
+              echo "SKIP stage 2: the real attempt is already queued or running, or the count could not be read"
+            fi
           fi
