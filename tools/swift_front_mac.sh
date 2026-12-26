@@ -5,6 +5,53 @@
 # the phone actually needs: a Swift.swiftmodule built by 6.2.4 instead of a 6.1.2 module wearing a 6.2.4 stamp.
 # One configure, two targets, so the second build reuses everything the first compiled.
 set -uo pipefail
+
+# link_native_tool <tool> <build tree> <native tools dir>
+# Chooses the executable for <tool> out of the build tree, symlinks it into the native tools directory and prints
+# the chosen path; returns 1 if there is no executable to choose. Order: the build's own bin directory first, then
+# any match that is a regular file or a symlink and executable. A directory is never chosen, even when its name
+# matches the tool: run 52020089078 linked b-macsw/tools/swift-compatibility-symbols, a directory, and the build
+# died with "/bin/sh: .../nativeswift/swift-compatibility-symbols: is a directory".
+link_native_tool () {
+  local t=$1 tree=$2 nsw=$3 cand bin=""
+  for cand in "$tree/bin/$t" $(find "$tree" -name "$t" \( -type f -o -type l \) -perm -u+x 2>/dev/null); do
+    if [ -x "$cand" ] && [ ! -d "$cand" ]; then bin=$cand; break; fi
+  done
+  [ -n "$bin" ] || return 1
+  ln -sf "$bin" "$nsw/$t" || return 1
+  printf '%s\n' "$bin"
+}
+
+# Self-test for that linker, runnable on any machine in seconds with no build: two stage-2 windows were lost to it,
+# one to a symlinked tool being skipped and one to a directory being linked in place of the binary. A fake tree with
+# all the shapes proves it before a window is spent.
+# usage: bash tools/swift_front_mac.sh --self-test
+if [ "${1:-}" = "--self-test" ]; then
+  ST=$(mktemp -d 2>/dev/null || echo /tmp/nativetools.$$); mkdir -p "$ST"
+  NSW=$ST/nativeswift; mkdir -p "$NSW"
+  TREE=$ST/build; mkdir -p "$TREE/bin" "$TREE/tools"
+  printf '#!/bin/sh\necho alpha\n' > "$TREE/bin/alpha"; chmod +x "$TREE/bin/alpha"
+  printf '#!/bin/sh\necho beta\n' > "$TREE/bin/beta-real"; chmod +x "$TREE/bin/beta-real"; ln -s "$TREE/bin/beta-real" "$TREE/bin/beta"
+  mkdir -p "$TREE/tools/gamma"
+  mkdir -p "$TREE/tools/epsilon" "$TREE/tools/epsilon-dir"
+  printf '#!/bin/sh\necho epsilon\n' > "$TREE/tools/epsilon-dir/epsilon"; chmod +x "$TREE/tools/epsilon-dir/epsilon"
+  RC=0
+  A=$(link_native_tool alpha "$TREE" "$NSW") || { echo "SELFTEST_FAIL alpha was not linked"; RC=1; }
+  [ -x "$NSW/alpha" ] && [ ! -d "$NSW/alpha" ] && [ "$("$NSW/alpha")" = alpha ] || { echo "SELFTEST_FAIL alpha: ${A:-<none>}"; RC=1; }
+  B=$(link_native_tool beta "$TREE" "$NSW") || { echo "SELFTEST_FAIL beta was not linked: a symlinked tool must count"; RC=1; }
+  [ -x "$NSW/beta" ] && [ "$("$NSW/beta")" = beta ] || { echo "SELFTEST_FAIL beta: ${B:-<none>}"; RC=1; }
+  if link_native_tool gamma "$TREE" "$NSW" > /dev/null; then echo "SELFTEST_FAIL gamma: a directory was linked as a tool"; RC=1; fi
+  [ -e "$NSW/gamma" ] && { echo "SELFTEST_FAIL gamma is present in the native tools directory"; RC=1; }
+  E=$(link_native_tool epsilon "$TREE" "$NSW") || { echo "SELFTEST_FAIL epsilon was not linked"; RC=1; }
+  [ -x "$NSW/epsilon" ] && [ ! -d "$NSW/epsilon" ] && [ "$("$NSW/epsilon")" = epsilon ] || { echo "SELFTEST_FAIL epsilon chose the wrong match: ${E:-<none>}"; RC=1; }
+  if [ "$RC" = 0 ]; then
+    echo "SELFTEST_PASS linker: file linked, symlink followed, directory skipped, deeper file chosen over a directory of the same name"
+  else
+    echo "SELFTEST_FAIL linker"
+  fi
+  rm -rf "$ST"
+  exit "$RC"
+fi
 ROOT=$PWD
 . "$(cd "$(dirname "$0")" && pwd)/ci_env.sh"
 ci_header
@@ -235,17 +282,7 @@ if [ -n "$TOBUILD" ]; then
   fi
   MISSING=""
   for t in $TOBUILD; do
-    # Prefer the build's own bin directory, then any executable match that is not a directory. A bare
-    # "find -name <tool>" also matches the tool's own build directory: run 52020089078 symlinked
-    # b-macsw/tools/swift-compatibility-symbols (a directory) into the native tools path and the build died with
-    # "/bin/sh: .../nativeswift/swift-compatibility-symbols: is a directory". Symlinks are still accepted, which is
-    # why there is no bare -type f.
-    BIN=""
-    for cand in "$W/b-macsw/bin/$t" $(find $W/b-macsw -name "$t" \( -type f -o -type l \) -perm -u+x 2>/dev/null); do
-      if [ -x "$cand" ] && [ ! -d "$cand" ]; then BIN="$cand"; break; fi
-    done
-    if [ -n "$BIN" ]; then
-      ln -sf "$BIN" "$NSW/$t"
+    if BIN=$(link_native_tool "$t" "$W/b-macsw" "$NSW"); then
       echo "=== native tool ready: $t -> $BIN"
     else
       MISSING="$MISSING $t"
