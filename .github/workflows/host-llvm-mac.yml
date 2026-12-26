@@ -1,0 +1,116 @@
+name: host-llvm-mac
+# Stage 1 of two. Builds host LLVM and Clang 6.2.4 for the macOS image that answered, from the Swift fork at the
+# pinned tag, and publishes the install as an artifact. Nothing else runs here.
+#
+# Why its own workflow: one job that had to build LLVM and then the frontend kept losing windows, because the first
+# half ate the second half's time on four cores, and a run that died in the frontend threw the LLVM build away. Here
+# a window spent on LLVM always produces a reusable install, whatever happens later, and stage 2
+# (syntax-on-arm64) starts at minute zero instead of minute ninety.
+#
+# The install is architecture-specific. An x86_64 LLVM install cannot be linked into an arm64 swift-frontend: the
+# exported targets carry absolute paths to static libraries built for one architecture, and the linker refuses the
+# mismatch. So stage 2 must run on an image of the same architecture, which is why the artifact name carries it
+# (swllvm-mac-arm64, swllvm-mac-x86_64) and why stage 2 checks the architecture of what it downloads before using it.
+#
+# A machine is a window, not a guarantee: the budget below stops the build while it can still publish, and the job
+# timeout is the platform's 6-hour cap minus a margin.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runner image to run on
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-14
+          - macos-15-intel
+      ninja_budget_b:
+        description: ninja budget in seconds for the host LLVM and Clang build
+        default: '10800'
+jobs:
+  host-llvm:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    env:
+      SWIFT_TAG: swift-6.2.4-RELEASE
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Header
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "== start $(date -u) on image ${{ inputs.runner }}"
+          uname -a
+          echo "ARCH=$(uname -m)" >> "$GITHUB_ENV"
+          echo "arch: $(uname -m)  cpus: $(sysctl -n hw.ncpu 2>/dev/null || echo '?')"
+          sw_vers
+          df -h "$HOME" | tail -1
+          echo "budget: ninja_budget_b=${{ inputs.ninja_budget_b }}s"
+
+      - name: Preconditions and sources
+        shell: bash
+        run: |
+          set -uo pipefail
+          START=$(date +%s)
+          which ninja cmake >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install --force-bottle ninja cmake
+          # No brew install of ccache: this image has no ccache bottle, so brew builds llvm from source as a
+          # ccache dependency and eats the whole window before the real work starts (run 51852699107 sat in that
+          # for 85 minutes). ccache stays optional everywhere it is used.
+          command -v ccache >/dev/null || echo "no ccache on this image, building without it"
+          mkdir -p "$HOME/sw"
+          clone () {  # clone <dir> <url> <branch>
+            if [ -d "$HOME/sw/$1/.git" ]; then echo "== $1 already present"; return 0; fi
+            local t0=$SECONDS
+            git clone -q --depth 1 --branch "$3" "$2" "$HOME/sw/$1" || { echo "FAIL: cannot clone $1 at $3"; return 1; }
+            echo "clone $1 took $((SECONDS - t0))s"
+          }
+          clone llvm-project https://github.com/swiftlang/llvm-project.git "$SWIFT_TAG" || exit 1
+          clone swift https://github.com/swiftlang/swift.git "$SWIFT_TAG" || exit 1
+          echo "llvm-project: $(git -C "$HOME/sw/llvm-project" log -1 --oneline)"
+          echo "STAGE preconditions DURATION_SECONDS=$(( $(date +%s) - START ))"
+
+      - name: Host LLVM and Clang 6.2.4, from source
+        shell: bash
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/hostllvm.log") 2>&1
+          START=$(date +%s)
+          export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
+          NINJA_BUDGET_SEC=${{ inputs.ninja_budget_b }} bash tools/swift_llvm_mac.sh
+          RC=$?
+          echo "HOST_LLVM_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
+          echo "STAGE host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
+          if [ "$RC" = "124" ]; then
+            echo "DEADLINE: the host LLVM build was stopped by its own budget ninja_budget_b=${{ inputs.ninja_budget_b }}s after $(( $(date +%s) - START ))s; what it built is published below and the next dispatch sets its budget from this number."
+          fi
+          grep -E 'FATAL|FIND_PACKAGE_RC|DEADLINE_HIT|install size' hostllvm.log | tail -8 || true
+          if [ -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake ]; then
+            echo "HOST_LLVM_INSTALL_OK"
+            mkdir -p swllvm-mac
+            {
+              echo "arch=$(uname -m)"
+              echo "image=${{ inputs.runner }}"
+              echo "swift_tag=$SWIFT_TAG"
+              echo "llvm_project_commit=$(git -C "$HOME/sw/llvm-project" rev-parse HEAD 2>/dev/null || echo unknown)"
+              echo "built_at=$(date -u)"
+              echo "budget_seconds=${{ inputs.ninja_budget_b }}"
+              echo "build_seconds=$(( $(date +%s) - START ))"
+            } > swllvm-mac/pin.txt
+            cat swllvm-mac/pin.txt
+          else
+            echo "HOST_LLVM_INSTALL_MISSING"
+            exit 1
+          fi
+
+      - name: Publish the host LLVM install and its log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swllvm-mac-${{ env.ARCH }}
+          path: |
+            swllvm-mac
+            hostllvm.log
+          if-no-files-found: warn
+          retention-days: 14
