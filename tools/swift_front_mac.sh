@@ -195,24 +195,38 @@ if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
     exit 1
   fi
 fi
-# The build generates share/swift/compatibility-symbols by running the tool at $SWIFT_NATIVE_SWIFT_TOOLS_PATH, and the
-# released 6.2.4 toolchain does not ship that tool: tools/swift-compatibility-symbols/CMakeLists.txt declares it with
-# add_swift_host_tool (a C++ tool that does not use Swift) and then runs it from the native tools path. With a native
-# tools path set, CMake never falls back to the copy it just built. So build it here first and hand the build its own
-# tool. Run 51907684067 died at "[124/1118] FAILED: share/swift/compatibility-symbols ... /bin/sh:
-# .../nativeswift/swift-compatibility-symbols: No such file or directory" with NINJA_RC=127 for exactly this reason.
-echo "=== host tool the build runs from the native tools path: swift-compatibility-symbols"
+# The build runs several host tools straight out of $SWIFT_NATIVE_SWIFT_TOOLS_PATH, and the released 6.2.4 toolchain
+# ships none of them: the swift tree builds them itself (add_swift_host_tool in tools/) and, with a native tools path
+# set, CMake never falls back to the copies it just built. Two runs died one tool at a time: 51907684067 on
+# share/swift/compatibility-symbols, then 51918794340 on share/swift/diagnostics/generated with
+# "/bin/sh: .../nativeswift/swift-def-to-strings-converter: No such file or directory". So ask the build graph which
+# tools it wants from that directory, build exactly those targets, and put them there. Reserved names are skipped:
+# swiftc, swift and swift-frontend must stay pointed at the released compiler, which is what builds Swift-in-Swift.
+echo "=== host tools the build runs from the native tools path"
 SCT=$(date +%s)
-ninja -C $W/b-macsw swift-compatibility-symbols > $ROOT/compat-tool.log 2>&1
-COMPAT_RC=$?
-echo "COMPAT_TOOL_SECONDS=$(( $(date +%s) - SCT )) COMPAT_TOOL_RC=$COMPAT_RC"
-tail -5 $ROOT/compat-tool.log
-CT=$(find $W/b-macsw -name swift-compatibility-symbols -type f -perm -u+x 2>/dev/null | head -1)
-if [ "$COMPAT_RC" -eq 0 ] && [ -n "$CT" ]; then
-  ln -sf "$CT" "$NSW/swift-compatibility-symbols"
-  echo "=== native tools now carry the built tool: $CT"
-else
-  echo "WARN: swift-compatibility-symbols did not build; the frontend will fail when it generates share/swift/compatibility-symbols"
+NATIVE_USED=$(grep -oE "$NSW/[A-Za-z0-9_.+-]+" $W/b-macsw/build.ninja 2>/dev/null | sed "s|$NSW/||" | sort -u | tr '\n' ' ')
+echo "=== build.ninja asks for: ${NATIVE_USED:-<none>}"
+ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1 > $ROOT/graph-targets.txt
+TOBUILD=""
+for t in $NATIVE_USED; do
+  case "$t" in swiftc|swift|swift-frontend) echo "=== reserved, keeps the released compiler: $t"; continue ;; esac
+  if grep -qx "$t" $ROOT/graph-targets.txt; then TOBUILD="$TOBUILD $t"; fi
+done
+echo "=== of those, targets this tree builds: ${TOBUILD:-<none>}"
+if [ -n "$TOBUILD" ]; then
+  ninja -C $W/b-macsw $TOBUILD > $ROOT/native-tools.log 2>&1
+  NTRC=$?
+  echo "NATIVE_TOOLS_SECONDS=$(( $(date +%s) - SCT )) NATIVE_TOOLS_RC=$NTRC"
+  tail -8 $ROOT/native-tools.log
+  for t in $TOBUILD; do
+    BIN=$(find $W/b-macsw -name "$t" -type f -perm -u+x 2>/dev/null | head -1)
+    if [ -n "$BIN" ]; then
+      ln -sf "$BIN" "$NSW/$t"
+      echo "=== native tool ready: $t -> $BIN"
+    else
+      echo "WARN: $t was a target but no binary turned up in the build tree"
+    fi
+  done
 fi
 
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
