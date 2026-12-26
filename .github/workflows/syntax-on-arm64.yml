@@ -12,12 +12,18 @@ name: syntax-on-arm64
 # log, prints its own wall-clock duration, and publishes it, so a stage that hits its own deadline still leaves
 # behind what it built and a line saying which budget stopped it.
 #
-# Host LLVM and Clang are NOT built here by default. The official 6.2.4 toolchain that this job already downloads
-# ships LLVM and Clang of the same generation, built by the same project, including lib/cmake/llvm and
-# lib/cmake/clang, so the frontend configures against those and only the llvm-project source tree is used, for
-# LLVM_BUILD_MAIN_SRC_DIR and LLVM_BUILD_MAIN_INCLUDE_DIR. A preflight checks the packages and the tablegen tools
-# the build needs; if any is missing, or host_llvm_from_source is true, the stage falls back to building LLVM from
-# source with its own budget and says so in the log.
+# Stage 2 of two. The host LLVM and Clang install is NOT built here: it is downloaded from a host-llvm-mac run,
+# which builds it from source and publishes it as an artifact. That split is what stops a window being lost, because
+# a frontend window now starts at minute zero instead of minute ninety, and the LLVM build survives whatever happens
+# to the frontend.
+#
+# The install is architecture-specific: an x86_64 install cannot be linked into an arm64 frontend. So the artifact
+# name carries the architecture and the download is checked with `file` before it is used; a mismatch fails here,
+# loudly, instead of at link time.
+#
+# Measured 26 Dec (run 51866480772): the official swift.org 6.2.4 macOS pkg ships no LLVM development packages -
+# no lib/cmake/llvm, no lib/cmake/clang, no llvm/Config/llvm-config.h, no llvm-tblgen, no clang-tblgen. It supplies
+# the matching host swiftc and nothing else LLVM-shaped, so this file records that once instead of testing it again.
 #
 # sdk.zip is built here with build_sdk.sh and deliberately NOT uploaded: it contains Apple SDK files and must not
 # be redistributed from a public repo.
@@ -32,13 +38,9 @@ on:
           - macos-15
           - macos-14
           - macos-15-intel
-      host_llvm_from_source:
-        description: build host LLVM and Clang from source instead of using the official toolchain's own build
-        type: boolean
-        default: false
-      ninja_budget_b_source:
-        description: ninja budget in seconds for the from-source host LLVM and Clang stage, used only when that path runs
-        default: '3600'
+      stage1_run_id:
+        description: host-llvm-mac run to take the install from; empty means the newest published install for this architecture
+        default: ''
       ninja_budget_c:
         description: ninja budget in seconds for the frontend stage
         default: '12000'
@@ -62,7 +64,7 @@ jobs:
           xcodebuild -version
           sw_vers
           df -h "$HOME" | tail -1
-          echo "host LLVM: ${{ inputs.host_llvm_from_source }} (from-source budget ${{ inputs.ninja_budget_b_source }}s)"
+          echo "host LLVM install: stage 1 artifact ${{ inputs.stage1_run_id }}"
           echo "frontend budget: ${{ inputs.ninja_budget_c }}s"
 
       - name: Preconditions and sources
@@ -113,59 +115,63 @@ jobs:
           "$S" --version 2>&1 | head -2
           echo "HOST_SWIFTC=$S" >> "$GITHUB_ENV"
           echo "HOST_TC=$TC" >> "$GITHUB_ENV"
+          # Measured 26 Dec (run 51866480772): this pkg carries no lib/cmake/llvm, no lib/cmake/clang, no
+          # llvm/Config/llvm-config.h and no tablegen tools, so it cannot supply LLVM to the build. It supplies the
+          # matching host swiftc, which is what SwiftCompilerSources needs. LLVM comes from stage 1.
+          echo "note: the official pkg has no LLVM cmake packages; the host LLVM install comes from stage 1"
           echo "STAGE host-compiler DURATION_SECONDS=$(( $(date +%s) - START ))"
           echo "HOST_COMPILER_OK"
 
-      - name: "Host LLVM and Clang: the official toolchain's own build, or from source"
+      - name: Fetch the host LLVM install built by stage 1
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
-          exec > >(tee -a "$GITHUB_WORKSPACE/hostllvm.log") 2>&1
+          exec > >(tee -a "$GITHUB_WORKSPACE/stage1fetch.log") 2>&1
           START=$(date +%s)
-          export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
-          command -v ccache >/dev/null && { ccache -M 4G || true; ccache -z || true; }
-          U="$HOST_TC/usr"
-          MISSING=""
-          for f in lib/cmake/llvm/LLVMConfig.cmake lib/cmake/clang/ClangConfig.cmake \
-                   include/llvm/Config/llvm-config.h bin/llvm-tblgen bin/clang-tblgen; do
-            [ -e "$U/$f" ] && echo "present: $f" || MISSING="$MISSING $f"
-          done
-          echo "official toolchain usr: $U"
-          if [ "${{ inputs.host_llvm_from_source }}" = "true" ]; then
-            MODE=source
-            echo "MODE: from source, because host_llvm_from_source=true"
-          elif [ -z "$MISSING" ]; then
-            MODE=official
-            echo "MODE: the official toolchain's own LLVM and Clang, the same 6.2.4 generation as the frontend"
-          else
-            MODE=source
-            echo "MODE: from source, because the official toolchain does not satisfy the configure:"
-            echo "  missing:$MISSING"
-          fi
-          if [ "$MODE" = "official" ]; then
-            echo "LLVM package: $(grep -m1 -oE 'LLVM_PACKAGE_VERSION[^)]*' "$U/lib/cmake/llvm/LLVMConfig.cmake" || echo unknown)"
-            echo "clang resource include: $(ls -d "$U"/lib/clang/*/include 2>/dev/null | head -1)"
-            echo "HOST_LLVM_ROOT=$U" >> "$GITHUB_ENV"
-            echo "HOST_LLVM_MODE=official" >> "$GITHUB_ENV"
-          else
-            BUDGET=${{ inputs.ninja_budget_b_source }}
-            echo "budget: ninja_budget_b_source=${BUDGET}s"
-            NINJA_BUDGET_SEC=$BUDGET bash tools/swift_llvm_mac.sh
-            RC=$?
-            echo "HOST_LLVM_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
-            if [ "$RC" = "124" ]; then
-              echo "DEADLINE: the from-source LLVM stage was stopped by its own budget ninja_budget_b_source=${BUDGET}s after $(( $(date +%s) - START ))s; what it built is published below."
+          ARCH=$(uname -m)
+          NAME="swllvm-mac-$ARCH"
+          RUN_ID="${{ inputs.stage1_run_id }}"
+          ART_NAME="$NAME"
+          if [ -z "$RUN_ID" ]; then
+            # Artifact names are per-architecture, so the newest one for this arch is the install this build can
+            # actually link against. A run made before this split published the same install as "swllvm-mac".
+            RUN_ID=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=10" \
+              --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id' 2>/dev/null || true)
+            if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+              ART_NAME=swllvm-mac
+              RUN_ID=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=swllvm-mac&per_page=10" \
+                --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id' 2>/dev/null || true)
             fi
-            grep -E 'FATAL|FIND_PACKAGE_RC|DEADLINE_HIT|install size' hostllvm.log | tail -6 || true
-            if [ ! -f swllvm-mac/lib/cmake/llvm/LLVMConfig.cmake ]; then
-              echo "FAIL: the from-source LLVM stage produced no install"
-              echo "HOST_LLVM_MODE=failed" >> "$GITHUB_ENV"
-              exit 1
-            fi
-            echo "HOST_LLVM_ROOT=$GITHUB_WORKSPACE/swllvm-mac" >> "$GITHUB_ENV"
-            echo "HOST_LLVM_MODE=source" >> "$GITHUB_ENV"
           fi
-          echo "STAGE host-llvm mode=$MODE DURATION_SECONDS=$(( $(date +%s) - START ))"
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "FAIL: no host LLVM install published for $ARCH. Dispatch host-llvm-mac on an $ARCH image first."
+            exit 1
+          fi
+          echo "stage 1 run: $RUN_ID  artifact: $ART_NAME"
+          rm -rf hostllvm-art; mkdir -p hostllvm-art
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$ART_NAME" -D hostllvm-art \
+            || gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$NAME" -D hostllvm-art \
+            || { echo "FAIL: could not download artifact $ART_NAME from run $RUN_ID"; exit 1; }
+          CFG=$(find hostllvm-art -name LLVMConfig.cmake -path '*/lib/cmake/llvm/*' | head -1)
+          [ -n "$CFG" ] || { echo "FAIL: the artifact has no lib/cmake/llvm/LLVMConfig.cmake"; find hostllvm-art -maxdepth 3 | head -20; exit 1; }
+          ROOT=$(cd "$(dirname "$CFG")/../.." && pwd)
+          echo "host LLVM root: $ROOT"
+          [ -f "$ROOT/lib/cmake/clang/ClangConfig.cmake" ] || { echo "FAIL: the artifact has no ClangConfig.cmake"; exit 1; }
+          chmod +x "$ROOT"/bin/* 2>/dev/null || true
+          GOT_ARCH=$(file -b "$ROOT/bin/llvm-tblgen" 2>/dev/null | grep -oE 'arm64|x86_64' | head -1)
+          echo "artifact architecture: ${GOT_ARCH:-unknown}  this machine: $ARCH"
+          if [ "${GOT_ARCH:-}" != "$ARCH" ]; then
+            echo "FAIL: this install is ${GOT_ARCH:-unknown} and this machine is $ARCH; an LLVM install cannot be linked across architectures"
+            exit 1
+          fi
+          [ -f "$ROOT/pin.txt" ] && { echo "== the install says:"; cat "$ROOT/pin.txt"; }
+          "$ROOT/bin/llvm-tblgen" --version 2>&1 | head -2
+          echo "HOST_LLVM_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "HOST_LLVM_SOURCE_RUN=$RUN_ID" >> "$GITHUB_ENV"
+          echo "HOST_LLVM_ARTIFACT=$ART_NAME" >> "$GITHUB_ENV"
+          echo "STAGE fetch-host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
 
       - name: Checkpoint the ccache and the host LLVM install
         if: always()
@@ -175,17 +181,6 @@ jobs:
             ~/ccache-sw
             ~/sw
           key: syntax-${{ inputs.runner }}-ccache-${{ github.run_id }}-b
-
-      - name: Publish the host LLVM install and its log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: swllvm-mac
-          path: |
-            swllvm-mac
-            hostllvm.log
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: The frontend with SWIFT_BUILD_SWIFT_SYNTAX=ON and Swift-in-Swift ON
         shell: bash
@@ -201,7 +196,7 @@ jobs:
             bash tools/swift_front_mac.sh
           RC=$?
           echo "SYNTAX_BUILD_RC=$RC DURATION_SECONDS=$(( $(date +%s) - START ))"
-          echo "STAGE frontend mode=$HOST_LLVM_MODE DURATION_SECONDS=$(( $(date +%s) - START ))"
+          echo "STAGE frontend host_llvm_from_run=$HOST_LLVM_SOURCE_RUN DURATION_SECONDS=$(( $(date +%s) - START ))"
           if [ "$RC" = "124" ]; then
             echo "DEADLINE: the frontend stage was stopped by its own budget ninja_budget_c=${{ inputs.ninja_budget_c }}s after $(( $(date +%s) - START ))s; what it built is published below."
           fi
@@ -295,8 +290,8 @@ jobs:
             echo "| binary still contains \"ASTGen/SwiftParser is not supported\" | $STRING |"
             echo "| swift-log 1.18.0 Logging target rc | $RC |"
             echo "| image and arch this ran on | ${{ inputs.runner }} / $ARCH |"
-            echo "| host LLVM and Clang came from | ${HOST_LLVM_MODE:-unknown} |"
-            echo "| budgets | from-source host LLVM ${{ inputs.ninja_budget_b_source }}s, frontend ${{ inputs.ninja_budget_c }}s |"
+            echo "| host LLVM and Clang came from | stage 1 run ${HOST_LLVM_SOURCE_RUN:-unknown}, artifact ${HOST_LLVM_ARTIFACT:-unknown} |"
+            echo "| frontend budget | ${{ inputs.ninja_budget_c }}s |"
             echo ""
             if [ "$ARCH" != "arm64" ]; then
               echo "This ran on an x86_64 image. The answers above describe the compiler build, not the arm64 frontend we ship."
