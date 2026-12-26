@@ -207,26 +207,46 @@ SCT=$(date +%s)
 NATIVE_USED=$(grep -oE "$NSW/[A-Za-z0-9_.+-]+" $W/b-macsw/build.ninja 2>/dev/null | sed "s|$NSW/||" | sort -u | tr '\n' ' ')
 echo "=== build.ninja asks for: ${NATIVE_USED:-<none>}"
 ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1 > $ROOT/graph-targets.txt
-TOBUILD=""
+TOBUILD=""; DROPPED=""
 for t in $NATIVE_USED; do
   case "$t" in swiftc|swift|swift-frontend) echo "=== reserved, keeps the released compiler: $t"; continue ;; esac
-  if grep -qx "$t" $ROOT/graph-targets.txt; then TOBUILD="$TOBUILD $t"; fi
+  if grep -qx "$t" $ROOT/graph-targets.txt; then
+    TOBUILD="$TOBUILD $t"
+  else
+    # A name the build asks for that this tree does not build is not covered by anything. Say so: the silent
+    # version of this is what produced the compatibility-symbols and def-to-strings failures in the first place.
+    DROPPED="$DROPPED $t"
+    echo "WARN: build.ninja asks for $t but this tree has no such target; it keeps whatever is already in $NSW"
+  fi
 done
-echo "=== of those, targets this tree builds: ${TOBUILD:-<none>}"
+echo "=== of those, targets this tree builds: ${TOBUILD:-<none>}${DROPPED:+  dropped:${DROPPED}}"
 if [ -n "$TOBUILD" ]; then
-  ninja -C $W/b-macsw $TOBUILD > $ROOT/native-tools.log 2>&1
+  # Its own sub-budget, so a slow tool reports a DEADLINE line instead of the job timeout arriving with no line.
+  run_with_deadline "${NATIVE_TOOLS_BUDGET_SEC:-1800}" ninja -C $W/b-macsw $TOBUILD > $ROOT/native-tools.log 2>&1
   NTRC=$?
   echo "NATIVE_TOOLS_SECONDS=$(( $(date +%s) - SCT )) NATIVE_TOOLS_RC=$NTRC"
   tail -8 $ROOT/native-tools.log
+  if [ "$NTRC" -ne 0 ]; then
+    echo "FATAL the host tools the build runs from the native tools path did not build (RC=$NTRC);"
+    echo "FATAL stopping here rather than failing at the same missing tool eighteen minutes into the frontend"
+    exit 1
+  fi
+  MISSING=""
   for t in $TOBUILD; do
-    BIN=$(find $W/b-macsw -name "$t" -type f -perm -u+x 2>/dev/null | head -1)
+    # No -type f: that flag skips symlinks, which is exactly how the probe missed swiftc twice.
+    BIN=$(find $W/b-macsw -name "$t" -perm -u+x 2>/dev/null | head -1)
     if [ -n "$BIN" ]; then
       ln -sf "$BIN" "$NSW/$t"
       echo "=== native tool ready: $t -> $BIN"
     else
-      echo "WARN: $t was a target but no binary turned up in the build tree"
+      MISSING="$MISSING $t"
+      echo "WARN: $t was a target and built, but no binary turned up in the build tree"
     fi
   done
+  if [ -n "$MISSING" ]; then
+    echo "FATAL these tools were requested from the native tools path and are still not there:$MISSING"
+    exit 1
+  fi
 fi
 
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
