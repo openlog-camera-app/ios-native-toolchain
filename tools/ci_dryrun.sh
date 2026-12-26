@@ -92,6 +92,15 @@ run_head tools/cm_shots.sh 6
 run_head tools/macrepro.sh 6 "$T/nosuch.zip" "$T/nosuch-front" "$T/repro"
 run_head tools/macrepro_lldb.sh 6 "$T/nosuch.zip" "$T/nosuch-front" "$T/lldbrepro"
 
+say "== 7. the native-tools linker, against a fake tools tree"
+# Two stage-2 windows were lost to this linker: one to a symlinked tool being skipped (-type f), one to a directory
+# being linked in place of the binary. The fake tree carries all three shapes, so the test runs in seconds here.
+if bash "$ROOT/tools/swift_front_mac.sh" --self-test > "$T/selftest.txt" 2>&1; then
+  ok "$(tail -1 "$T/selftest.txt")"
+else
+  no "the native-tools linker self-test failed: $(tail -3 "$T/selftest.txt" | tr '\n' ' ')"
+fi
+
 say ""
 if [ "$FAIL" = 0 ]; then say "DRYRUN OK: the plumbing is sound"; else say "DRYRUN FAILED: see the FAIL lines above"; fi
 say "logs in $T"
