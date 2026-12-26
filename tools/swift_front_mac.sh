@@ -210,6 +210,8 @@ ninja -C $W/b-macsw -t targets all 2>/dev/null | cut -d: -f1 > $ROOT/graph-targe
 TOBUILD=""; DROPPED=""
 for t in $NATIVE_USED; do
   case "$t" in swiftc|swift|swift-frontend) echo "=== reserved, keeps the released compiler: $t"; continue ;; esac
+  # build.ninja also contains relative fragments such as "../.."; they are not tools and must not show up as drops.
+  case "$t" in .|..) continue ;; esac
   if grep -qx "$t" $ROOT/graph-targets.txt; then
     TOBUILD="$TOBUILD $t"
   else
@@ -233,8 +235,15 @@ if [ -n "$TOBUILD" ]; then
   fi
   MISSING=""
   for t in $TOBUILD; do
-    # No -type f: that flag skips symlinks, which is exactly how the probe missed swiftc twice.
-    BIN=$(find $W/b-macsw -name "$t" -perm -u+x 2>/dev/null | head -1)
+    # Prefer the build's own bin directory, then any executable match that is not a directory. A bare
+    # "find -name <tool>" also matches the tool's own build directory: run 52020089078 symlinked
+    # b-macsw/tools/swift-compatibility-symbols (a directory) into the native tools path and the build died with
+    # "/bin/sh: .../nativeswift/swift-compatibility-symbols: is a directory". Symlinks are still accepted, which is
+    # why there is no bare -type f.
+    BIN=""
+    for cand in "$W/b-macsw/bin/$t" $(find $W/b-macsw -name "$t" \( -type f -o -type l \) -perm -u+x 2>/dev/null); do
+      if [ -x "$cand" ] && [ ! -d "$cand" ]; then BIN="$cand"; break; fi
+    done
     if [ -n "$BIN" ]; then
       ln -sf "$BIN" "$NSW/$t"
       echo "=== native tool ready: $t -> $BIN"
