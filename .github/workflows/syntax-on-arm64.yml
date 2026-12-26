@@ -156,7 +156,7 @@ jobs:
             || { echo "FAIL: could not download artifact $ART_NAME from run $RUN_ID"; exit 1; }
           CFG=$(find hostllvm-art -name LLVMConfig.cmake -path '*/lib/cmake/llvm/*' | head -1)
           [ -n "$CFG" ] || { echo "FAIL: the artifact has no lib/cmake/llvm/LLVMConfig.cmake"; find hostllvm-art -maxdepth 3 | head -20; exit 1; }
-          ROOT=$(cd "$(dirname "$CFG")/../.." && pwd)
+          ROOT=$(cd "$(dirname "$CFG")/../../.." && pwd)   # .../lib/cmake/llvm -> the install root
           echo "host LLVM root: $ROOT"
           [ -f "$ROOT/lib/cmake/clang/ClangConfig.cmake" ] || { echo "FAIL: the artifact has no ClangConfig.cmake"; exit 1; }
           chmod +x "$ROOT"/bin/* 2>/dev/null || true
