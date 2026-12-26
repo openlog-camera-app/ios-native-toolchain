@@ -54,10 +54,14 @@ jobs:
           IMAGES="macos-15 macos-14 macos-15-intel"
           log() { echo "EVENT $1 at $(date -u) ${2:-}"; }
 
-          # One line per queued-or-running syntax-on-arm64 run: "<run id> <status>".
-          syntax_runs() {
-            gh run list --repo "$REPO" --workflow syntax-on-arm64.yml --limit 30 --json databaseId,status \
-              --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending") | "\(.databaseId) \(.status)"'
+          # One line per queued-or-running stage run: "<run id> <status>". Both stages count: host-llvm-mac builds
+          # the host LLVM install, syntax-on-arm64 builds the frontend, and a window spent on either is a window not
+          # to interrupt.
+          stage_runs() {
+            for wf in host-llvm-mac.yml syntax-on-arm64.yml; do
+              gh run list --repo "$REPO" --workflow "$wf" --limit 30 --json databaseId,status \
+                --jq '.[] | select(.status == "queued" or .status == "in_progress" or .status == "requested" or .status == "waiting" or .status == "pending") | "\(.databaseId) \(.status)"' || return 1
+            done
           }
           # The runner image a syntax run asked for, read from its job labels. "unknown" means leave it alone.
           run_image() {
@@ -72,16 +76,16 @@ jobs:
               break
             fi
 
-            if ! RUNS=$(syntax_runs 2>/dev/null); then
-              log warn "cannot list syntax-on-arm64 runs, retrying after the cycle"
+            if ! RUNS=$(stage_runs 2>/dev/null); then
+              log warn "cannot list stage runs, retrying after the cycle"
               sleep "${CYCLE_SECONDS}"
               continue
             fi
 
-            # A real attempt on a machine is the point: stop and let it have the whole window.
+            # A real attempt on a machine is the point, whichever stage it is: stop and let it have the whole window.
             INPROG=$(printf '%s\n' "$RUNS" | awk '$2 == "in_progress" {print $1}')
             if [ -n "$INPROG" ]; then
-              log stop "syntax-on-arm64 on a machine: $(echo $INPROG)"
+              log stop "a stage is on a machine: $(echo $INPROG)"
               break
             fi
             # Anything else listed there is queued without a machine.
