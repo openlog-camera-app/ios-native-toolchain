@@ -195,6 +195,26 @@ if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
     exit 1
   fi
 fi
+# The build generates share/swift/compatibility-symbols by running the tool at $SWIFT_NATIVE_SWIFT_TOOLS_PATH, and the
+# released 6.2.4 toolchain does not ship that tool: tools/swift-compatibility-symbols/CMakeLists.txt declares it with
+# add_swift_host_tool (a C++ tool that does not use Swift) and then runs it from the native tools path. With a native
+# tools path set, CMake never falls back to the copy it just built. So build it here first and hand the build its own
+# tool. Run 51907684067 died at "[124/1118] FAILED: share/swift/compatibility-symbols ... /bin/sh:
+# .../nativeswift/swift-compatibility-symbols: No such file or directory" with NINJA_RC=127 for exactly this reason.
+echo "=== host tool the build runs from the native tools path: swift-compatibility-symbols"
+SCT=$(date +%s)
+ninja -C $W/b-macsw swift-compatibility-symbols > $ROOT/compat-tool.log 2>&1
+COMPAT_RC=$?
+echo "COMPAT_TOOL_SECONDS=$(( $(date +%s) - SCT )) COMPAT_TOOL_RC=$COMPAT_RC"
+tail -5 $ROOT/compat-tool.log
+CT=$(find $W/b-macsw -name swift-compatibility-symbols -type f -perm -u+x 2>/dev/null | head -1)
+if [ "$COMPAT_RC" -eq 0 ] && [ -n "$CT" ]; then
+  ln -sf "$CT" "$NSW/swift-compatibility-symbols"
+  echo "=== native tools now carry the built tool: $CT"
+else
+  echo "WARN: swift-compatibility-symbols did not build; the frontend will fail when it generates share/swift/compatibility-symbols"
+fi
+
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
 echo "=== stage 2: build the host frontend"
 # Run 49975371487 failed in one second with "ninja: error: unknown target 'swiftc'". The driver target is not
