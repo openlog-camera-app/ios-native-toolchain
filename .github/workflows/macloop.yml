@@ -51,6 +51,9 @@ jobs:
           REPO="$GITHUB_REPOSITORY"
           START=$(date +%s)
           N=0
+          # A loop that runs but dispatches nothing looks like progress and is worse than no loop. Two dispatch
+          # failures in a row end the job non-zero instead of idling until the budget runs out.
+          FAILS=0
           IMAGES="macos-15 macos-14 macos-15-intel"
           STAGE1=host-llvm-mac.yml
           STAGE2=syntax-on-arm64.yml
@@ -105,14 +108,31 @@ jobs:
               log keep-stage1 "id=$id image=$img protected: not cancelled, and that image is not probed"
             done
 
-            if ! gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status > /tmp/probes.json 2>/dev/null; then
+            if ! gh run list --repo "$REPO" --workflow macprobe-arm64.yml --limit 50 --json databaseId,status,createdAt > /tmp/probes.json 2>/dev/null; then
               log warn "cannot list probes, retrying after the cycle"
               sleep "${CYCLE_SECONDS}"
               continue
             fi
-            RUNNING=$(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(sum(1 for r in d if r['status']=='in_progress'))")
-            if [ "$RUNNING" -gt 0 ]; then
-              log probe-on-a-machine "waiting for it to hand over"
+            # A probe on a machine is normally worth waiting for. A probe that has been on a machine far past its own
+            # 20-minute job timeout is not: on 26 Dec run 51914939882 sat in pkgutil --expand-full for two hours with
+            # GitHub never enforcing that timeout, and this loop spent the whole time waiting for a handover that
+            # could not come. Cancel it, log it, and let the next cycle dispatch a fresh one.
+            RUNNING_JSON=$(python3 -c "import json,datetime;d=json.load(open('/tmp/probes.json'));now=datetime.datetime.now(datetime.timezone.utc);run=[r for r in d if r['status']=='in_progress'];age=max([int((now-datetime.datetime.fromisoformat(r['createdAt'].replace('Z','+00:00'))).total_seconds()/60) for r in run]+[0]);print(len(run),age)")
+            RUNNING=$(echo $RUNNING_JSON | cut -d" " -f1)
+            RUN_AGE=$(echo $RUNNING_JSON | cut -d" " -f2)
+            if [ "${RUNNING:-0}" -gt 0 ]; then
+              if [ "${RUN_AGE:-0}" -ge 45 ]; then
+                for id in $(python3 -c "import json;d=json.load(open('/tmp/probes.json'));print(' '.join(str(r['databaseId']) for r in d if r['status']=='in_progress'))"); do
+                  if gh run cancel "$id" --repo "$REPO"; then
+                    log cancel-hung-probe "id=$id age=${RUN_AGE}m"
+                  else
+                    log warn "could not cancel hung probe $id age=${RUN_AGE}m"
+                  fi
+                done
+                sleep 30
+                continue
+              fi
+              log probe-on-a-machine "waiting for it to hand over age=${RUN_AGE}m"
               sleep 60
               continue
             fi
@@ -169,11 +189,17 @@ jobs:
               break
             fi
 
-            if gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main -f runner="$IMG"; then
+            if DISP_ERR=$(gh workflow run macprobe-arm64.yml --repo "$REPO" --ref main -f runner="$IMG" 2>&1); then
               N=$((N+1))
+              FAILS=0
               log dispatch "probe=$N image=$IMG elapsed=${ELAPSED}s"
             else
-              log warn "probe dispatch failed image=$IMG"
+              FAILS=$((FAILS+1))
+              log dispatch-failed "image=$IMG fails=$FAILS stderr=$(printf '%s' "$DISP_ERR" | tr '\n' ' ' | head -c 400)"
+              if [ "$FAILS" -ge 2 ]; then
+                log stop "two probe dispatches in a row failed; exiting non-zero"
+                exit 1
+              fi
             fi
             sleep "${CYCLE_SECONDS}"
           done
