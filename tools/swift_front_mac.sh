@@ -50,7 +50,16 @@ HOST_SWIFTC=${HOST_SWIFTC:-$(xcrun -f swiftc)}
 # build needs one on its native-tools path. Without it the configure dies in AddSwift.cmake:472
 # (get_filename_component with an empty argument) from _add_swift_runtime_link_flags. Point the build at the same
 # compiler that builds SwiftCompilerSources.
+# The native-tools directory mirrors the host toolchain's own bin, so every tool the build looks for there exists.
+# swift-compatibility-symbols was the one that bit: run 51895240863 configured and started building SwiftSyntax,
+# then died on "/bin/sh: .../nativeswift/swift-compatibility-symbols: No such file or directory" because this
+# directory held only three symlinks. HOST_SWIFTC still decides which compiler builds the Swift sources.
+TOOLBIN=$(cd "$(dirname "$HOST_SWIFTC")" 2>/dev/null && pwd)
 NSW=$W/nativeswift; mkdir -p "$NSW"
+if [ -n "${TOOLBIN:-}" ] && [ -d "$TOOLBIN" ]; then
+  for f in "$TOOLBIN"/*; do [ -x "$f" ] && ln -sf "$f" "$NSW/$(basename "$f")"; done
+  echo "=== native tools mirrored from $TOOLBIN: $(ls "$NSW" | wc -l | tr -d ' ') entries"
+fi
 for t in swiftc swift-frontend swift; do ln -sf "$HOST_SWIFTC" "$NSW/$t" 2>/dev/null || true; done
 echo "=== native swift tools: $NSW -> $HOST_SWIFTC"
 "$NSW/swiftc" --version 2>&1 | head -2
