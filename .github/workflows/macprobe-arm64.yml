@@ -39,6 +39,10 @@ jobs:
           xcodebuild -version
           sw_vers
       - name: the official 6.2.4 toolchain
+        # The job-level 20-minute timeout was not enforced when a runner wedged on 26 Dec (run 51914939882 sat in
+        # pkgutil --expand-full for two hours). Bound the expansion ourselves as well, so a stuck machine is dropped
+        # by the step rather than holding the probe.
+        timeout-minutes: 15
         shell: bash
         run: |
           set -uo pipefail
@@ -49,8 +53,18 @@ jobs:
           BYTES=$(stat -f%z "$RUNNER_TEMP/host.pkg" 2>/dev/null || echo 0)
           echo "curl rc=$RC bytes=$BYTES seconds=$(( $(date +%s) - START ))"
           if [ "$RC" != 0 ]; then echo "FAIL: cannot download the official 6.2.4 pkg"; exit 1; fi
-          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg"
-          echo "pkgutil rc=$?"
+          # The download finished in 40 seconds on that run; the expansion is what never returned. 450 seconds is
+          # several times what a healthy machine takes (~2 minutes).
+          pkgutil --expand-full "$RUNNER_TEMP/host.pkg" "$RUNNER_TEMP/host-pkg" & PK=$!
+          for i in $(seq 1 90); do kill -0 $PK 2>/dev/null || break; sleep 5; done
+          if kill -0 $PK 2>/dev/null; then
+            echo "FAIL: pkgutil --expand-full still running after 450s; killing it and failing this probe"
+            kill -9 $PK 2>/dev/null || true
+            exit 1
+          fi
+          wait $PK; PKRC=$?
+          echo "pkgutil rc=$PKRC"
+          if [ "$PKRC" != 0 ]; then echo "FAIL: pkgutil --expand-full failed"; exit 1; fi
           # swiftc in this pkg is a symlink, so -type f finds nothing. That is what killed run 51904315203:
           # "FAIL: no swiftc inside the official pkg" right after curl rc=0 (1727023063 bytes) and pkgutil rc=0.
           # The stage workflows already search without -type f; this copy never got that fix.
