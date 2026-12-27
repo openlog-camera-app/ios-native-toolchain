@@ -317,51 +317,77 @@ else
   echo "MODULEMAP_SHA256=none (no module.modulemap at $OUT/include)"
 fi
 echo "=== probe: build SwiftCompilerSources/AST.o alone before the full frontend"
-# Run 52027554776 spent 17 minutes and died on this object with
-#   iterator_range.h:43:13: error: field has incomplete type 'clang::DeclContext::all_lookups_iterator'
-#   note: in instantiation of template class 'llvm::iterator_range<clang::DeclContext::all_lookups_iterator>' requested
-#         at swift/Basic/LLVM.h:63:39, which is Swift's own forward declaration of iterator_range
-# That note is an importer-side instantiation, not a C++ use of lookups_range: the importer asks for the complete
-# type of a typedef whose iterator is only forward-declared in the header it imported. clang/AST/module.modulemap is
-# an umbrella module over clang/AST, so with the map on the include path importing DeclBase.h also pulls in
-# DeclLookups.h and DeclContextInternals.h and both iterators are complete. The map is installed by the step that
-# fetches this install and logged as MODULEMAP_INSTALLED.
+# Run 52027554776 died on this object with iterator_range.h:43 "field has incomplete type
+# 'clang::DeclContext::all_lookups_iterator'", and the note pointed at swift/Basic/LLVM.h:63, Swift's own forward
+# declaration of iterator_range - an importer-side instantiation. Run #13 installed clang's full module map: that
+# error disappeared, and clang's own Clang_Basic module tree failed instead (AttrKinds.h imported from inside a
+# namespace, TokenKinds.def cycling back into Clang_Basic). So stage 2 now writes a narrow map with three explicit
+# headers and no umbrella. This probe answers three ways in one window, minutes each, and stops unless arm 1 or
+# arm 2 actually compiled the object:
+#   arm map             the narrow map as committed;
+#   arm patched-header  no map, and the install's clang/AST/DeclBase.h includes clang/AST/DeclLookups.h right
+#                       after its guard, so the definition is visible without any explicit module competing;
+#   arm force-include   no map, the same include passed as a force-include flag.
 SCS_T0=$(date +%s)
 ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-probe.log 2>&1
 SCS_RC=$?
 echo "SCS_PROBE_SECONDS=$(( $(date +%s) - SCS_T0 )) SCS_PROBE_RC=$SCS_RC"
 grep -E 'error:' $ROOT/scs-probe.log | head -10
 tail -3 $ROOT/scs-probe.log
-FIX_INCLUDE=""
+echo "ARM map RC=$SCS_RC FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-probe.log | cut -c1-220)"
+WINNER=""
 if [ "$SCS_RC" -eq 0 ]; then
-  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with the module map installed; going on to the frontend"
+  WINNER=map
+  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with the narrow module map; going on to the frontend"
 else
-  echo "AST_PROBE_FAILED: the module map alone did not make SwiftCompilerSources/AST.o compile"
-  # Second and third answers on the same object in the same minute: re-run the build's own command for that object
-  # with one extra force-include, so the flags are the real ones and not a hand-written approximation.
+  echo "AST_PROBE_FAILED: the narrow module map alone did not make SwiftCompilerSources/AST.o compile"
   SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
-  if [ -n "$SCS_CMD" ]; then
-    for H in clang/AST/DeclLookups.h clang/AST/DeclContextInternals.h; do
-      TAG=$(echo "$H" | tr '/.' '__')
-      echo "=== probe with force-include: $H"
-      P_T0=$(date +%s)
-      sh -c "$SCS_CMD -Xcc -include -Xcc $H" > $ROOT/scs-probe-$TAG.log 2>&1
-      P_RC=$?
-      echo "SCS_PROBE_INCLUDE_SECONDS=$(( $(date +%s) - P_T0 )) SCS_PROBE_INCLUDE_RC=$P_RC HEADER=$H"
-      grep -E 'error:' $ROOT/scs-probe-$TAG.log | head -5
-      tail -2 $ROOT/scs-probe-$TAG.log
-      if [ "$P_RC" -eq 0 ]; then
-        echo "FIX_CANDIDATE: -Xcc -include -Xcc $H makes SwiftCompilerSources/AST.o compile"
-        [ -n "$FIX_INCLUDE" ] || FIX_INCLUDE="$H"
-      fi
-    done
+  if [ -z "$SCS_CMD" ]; then
+    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so arms 2 and 3 were skipped"
   else
-    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so the force-include probes were skipped"
+    # Arms 2 and 3 are "no map at all", so move the map out of the include root for them. The install is fetched
+    # fresh from the artifact on every run, so nothing here can leak into a later run.
+    MM="$OUT/include/module.modulemap"
+    if [ -f "$MM" ]; then
+      mv "$MM" "$ROOT/module.modulemap.arm1"
+      echo "MODULEMAP_MOVED path=$MM -> $ROOT/module.modulemap.arm1 (arms 2 and 3 run with no module map)"
+    fi
+    # Arm 2 patches an installed header. Keep the pristine copy outside the include tree, log exactly what was
+    # inserted and where, and restore it before arm 3 so arm 3 sees the header the tag produced.
+    DB="$OUT/include/clang/AST/DeclBase.h"
+    cp "$DB" "$ROOT/DeclBase.h.pristine" && echo "HEADERPATCH_PRISTINE copy=$ROOT/DeclBase.h.pristine source=$DB"
+    awk '{print} /^#define .*_H$/ && !done {print "#include \"clang/AST/DeclLookups.h\""; done=1}' \
+      "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
+    echo "HEADERPATCH_INSERTED path=$DB where=right_after_the_include_guard text=#include \"clang/AST/DeclLookups.h\""
+    grep -n -m2 'DeclLookups.h' "$DB" | head -2
+    T2=$(date +%s)
+    sh -c "$SCS_CMD" > $ROOT/scs-arm-patched.log 2>&1
+    RC2=$?
+    echo "ARM patched-header RC=$RC2 SECONDS=$(( $(date +%s) - T2 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-patched.log | cut -c1-220)"
+    grep -E 'error:' $ROOT/scs-arm-patched.log | head -5
+    if [ "$RC2" -eq 0 ]; then
+      WINNER=patched-header
+      echo "AST_PROBE_OK_PATCHED: the patched DeclBase.h makes SwiftCompilerSources/AST.o compile; the patch stays for the frontend in this run only"
+    else
+      if [ -f "$ROOT/DeclBase.h.pristine" ]; then
+        cp "$ROOT/DeclBase.h.pristine" "$DB"
+        echo "HEADERPATCH_RESTORED path=$DB (arm 3 runs against the header the tag produced)"
+      fi
+      T3=$(date +%s)
+      sh -c "$SCS_CMD -Xcc -include -Xcc clang/AST/DeclLookups.h" > $ROOT/scs-arm-forceinclude.log 2>&1
+      RC3=$?
+      echo "ARM force-include RC=$RC3 SECONDS=$(( $(date +%s) - T3 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-forceinclude.log | cut -c1-220)"
+      grep -E 'error:' $ROOT/scs-arm-forceinclude.log | head -5
+      if [ "$RC3" -eq 0 ]; then
+        echo "FIX_CANDIDATE: -Xcc -include -Xcc clang/AST/DeclLookups.h makes SwiftCompilerSources/AST.o compile"
+      fi
+    fi
   fi
-  # The force-include is a per-compilation flag, and this build also compiles SwiftSyntax and the standard library,
-  # where a clang header path does not resolve; a global flag would break those compilations for a different reason.
-  # So the window reports the answers and stops here, and applying the candidate is the next one-variable change.
-  echo "STOP_AFTER_PROBES: FIX_INCLUDE=${FIX_INCLUDE:-none}"
+fi
+if [ -n "$WINNER" ]; then
+  echo "ARM_WINNER=$WINNER"
+else
+  echo "STOP_AFTER_PROBES: no arm compiled SwiftCompilerSources/AST.o"
   echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
   echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
   exit 1
