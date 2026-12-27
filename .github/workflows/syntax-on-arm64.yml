@@ -172,19 +172,29 @@ jobs:
           echo "HOST_LLVM_SOURCE_RUN=$RUN_ID" >> "$GITHUB_ENV"
           echo "HOST_LLVM_ARTIFACT=$ART_NAME" >> "$GITHUB_ENV"
           # clang's install rules install only include/clang and include/clang-c, so a plain LLVM install carries no
-          # module map. The importer needs one: clang/include/module.modulemap is an umbrella module over clang/AST,
-          # and without it importing clang/AST/DeclBase.h leaves DeclContext::all_lookups_iterator incomplete, which
-          # is the iterator_range.h:43 error from run 52027554776. Copy it from the pinned clone into the include root
-          # and log what landed there.
-          MM_SRC="$HOME/sw/llvm-project/clang/include/module.modulemap"
-          if [ ! -f "$MM_SRC" ]; then
-            echo "FAIL: no clang module map in the llvm-project clone at $MM_SRC"
-            exit 1
-          fi
-          cp "$MM_SRC" "$ROOT/include/module.modulemap"
-          echo "MODULEMAP_INSTALLED path=$ROOT/include/module.modulemap sha256=$(shasum -a 256 "$ROOT/include/module.modulemap" | cut -d' ' -f1) lines=$(wc -l < "$ROOT/include/module.modulemap" | tr -d ' ') source=$MM_SRC"
-          for d in clang/AST clang/Basic clang/Analysis clang-c; do
-            if [ -d "$ROOT/include/$d" ]; then echo "MODULEMAP_UMBRELLA present $d"; else echo "MODULEMAP_UMBRELLA missing $d"; fi
+          # module map, and run 52027554776 showed what that costs: importing clang/AST/DeclBase.h leaves
+          # DeclContext::all_lookups_iterator incomplete, so the importer instantiates iterator_range over it and
+          # iterator_range.h:43 says "field has incomplete type". clang's own map fixes that but drags in Clang_Basic,
+          # whose .def files are declared as textual-header submodules that cannot be imported from inside a
+          # namespace, and whose TokenKinds.def cycles back into Clang_Basic - that is what run #13 died on. So
+          # declare a module for the three AST headers only, and leave clang/Basic outside any module, where its
+          # .def files are ordinary includes.
+          MM="$ROOT/include/module.modulemap"
+          cat > "$MM" <<'MMAP'
+          module Clang_AST_Iterators {
+            requires cplusplus
+            header "clang/AST/DeclBase.h"
+            header "clang/AST/DeclLookups.h"
+            header "clang/AST/DeclContextInternals.h"
+            export *
+          }
+          MMAP
+          echo "MODULEMAP_INSTALLED path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ') source=custom-clang-ast-iterators"
+          echo "MODULEMAP_CONTENTS_BEGIN"
+          cat "$MM"
+          echo "MODULEMAP_CONTENTS_END"
+          for h in clang/AST/DeclBase.h clang/AST/DeclLookups.h clang/AST/DeclContextInternals.h; do
+            if [ -f "$ROOT/include/$h" ]; then echo "MODULEMAP_HEADER present $h"; else echo "MODULEMAP_HEADER missing $h"; fi
           done
           echo "STAGE fetch-host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
 
