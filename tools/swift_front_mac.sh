@@ -303,29 +303,44 @@ fi
 # window on that again: print which clang headers this install actually has, and build the single object that failed.
 # One object costs about a minute; the full frontend costs twenty.
 echo "=== header audit: $OUT/include"
-for h in clang/AST/DeclLookups.h clang/AST/DeclBase.h clang/AST/DeclContext.h clang/AST/DeclContextInternals.h \
-         clang/module.modulemap clang/AST/module.modulemap llvm/ADT/iterator_range.h llvm/Config/config.h; do
+for h in clang/AST/DeclLookups.h clang/AST/DeclBase.h clang/AST/DeclContextInternals.h \
+         module.modulemap clang/AST/module.modulemap llvm/ADT/iterator_range.h llvm/Config/config.h; do
   if [ -f "$OUT/include/$h" ]; then echo "HEADER present $h"; else echo "HEADER missing $h"; fi
 done
 echo "HEADER_CLANG_AST_COUNT=$(ls "$OUT/include/clang/AST" 2>/dev/null | wc -l | tr -d ' ')"
+# clang ships clang/include/module.modulemap, an umbrella map over clang/AST. clang's own install rules install only
+# include/clang and include/clang-c, so a plain LLVM install has no map; stage 2 puts it at the include root, where
+# the importer looks for it. Print which map this install actually has, with its hash, so the log carries it.
+if [ -f "$OUT/include/module.modulemap" ]; then
+  echo "MODULEMAP_SHA256=$(shasum -a 256 "$OUT/include/module.modulemap" | cut -d' ' -f1) lines=$(wc -l < "$OUT/include/module.modulemap" | tr -d ' ')"
+else
+  echo "MODULEMAP_SHA256=none (no module.modulemap at $OUT/include)"
+fi
 echo "=== probe: build SwiftCompilerSources/AST.o alone before the full frontend"
+# Run 52027554776 spent 17 minutes and died on this object with
+#   iterator_range.h:43:13: error: field has incomplete type 'clang::DeclContext::all_lookups_iterator'
+#   note: in instantiation of template class 'llvm::iterator_range<clang::DeclContext::all_lookups_iterator>' requested
+#         at swift/Basic/LLVM.h:63:39, which is Swift's own forward declaration of iterator_range
+# That note is an importer-side instantiation, not a C++ use of lookups_range: the importer asks for the complete
+# type of a typedef whose iterator is only forward-declared in the header it imported. clang/AST/module.modulemap is
+# an umbrella module over clang/AST, so with the map on the include path importing DeclBase.h also pulls in
+# DeclLookups.h and DeclContextInternals.h and both iterators are complete. The map is installed by the step that
+# fetches this install and logged as MODULEMAP_INSTALLED.
 SCS_T0=$(date +%s)
 ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-probe.log 2>&1
 SCS_RC=$?
 echo "SCS_PROBE_SECONDS=$(( $(date +%s) - SCS_T0 )) SCS_PROBE_RC=$SCS_RC"
 grep -E 'error:' $ROOT/scs-probe.log | head -10
 tail -3 $ROOT/scs-probe.log
-# Second answer on the same object, same minute: all_lookups_iterator is defined in clang/AST/DeclContextInternals.h
-# and only forward-declared elsewhere, so if the definition is present but never pulled in, force-including it should
-# make the object compile. Re-run the build's own command for that object with the extra -Xcc flags, so the flags are
-# the real ones and not a hand-written approximation.
-if [ "$SCS_RC" -ne 0 ]; then
+FIX_INCLUDE=""
+if [ "$SCS_RC" -eq 0 ]; then
+  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with the module map installed; going on to the frontend"
+else
+  echo "AST_PROBE_FAILED: the module map alone did not make SwiftCompilerSources/AST.o compile"
+  # Second and third answers on the same object in the same minute: re-run the build's own command for that object
+  # with one extra force-include, so the flags are the real ones and not a hand-written approximation.
   SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
   if [ -n "$SCS_CMD" ]; then
-    # Both iterator types the error names are defined in clang/AST/DeclLookups.h at this tag (line 28), and
-    # clang/AST/DeclBase.h only forward-declares them before typedefing llvm::iterator_range over them. So the
-    # question is whether the definition is merely never reached. Try the header that defines it first, then the
-    # internals header that DeclLookups.h itself includes, and report both.
     for H in clang/AST/DeclLookups.h clang/AST/DeclContextInternals.h; do
       TAG=$(echo "$H" | tr '/.' '__')
       echo "=== probe with force-include: $H"
@@ -337,11 +352,16 @@ if [ "$SCS_RC" -ne 0 ]; then
       tail -2 $ROOT/scs-probe-$TAG.log
       if [ "$P_RC" -eq 0 ]; then
         echo "FIX_CANDIDATE: -Xcc -include -Xcc $H makes SwiftCompilerSources/AST.o compile"
+        [ -n "$FIX_INCLUDE" ] || FIX_INCLUDE="$H"
       fi
     done
   else
     echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so the force-include probes were skipped"
   fi
+  # The force-include is a per-compilation flag, and this build also compiles SwiftSyntax and the standard library,
+  # where a clang header path does not resolve; a global flag would break those compilations for a different reason.
+  # So the window reports the answers and stops here, and applying the candidate is the next one-variable change.
+  echo "STOP_AFTER_PROBES: FIX_INCLUDE=${FIX_INCLUDE:-none}"
   echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
   echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
   exit 1
