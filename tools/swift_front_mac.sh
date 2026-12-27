@@ -315,7 +315,26 @@ SCS_RC=$?
 echo "SCS_PROBE_SECONDS=$(( $(date +%s) - SCS_T0 )) SCS_PROBE_RC=$SCS_RC"
 grep -E 'error:' $ROOT/scs-probe.log | head -10
 tail -3 $ROOT/scs-probe.log
+# Second answer on the same object, same minute: all_lookups_iterator is defined in clang/AST/DeclContextInternals.h
+# and only forward-declared elsewhere, so if the definition is present but never pulled in, force-including it should
+# make the object compile. Re-run the build's own command for that object with the extra -Xcc flags, so the flags are
+# the real ones and not a hand-written approximation.
 if [ "$SCS_RC" -ne 0 ]; then
+  SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
+  if [ -n "$SCS_CMD" ]; then
+    echo "=== probe 2: same object with clang/AST/DeclContextInternals.h force-included"
+    SCS2_T0=$(date +%s)
+    sh -c "$SCS_CMD -Xcc -include -Xcc clang/AST/DeclContextInternals.h" > $ROOT/scs-probe2.log 2>&1
+    SCS2_RC=$?
+    echo "SCS_PROBE_INCLUDE_SECONDS=$(( $(date +%s) - SCS2_T0 )) SCS_PROBE_INCLUDE_RC=$SCS2_RC"
+    grep -E 'error:' $ROOT/scs-probe2.log | head -10
+    tail -3 $ROOT/scs-probe2.log
+    if [ "$SCS2_RC" -eq 0 ]; then
+      echo "=== the force-include makes that object compile: the definition is present but not reached"
+    fi
+  else
+    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so probe 2 was skipped"
+  fi
   echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
   echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
   exit 1
