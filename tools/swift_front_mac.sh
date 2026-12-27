@@ -327,61 +327,74 @@ echo "=== probe: build SwiftCompilerSources/AST.o alone before the full frontend
 #        a DeclLookups.h include right after DeclBase.h's guard gave "member access into incomplete type
 #        'const ValueDecl'" in Expr.h, because it is parsed before DeclBase.h has declared anything; the
 #        force-include aborted the compiler (rc=134) and is dropped here as uninformative.
-# This probe runs three arms, each differing from its neighbour by one thing, and tails every arm's log so a crash
-# is quoted rather than counted:
-#   arm patched-top    no map, DeclLookups.h included right after DeclBase.h's guard - the control that failed in
-#                      #14, kept so the same error is shown against the same build;
-#   arm patched-end    no map, the same include immediately before DeclBase.h's final #endif, after every
-#                      declaration in the file exists;
-#   arm umbrella       clang's own Clang_AST umbrella module, with Clang_Basic deliberately left out, and the
-#                      header the tag produced - the one shape where no AST header is parsed twice.
-SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
+# #15 lost its arms to a mistake in this script: the single-object arms were run without the plain ninja build that
+# primes the Swift module dependencies, so every arm died on "no such module 'Basic'" before it reached a header.
+# The plain build below is that priming step and it is also the first arm. Every arm tails its own log so a crash is
+# quoted rather than counted.
+#   arm map           the narrow module map as committed;
+#   arm patched-top   no map, DeclLookups.h right after DeclBase.h's guard - the control that failed in #14;
+#   arm patched-end   no map, the same include immediately before DeclBase.h's final #endif, after every
+#                     declaration in the file exists;
+#   arm umbrella      clang's own Clang_AST umbrella module, Clang_Basic deliberately left out, pristine header.
+SCS_T0=$(date +%s)
+ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-probe.log 2>&1
+SCS_RC=$?
+echo "SCS_PROBE_SECONDS=$(( $(date +%s) - SCS_T0 )) SCS_PROBE_RC=$SCS_RC"
+grep -E 'error:' $ROOT/scs-probe.log | head -10
+tail -3 $ROOT/scs-probe.log
+echo "ARM map RC=$SCS_RC SECONDS=$(( $(date +%s) - SCS_T0 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-probe.log | cut -c1-220)"
 DB="$OUT/include/clang/AST/DeclBase.h"
 MM="$OUT/include/module.modulemap"
 WINNER=""
-if [ -z "$SCS_CMD" ]; then
-  echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so the arms were skipped"
-  echo "STOP_AFTER_PROBES: no arm ran"
-  echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
-  exit 1
-fi
-cp "$DB" "$ROOT/DeclBase.h.pristine" && echo "HEADERPATCH_PRISTINE copy=$ROOT/DeclBase.h.pristine source=$DB"
-if [ -f "$MM" ]; then
-  mv "$MM" "$ROOT/module.modulemap.committed"
-  echo "MODULEMAP_MOVED path=$MM -> $ROOT/module.modulemap.committed (arms 1 and 2 run with no module map)"
-fi
+if [ "$SCS_RC" -eq 0 ]; then
+  WINNER=map
+  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with the narrow module map; going on to the frontend"
+else
+  echo "AST_PROBE_FAILED: the narrow module map alone did not make SwiftCompilerSources/AST.o compile"
+  SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
+  if [ -z "$SCS_CMD" ]; then
+    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so the remaining arms were skipped"
+    echo "STOP_AFTER_PROBES: no further arm ran"
+    echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
+    exit 1
+  fi
+  cp "$DB" "$ROOT/DeclBase.h.pristine" && echo "HEADERPATCH_PRISTINE copy=$ROOT/DeclBase.h.pristine source=$DB"
+  if [ -f "$MM" ]; then
+    mv "$MM" "$ROOT/module.modulemap.committed"
+    echo "MODULEMAP_MOVED path=$MM -> $ROOT/module.modulemap.committed (the remaining arms run with no module map)"
+  fi
 
-echo "=== arm patched-top: DeclLookups.h right after the guard"
-TOP=$(grep -n '^#define .*_H$' "$ROOT/DeclBase.h.pristine" | head -1 | cut -d: -f1)
-awk -v n="${TOP:-0}" 'NR==n{print "#include \"clang/AST/DeclLookups.h\""} {print}' "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
-echo "HEADERPATCH_INSERTED arm=patched-top path=$DB line=${TOP:-unknown} text=#include \"clang/AST/DeclLookups.h\""
-T1=$(date +%s)
-sh -c "$SCS_CMD" > $ROOT/scs-arm-top.log 2>&1
-RC1=$?
-echo "ARM patched-top RC=$RC1 SECONDS=$(( $(date +%s) - T1 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-top.log | cut -c1-220)"
-grep -E 'error:' $ROOT/scs-arm-top.log | head -5
-tail -3 $ROOT/scs-arm-top.log
-cp "$ROOT/DeclBase.h.pristine" "$DB" && echo "HEADERPATCH_RESTORED path=$DB (before arm patched-end)"
-if [ "$RC1" -eq 0 ]; then WINNER=patched-top; fi
+  echo "=== arm patched-top: DeclLookups.h right after the guard"
+  TOP=$(grep -n '^#define .*_H$' "$ROOT/DeclBase.h.pristine" | head -1 | cut -d: -f1)
+  awk -v n="${TOP:-0}" 'NR==n{print "#include \"clang/AST/DeclLookups.h\""} {print}' "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
+  echo "HEADERPATCH_INSERTED arm=patched-top path=$DB line=${TOP:-unknown} text=#include \"clang/AST/DeclLookups.h\""
+  T1=$(date +%s)
+  sh -c "$SCS_CMD" > $ROOT/scs-arm-top.log 2>&1
+  RC1=$?
+  echo "ARM patched-top RC=$RC1 SECONDS=$(( $(date +%s) - T1 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-top.log | cut -c1-220)"
+  grep -E 'error:' $ROOT/scs-arm-top.log | head -5
+  tail -3 $ROOT/scs-arm-top.log
+  cp "$ROOT/DeclBase.h.pristine" "$DB" && echo "HEADERPATCH_RESTORED path=$DB (before arm patched-end)"
+  if [ "$RC1" -eq 0 ]; then WINNER=patched-top; fi
 
-if [ -z "$WINNER" ]; then
-  echo "=== arm patched-end: DeclLookups.h before the final #endif"
-  LAST=$(grep -n '^#endif' "$ROOT/DeclBase.h.pristine" | tail -1 | cut -d: -f1)
-  awk -v n="${LAST:-0}" 'NR==n{print "#include \"clang/AST/DeclLookups.h\""} {print}' "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
-  echo "HEADERPATCH_INSERTED arm=patched-end path=$DB line=${LAST:-unknown} text=#include \"clang/AST/DeclLookups.h\""
-  T2=$(date +%s)
-  sh -c "$SCS_CMD" > $ROOT/scs-arm-end.log 2>&1
-  RC2=$?
-  echo "ARM patched-end RC=$RC2 SECONDS=$(( $(date +%s) - T2 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-end.log | cut -c1-220)"
-  grep -E 'error:' $ROOT/scs-arm-end.log | head -5
-  tail -3 $ROOT/scs-arm-end.log
-  cp "$ROOT/DeclBase.h.pristine" "$DB" && echo "HEADERPATCH_RESTORED path=$DB (before arm umbrella)"
-  if [ "$RC2" -eq 0 ]; then WINNER=patched-end; fi
-fi
+  if [ -z "$WINNER" ]; then
+    echo "=== arm patched-end: DeclLookups.h before the final #endif"
+    LAST=$(grep -n '^#endif' "$ROOT/DeclBase.h.pristine" | tail -1 | cut -d: -f1)
+    awk -v n="${LAST:-0}" 'NR==n{print "#include \"clang/AST/DeclLookups.h\""} {print}' "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
+    echo "HEADERPATCH_INSERTED arm=patched-end path=$DB line=${LAST:-unknown} text=#include \"clang/AST/DeclLookups.h\""
+    T2=$(date +%s)
+    sh -c "$SCS_CMD" > $ROOT/scs-arm-end.log 2>&1
+    RC2=$?
+    echo "ARM patched-end RC=$RC2 SECONDS=$(( $(date +%s) - T2 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-end.log | cut -c1-220)"
+    grep -E 'error:' $ROOT/scs-arm-end.log | head -5
+    tail -3 $ROOT/scs-arm-end.log
+    cp "$ROOT/DeclBase.h.pristine" "$DB" && echo "HEADERPATCH_RESTORED path=$DB (before arm umbrella)"
+    if [ "$RC2" -eq 0 ]; then WINNER=patched-end; fi
+  fi
 
-if [ -z "$WINNER" ]; then
-  echo "=== arm umbrella: clang's own Clang_AST module, no Clang_Basic"
-  cat > "$MM" <<'UMMAP'
+  if [ -z "$WINNER" ]; then
+    echo "=== arm umbrella: clang's own Clang_AST module, no Clang_Basic"
+    cat > "$MM" <<'UMMAP'
 module Clang_AST {
   requires cplusplus
   umbrella "clang/AST"
@@ -394,14 +407,15 @@ module Clang_AST {
   module * { export * }
 }
 UMMAP
-  echo "MODULEMAP_UMBRELLA_WRITTEN path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ')"
-  T3=$(date +%s)
-  sh -c "$SCS_CMD" > $ROOT/scs-arm-umbrella.log 2>&1
-  RC3=$?
-  echo "ARM umbrella RC=$RC3 SECONDS=$(( $(date +%s) - T3 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-umbrella.log | cut -c1-220)"
-  grep -E 'error:' $ROOT/scs-arm-umbrella.log | head -5
-  tail -3 $ROOT/scs-arm-umbrella.log
-  if [ "$RC3" -eq 0 ]; then WINNER=umbrella; fi
+    echo "MODULEMAP_UMBRELLA_WRITTEN path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ')"
+    T3=$(date +%s)
+    sh -c "$SCS_CMD" > $ROOT/scs-arm-umbrella.log 2>&1
+    RC3=$?
+    echo "ARM umbrella RC=$RC3 SECONDS=$(( $(date +%s) - T3 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-umbrella.log | cut -c1-220)"
+    grep -E 'error:' $ROOT/scs-arm-umbrella.log | head -5
+    tail -3 $ROOT/scs-arm-umbrella.log
+    if [ "$RC3" -eq 0 ]; then WINNER=umbrella; fi
+  fi
 fi
 
 if [ -n "$WINNER" ]; then
@@ -415,10 +429,12 @@ if [ -n "$WINNER" ]; then
       awk -v n="${TOP:-0}" 'NR==n{print "#include \"clang/AST/DeclLookups.h\""} {print}' "$ROOT/DeclBase.h.pristine" > "$DB.patched" && mv "$DB.patched" "$DB"
     fi
     echo "HEADERPATCH_KEPT path=$DB arm=$WINNER (this run only; the frontend continues with it and no module map)"
-  else
+  elif [ "$WINNER" = "umbrella" ]; then
     echo "MODULEMAP_KEPT path=$MM arm=umbrella (the frontend continues with the umbrella map and the header the tag produced)"
   fi
-  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with arm $WINNER; going on to the frontend"
+  if [ "$WINNER" != "map" ]; then
+    echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with arm $WINNER; going on to the frontend"
+  fi
 else
   echo "STOP_AFTER_PROBES: no arm compiled SwiftCompilerSources/AST.o"
   echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
