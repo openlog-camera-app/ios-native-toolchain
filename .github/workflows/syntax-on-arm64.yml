@@ -171,6 +171,21 @@ jobs:
           echo "HOST_LLVM_ROOT=$ROOT" >> "$GITHUB_ENV"
           echo "HOST_LLVM_SOURCE_RUN=$RUN_ID" >> "$GITHUB_ENV"
           echo "HOST_LLVM_ARTIFACT=$ART_NAME" >> "$GITHUB_ENV"
+          # clang's install rules install only include/clang and include/clang-c, so a plain LLVM install carries no
+          # module map. The importer needs one: clang/include/module.modulemap is an umbrella module over clang/AST,
+          # and without it importing clang/AST/DeclBase.h leaves DeclContext::all_lookups_iterator incomplete, which
+          # is the iterator_range.h:43 error from run 52027554776. Copy it from the pinned clone into the include root
+          # and log what landed there.
+          MM_SRC="$HOME/sw/llvm-project/clang/include/module.modulemap"
+          if [ ! -f "$MM_SRC" ]; then
+            echo "FAIL: no clang module map in the llvm-project clone at $MM_SRC"
+            exit 1
+          fi
+          cp "$MM_SRC" "$ROOT/include/module.modulemap"
+          echo "MODULEMAP_INSTALLED path=$ROOT/include/module.modulemap sha256=$(shasum -a 256 "$ROOT/include/module.modulemap" | cut -d' ' -f1) lines=$(wc -l < "$ROOT/include/module.modulemap" | tr -d ' ') source=$MM_SRC"
+          for d in clang/AST clang/Basic clang/Analysis clang-c; do
+            if [ -d "$ROOT/include/$d" ]; then echo "MODULEMAP_UMBRELLA present $d"; else echo "MODULEMAP_UMBRELLA missing $d"; fi
+          done
           echo "STAGE fetch-host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
 
       - name: Checkpoint the ccache and the host LLVM install
