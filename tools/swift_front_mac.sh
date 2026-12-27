@@ -322,18 +322,25 @@ tail -3 $ROOT/scs-probe.log
 if [ "$SCS_RC" -ne 0 ]; then
   SCS_CMD=$(ninja -C $W/b-macsw -t commands SwiftCompilerSources/AST.o 2>/dev/null | tail -1)
   if [ -n "$SCS_CMD" ]; then
-    echo "=== probe 2: same object with clang/AST/DeclContextInternals.h force-included"
-    SCS2_T0=$(date +%s)
-    sh -c "$SCS_CMD -Xcc -include -Xcc clang/AST/DeclContextInternals.h" > $ROOT/scs-probe2.log 2>&1
-    SCS2_RC=$?
-    echo "SCS_PROBE_INCLUDE_SECONDS=$(( $(date +%s) - SCS2_T0 )) SCS_PROBE_INCLUDE_RC=$SCS2_RC"
-    grep -E 'error:' $ROOT/scs-probe2.log | head -10
-    tail -3 $ROOT/scs-probe2.log
-    if [ "$SCS2_RC" -eq 0 ]; then
-      echo "=== the force-include makes that object compile: the definition is present but not reached"
-    fi
+    # Both iterator types the error names are defined in clang/AST/DeclLookups.h at this tag (line 28), and
+    # clang/AST/DeclBase.h only forward-declares them before typedefing llvm::iterator_range over them. So the
+    # question is whether the definition is merely never reached. Try the header that defines it first, then the
+    # internals header that DeclLookups.h itself includes, and report both.
+    for H in clang/AST/DeclLookups.h clang/AST/DeclContextInternals.h; do
+      TAG=$(echo "$H" | tr '/.' '__')
+      echo "=== probe with force-include: $H"
+      P_T0=$(date +%s)
+      sh -c "$SCS_CMD -Xcc -include -Xcc $H" > $ROOT/scs-probe-$TAG.log 2>&1
+      P_RC=$?
+      echo "SCS_PROBE_INCLUDE_SECONDS=$(( $(date +%s) - P_T0 )) SCS_PROBE_INCLUDE_RC=$P_RC HEADER=$H"
+      grep -E 'error:' $ROOT/scs-probe-$TAG.log | head -5
+      tail -2 $ROOT/scs-probe-$TAG.log
+      if [ "$P_RC" -eq 0 ]; then
+        echo "FIX_CANDIDATE: -Xcc -include -Xcc $H makes SwiftCompilerSources/AST.o compile"
+      fi
+    done
   else
-    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so probe 2 was skipped"
+    echo "WARN: could not read the build command for SwiftCompilerSources/AST.o, so the force-include probes were skipped"
   fi
   echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
   echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
