@@ -295,6 +295,32 @@ if [ -n "$TOBUILD" ]; then
   fi
 fi
 
+# Header audit and a one-target probe, before the full frontend build.
+# Run 52027554776 spent 17 minutes then died compiling SwiftCompilerSources with
+#   $OUT/include/llvm/ADT/iterator_range.h:43:13: error: field has incomplete type 'clang::DeclContext::all_lookups_iterator'
+#   note: in instantiation of template class 'llvm::iterator_range<clang::DeclContext::all_lookups_iterator>'
+# which says the C++ importer did not have the definition of a clang type that a header references. Before spending a
+# window on that again: print which clang headers this install actually has, and build the single object that failed.
+# One object costs about a minute; the full frontend costs twenty.
+echo "=== header audit: $OUT/include"
+for h in clang/AST/DeclLookups.h clang/AST/DeclBase.h clang/AST/DeclContext.h clang/AST/DeclContextInternals.h \
+         clang/module.modulemap clang/AST/module.modulemap llvm/ADT/iterator_range.h llvm/Config/config.h; do
+  if [ -f "$OUT/include/$h" ]; then echo "HEADER present $h"; else echo "HEADER missing $h"; fi
+done
+echo "HEADER_CLANG_AST_COUNT=$(ls "$OUT/include/clang/AST" 2>/dev/null | wc -l | tr -d ' ')"
+echo "=== probe: build SwiftCompilerSources/AST.o alone before the full frontend"
+SCS_T0=$(date +%s)
+ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-probe.log 2>&1
+SCS_RC=$?
+echo "SCS_PROBE_SECONDS=$(( $(date +%s) - SCS_T0 )) SCS_PROBE_RC=$SCS_RC"
+grep -E 'error:' $ROOT/scs-probe.log | head -10
+tail -3 $ROOT/scs-probe.log
+if [ "$SCS_RC" -ne 0 ]; then
+  echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
+  echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
+  exit 1
+fi
+
 echo "=== stdlib targets available:"; ninja -C $W/b-macsw -t targets all 2>/dev/null | grep -E "^swift-stdlib-" | head -10
 echo "=== stage 2: build the host frontend"
 # Run 49975371487 failed in one second with "ninja: error: unknown target 'swiftc'". The driver target is not
