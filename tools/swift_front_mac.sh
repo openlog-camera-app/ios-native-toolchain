@@ -172,14 +172,17 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 old = "  set(BOOTSTRAPPING_MODE OFF)\n  set(SWIFT_BUILD_SWIFT_SYNTAX OFF)\n"
-new = ("  set(BOOTSTRAPPING_MODE OFF)\n"
-       "  # PATCHED for the on-device toolchain: syntax is wanted without Swift-in-Swift.\n"
+new = ("  # PATCHED for the on-device toolchain: syntax is wanted without Swift-in-Swift, and the build stays in\n"
+       "  # BOOTSTRAPPING_MODE=HOSTTOOLS, the mode every configure in this workflow has succeeded in. Off that path\n"
+       "  # the host Swift libraries lose the toolchain that builds them: run 52457261138 (#20) died at\n"
+       "  # AddSwift.cmake:472 on an empty SWIFT_EXEC_FOR_SWIFT_MODULES.\n"
+       "  # set(BOOTSTRAPPING_MODE OFF)\n"
        "  # set(SWIFT_BUILD_SWIFT_SYNTAX OFF)\n")
 if new in s:
     print("PATCH: already applied")
 elif old in s:
     open(p, "w").write(s.replace(old, new, 1))
-    print("PATCH: applied - the else() branch no longer forces SWIFT_BUILD_SWIFT_SYNTAX OFF")
+    print("PATCH: applied - the else() branch no longer forces BOOTSTRAPPING_MODE OFF or SWIFT_BUILD_SWIFT_SYNTAX OFF")
 else:
     print("PATCH: FAILED - the expected two lines are not in CMakeLists.txt")
     sys.exit(3)
@@ -197,6 +200,14 @@ if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
   SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax"
   if [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" = "1" ]; then
     echo "=== syntax ON without Swift-in-Swift: the CMakeLists policy line is patched out"
+    # Run 52457261138 (#20) configured with Swift-in-Swift OFF and died at AddSwift.cmake:472,
+    # "get_filename_component called with incorrect number of arguments", from lib/SwiftDemangle. That line is
+    #   get_filename_component(TOOLCHAIN_BIN_DIR ${SWIFT_EXEC_FOR_SWIFT_MODULES} DIRECTORY)
+    # and the tag's root CMakeLists.txt sets SWIFT_EXEC_FOR_SWIFT_MODULES only inside if(SWIFT_ENABLE_SWIFT_IN_SWIFT),
+    # so with Swift-in-Swift OFF the variable is empty and the host Swift libraries cannot find the toolchain that
+    # builds them. Hand it the same compiler the build already uses for host Swift sources.
+    SYNTAX_EXTRA="$SYNTAX_EXTRA -DSWIFT_EXEC_FOR_SWIFT_MODULES=$HOST_SWIFTC"
+    echo "=== host Swift compiler for the Swift host libraries: $HOST_SWIFTC"
   else
     SYNTAX_EXTRA="$SYNTAX_EXTRA -DSWIFT_ENABLE_SWIFT_IN_SWIFT=ON"
   fi
