@@ -179,13 +179,31 @@ new = ("  # PATCHED for the on-device toolchain: syntax is wanted without Swift-
        "  # set(BOOTSTRAPPING_MODE OFF)\n"
        "  # set(SWIFT_BUILD_SWIFT_SYNTAX OFF)\n")
 if new in s:
-    print("PATCH: already applied")
+    print("PATCH: else() branch already patched")
 elif old in s:
-    open(p, "w").write(s.replace(old, new, 1))
+    s = s.replace(old, new, 1)
+    open(p, "w").write(s)
     print("PATCH: applied - the else() branch no longer forces BOOTSTRAPPING_MODE OFF or SWIFT_BUILD_SWIFT_SYNTAX OFF")
 else:
     print("PATCH: FAILED - the expected two lines are not in CMakeLists.txt")
     sys.exit(3)
+
+# The C++ frontend decides whether it contains the ASTGen/SwiftParser integration by the
+# -DSWIFT_BUILD_SWIFT_SYNTAX define, and the tag adds that define only inside
+# if(SWIFT_INCLUDE_TOOLS AND SWIFT_BUILD_SWIFT_SYNTAX AND SWIFT_ENABLE_SWIFT_IN_SWIFT). With Swift-in-Swift OFF
+# the SwiftSyntax libraries would be built and the C++ side would still compile the integration out, which is the
+# "ASTGen/SwiftParser is not supported" state. Drop the Swift-in-Swift condition from that one if().
+old2 = "if(SWIFT_INCLUDE_TOOLS AND SWIFT_BUILD_SWIFT_SYNTAX AND SWIFT_ENABLE_SWIFT_IN_SWIFT)\n"
+new2 = ("# PATCHED for the on-device toolchain: the define below must be added even with Swift-in-Swift OFF.\n"
+        "if(SWIFT_INCLUDE_TOOLS AND SWIFT_BUILD_SWIFT_SYNTAX)\n")
+if new2 in s:
+    print("PATCH2: already applied")
+elif old2 in s:
+    open(p, "w").write(s.replace(old2, new2, 1))
+    print("PATCH2: applied - add_definitions(-DSWIFT_BUILD_SWIFT_SYNTAX) now runs without Swift-in-Swift")
+else:
+    print("PATCH2: FAILED - the SWIFT_INCLUDE_TOOLS AND SWIFT_BUILD_SWIFT_SYNTAX AND SWIFT_ENABLE_SWIFT_IN_SWIFT line is not in CMakeLists.txt")
+    sys.exit(4)
 PYEOF
   [ $? -eq 0 ] || { echo "FATAL could not patch CMakeLists.txt"; exit 1; }
 fi
@@ -318,6 +336,11 @@ if grep -q 'SwiftCompilerSources/AST\.o' "$W/b-macsw/build.ninja" 2>/dev/null; t
   echo "BUILD_MODE ast_object_in_graph=yes (Swift-in-Swift is on, so the C++ interop path is in this build)"
 else
   echo "BUILD_MODE ast_object_in_graph=no (Swift-in-Swift is off; no SwiftCompilerSources object is built)"
+fi
+if grep -q 'DSWIFT_BUILD_SWIFT_SYNTAX' "$W/b-macsw/build.ninja" 2>/dev/null; then
+  echo "BUILD_MODE swift_syntax_define=yes (the C++ frontend is compiled with -DSWIFT_BUILD_SWIFT_SYNTAX)"
+else
+  echo "BUILD_MODE swift_syntax_define=no (the C++ frontend would compile the ASTGen integration out even with SwiftSyntax built)"
 fi
 if grep -q 'SwiftParser' "$W/b-macsw/build.ninja" 2>/dev/null; then
   echo "BUILD_MODE swift_syntax_in_graph=yes ($(grep -c 'SwiftParser' "$W/b-macsw/build.ninja") SwiftParser references)"
