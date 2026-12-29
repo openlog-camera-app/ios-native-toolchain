@@ -172,24 +172,27 @@ jobs:
           echo "HOST_LLVM_SOURCE_RUN=$RUN_ID" >> "$GITHUB_ENV"
           echo "HOST_LLVM_ARTIFACT=$ART_NAME" >> "$GITHUB_ENV"
           # clang's install rules install only include/clang and include/clang-c, so a plain LLVM install carries no
-          # module map, and run 52027554776 showed what that costs: importing clang/AST/DeclBase.h leaves
-          # DeclContext::all_lookups_iterator incomplete, so the importer instantiates iterator_range over it and
-          # iterator_range.h:43 says "field has incomplete type". clang's own map fixes that but drags in Clang_Basic,
-          # whose .def files are declared as textual-header submodules that cannot be imported from inside a
-          # namespace, and whose TokenKinds.def cycles back into Clang_Basic - that is what run #13 died on. So
-          # declare a module for the three AST headers only, and leave clang/Basic outside any module, where its
-          # .def files are ordinary includes.
+          # module map. Run #16 tested a narrow three-header module, two placements of a DeclLookups.h include in
+          # DeclBase.h, and clang's own Clang_AST definition: the narrow module redefined TranslationUnitDecl, both
+          # header placements failed identically at Expr.h:1371, and clang's map failed on "import of module
+          # 'Clang_AST.DeclNodes' appears within namespace 'clang'". The tag's clang/AST has only four .def files and
+          # no DeclNodes.def, so that submodule came from the install's generated tablegen output (DeclNodes.inc and
+          # friends), which `module * { export * }` infers because the tag's own map never sees those files. So this
+          # map keeps the umbrella and drops the wildcard: clang/AST is one flat Clang_AST module, no inferred
+          # submodules, the four .def files declared textual.
           MM="$ROOT/include/module.modulemap"
           cat > "$MM" <<'MMAP'
-          module Clang_AST_Iterators {
+          module Clang_AST {
             requires cplusplus
-            header "clang/AST/DeclBase.h"
-            header "clang/AST/DeclLookups.h"
-            header "clang/AST/DeclContextInternals.h"
-            export *
+            umbrella "clang/AST"
+
+            textual header "clang/AST/BuiltinTypes.def"
+            textual header "clang/AST/CXXRecordDeclDefinitionBits.def"
+            textual header "clang/AST/OperationKinds.def"
+            textual header "clang/AST/TypeLocNodes.def"
           }
           MMAP
-          echo "MODULEMAP_INSTALLED path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ') source=custom-clang-ast-iterators"
+          echo "MODULEMAP_INSTALLED path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ') source=custom-clang-ast-flat-umbrella"
           echo "MODULEMAP_CONTENTS_BEGIN"
           cat "$MM"
           echo "MODULEMAP_CONTENTS_END"
