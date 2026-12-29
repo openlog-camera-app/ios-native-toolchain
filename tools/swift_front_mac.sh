@@ -295,90 +295,24 @@ if [ -n "$TOBUILD" ]; then
   fi
 fi
 
-# Header audit and a one-target probe, before the full frontend build.
-# Run 52027554776 spent 17 minutes then died compiling SwiftCompilerSources with
-#   $OUT/include/llvm/ADT/iterator_range.h:43:13: error: field has incomplete type 'clang::DeclContext::all_lookups_iterator'
-#   note: in instantiation of template class 'llvm::iterator_range<clang::DeclContext::all_lookups_iterator>'
-# which says the C++ importer did not have the definition of a clang type that a header references. Before spending a
-# window on that again: print which clang headers this install actually has, and build the single object that failed.
-# One object costs a few minutes; the full frontend costs twenty.
-echo "=== header audit: $OUT/include"
-for h in clang/AST/DeclLookups.h clang/AST/DeclBase.h clang/AST/DeclContextInternals.h \
-         module.modulemap clang/AST/module.modulemap llvm/ADT/iterator_range.h llvm/Config/config.h; do
-  if [ -f "$OUT/include/$h" ]; then echo "HEADER present $h"; else echo "HEADER missing $h"; fi
-done
-echo "HEADER_CLANG_AST_COUNT=$(ls "$OUT/include/clang/AST" 2>/dev/null | wc -l | tr -d ' ')"
-echo "HEADER_CLANG_AST_GENERATED inc=$(ls "$OUT/include/clang/AST" 2>/dev/null | grep -c '\.inc$') def=$(ls "$OUT/include/clang/AST" 2>/dev/null | grep -c '\.def$')"
-if [ -f "$OUT/include/module.modulemap" ]; then
-  echo "MODULEMAP_SHA256=$(shasum -a 256 "$OUT/include/module.modulemap" | cut -d' ' -f1) lines=$(wc -l < "$OUT/include/module.modulemap" | tr -d ' ')"
+# Which mode this build is in, stated plainly, and checked against the build graph rather than assumed.
+# Path (b), taken 29 Dec: Swift-in-Swift OFF, SwiftSyntax built as pure Swift host libraries. The C++ interop wall
+# is SwiftCompilerSources/AST.o, which is only built when Swift-in-Swift is ON; with it OFF that object is not in
+# the graph at all, so the five windows spent on clang module maps were spent on a file this build no longer
+# compiles. The frontend still gets ASTGen and SwiftParser, which is what the app needs to expand macros; the
+# verification that it really carries them runs below, after the frontend exists.
+echo "BUILD_MODE swift_in_swift=${SWIFT_ENABLE_SWIFT_IN_SWIFT:-OFF} swift_build_swift_syntax=${SWIFT_BUILD_SWIFT_SYNTAX:-OFF} syntax_without_swift_in_swift=${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}"
+echo "BUILD_MODE note: AST.o is built only when Swift-in-Swift is ON"
+if grep -q 'SwiftCompilerSources/AST\.o' "$W/b-macsw/build.ninja" 2>/dev/null; then
+  echo "BUILD_MODE ast_object_in_graph=yes (Swift-in-Swift is on, so the C++ interop path is in this build)"
 else
-  echo "MODULEMAP_SHA256=none (no module.modulemap at $OUT/include)"
+  echo "BUILD_MODE ast_object_in_graph=no (Swift-in-Swift is off; no SwiftCompilerSources object is built)"
 fi
-# What run #16 answered, and what this window tests: one variable.
-#   #16, narrow three-header module: "redefinition of 'TranslationUnitDecl'" in Decl.h. A module built over headers
-#       that Swift also includes textually duplicates the class bodies instead of deduping them.
-#   #16, patched-top and patched-end: the identical "member access into incomplete type 'const ValueDecl'" at
-#       Expr.h:1371, inside Objective-C module 'ASTBridging'. The include's position in DeclBase.h is not the
-#       problem, so that whole family is dropped here.
-#   #16, clang's own Clang_AST definition: "import of module 'Clang_AST.DeclNodes' appears within namespace 'clang'".
-#       That is a defect in the map, not a verdict on the umbrella. The tag's clang/include/clang/AST holds 135 files
-#       and only four .def, with no DeclNodes.def at all, so DeclNodes can only be the install's generated tablegen
-#       output (clang/AST/DeclNodes.inc and friends). `module * { export * }` infers a submodule for it, and
-#       importing that submodule from inside `namespace clang` is illegal.
-# So this window keeps the umbrella and drops the wildcard: clang/AST is one flat Clang_AST module with no inferred
-# submodules, and the four .def files stay textual. Priming (plain object, no map) runs first to compile the Swift
-# module dependencies and to record the baseline; then the single arm. Both builds delete the object first, because
-# a map change alters no build command line and ninja would otherwise call AST.o up to date.
-MM="$OUT/include/module.modulemap"
-OBJ=$W/b-macsw/SwiftCompilerSources/AST.o
-if [ -f "$MM" ]; then
-  mv "$MM" "$ROOT/module.modulemap.committed"
-  echo "MODULEMAP_MOVED path=$MM -> $ROOT/module.modulemap.committed (priming runs with no module map)"
-fi
-echo "=== priming: plain build of SwiftCompilerSources/AST.o with no module map"
-rm -f "$OBJ"
-PR_T0=$(date +%s)
-ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-prime.log 2>&1
-PR_RC=$?
-echo "PRIMING RC=$PR_RC SECONDS=$(( $(date +%s) - PR_T0 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-prime.log | cut -c1-220)"
-grep -E 'error:' $ROOT/scs-prime.log | head -5
-tail -3 $ROOT/scs-prime.log
-if [ "$PR_RC" -ne 0 ]; then
-  echo "PRIMING_FAILED: the baseline object did not compile with no module map; the arm still runs, but check its first error for 'no such module' before blaming the map"
-fi
-cat > "$MM" <<'UMMAP'
-module Clang_AST {
-  requires cplusplus
-  umbrella "clang/AST"
-
-  textual header "clang/AST/BuiltinTypes.def"
-  textual header "clang/AST/CXXRecordDeclDefinitionBits.def"
-  textual header "clang/AST/OperationKinds.def"
-  textual header "clang/AST/TypeLocNodes.def"
-}
-UMMAP
-echo "MODULEMAP_FLAT_WRITTEN path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ')"
-echo "MODULEMAP_CONTENTS_BEGIN"
-cat "$MM"
-echo "MODULEMAP_CONTENTS_END"
-rm -f "$OBJ"
-echo "=== arm umbrella-flat: clang/AST as one module, no module * wildcard, no Clang_Basic"
-A1_T0=$(date +%s)
-ninja -C $W/b-macsw SwiftCompilerSources/AST.o > $ROOT/scs-arm-flat.log 2>&1
-A1_RC=$?
-echo "ARM umbrella-flat RC=$A1_RC SECONDS=$(( $(date +%s) - A1_T0 )) FIRST_ERROR=$(grep -m1 -E 'error:' $ROOT/scs-arm-flat.log | cut -c1-220)"
-grep -E 'error:' $ROOT/scs-arm-flat.log | head -8
-tail -3 $ROOT/scs-arm-flat.log
-WINNER=""
-if [ "$A1_RC" -eq 0 ]; then WINNER=umbrella-flat; fi
-if [ -n "$WINNER" ]; then
-  echo "ARM_WINNER=$WINNER"
-  echo "MODULEMAP_KEPT path=$MM arm=umbrella-flat (the frontend continues with the flat Clang_AST map and pristine headers)"
-  echo "AST_PROBE_OK: SwiftCompilerSources/AST.o compiles with arm $WINNER; going on to the frontend"
+if grep -q 'SwiftParser' "$W/b-macsw/build.ninja" 2>/dev/null; then
+  echo "BUILD_MODE swift_syntax_in_graph=yes ($(grep -c 'SwiftParser' "$W/b-macsw/build.ninja") SwiftParser references)"
 else
-  echo "STOP_AFTER_PROBES: no arm compiled SwiftCompilerSources/AST.o"
-  echo "FATAL SwiftCompilerSources/AST.o does not compile against this host LLVM install"
-  echo "FATAL stopping here rather than repeating it seventeen minutes into the frontend"
+  echo "BUILD_MODE swift_syntax_in_graph=no"
+  echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but build.ninja has no SwiftParser target: the frontend would have no ASTGen, and a green compile would hide it"
   exit 1
 fi
 
@@ -406,6 +340,33 @@ FE=$W/b-macsw/bin/swift-frontend
 echo "=== the host frontend runs: $("$FE" -version 2>&1 | head -3)"
 mkdir -p $FRONT/bin && cp "$FE" $FRONT/bin/ && { [ -x $W/b-macsw/bin/swiftc ] && cp $W/b-macsw/bin/swiftc $FRONT/bin/; }
 "$FRONT/bin/swift-frontend" -version 2>&1 | head -3 | tee $FRONT/version.txt
+# Does the frontend we just built actually carry ASTGen and SwiftParser? A green compile does not answer that:
+# a frontend built without SwiftSyntax compiles fine and then fails every macro with "ASTGen/SwiftParser is not
+# supported". So ask the binary for the symbols, then make it expand a macro and read what it says.
+FE_STR_PARSER=$(strings -a "$FE" 2>/dev/null | grep -c 'SwiftParser' || true)
+FE_STR_ASTGEN=$(strings -a "$FE" 2>/dev/null | grep -c 'ASTGen' || true)
+FE_SYM_PARSER=$(nm -gU "$FE" 2>/dev/null | grep -c 'SwiftParser' || true)
+FE_SYM_ASTGEN=$(nm -gU "$FE" 2>/dev/null | grep -c 'ASTGen' || true)
+echo "FRONTEND_SYMBOLS SwiftParser_strings=${FE_STR_PARSER:-0} ASTGen_strings=${FE_STR_ASTGEN:-0} SwiftParser_symbols=${FE_SYM_PARSER:-0} ASTGen_symbols=${FE_SYM_ASTGEN:-0}"
+SMOKE_DIR=$(mktemp -d 2>/dev/null || echo /tmp/macrosmoke.$$); mkdir -p "$SMOKE_DIR"
+cat > "$SMOKE_DIR/macro.swift" <<'SWIFTSMOKE'
+macro stringify<T>(_ value: T) = #externalMacro(module: "NotARealMacroModule", type: "StringifyMacro")
+let answer = #stringify(1 + 1)
+print(answer)
+SWIFTSMOKE
+"$FE" -frontend -typecheck "$SMOKE_DIR/macro.swift" > $ROOT/macro-smoke.log 2>&1
+SMOKE_RC=$?
+SMOKE_FIRST=$(grep -m1 -E 'error:' $ROOT/macro-smoke.log | cut -c1-240)
+echo "MACRO_SMOKE RC=$SMOKE_RC FIRST_ERROR=$SMOKE_FIRST"
+tail -5 $ROOT/macro-smoke.log
+if grep -q 'ASTGen/SwiftParser is not supported' $ROOT/macro-smoke.log; then
+  echo "MACRO_SMOKE_VERDICT no_astgen: the frontend cannot parse for macro expansion at all"
+elif grep -qE 'external macro implementation|macro implementation type|plugin|macro' $ROOT/macro-smoke.log; then
+  echo "MACRO_SMOKE_VERDICT astgen_present: the compiler reached macro expansion and stopped only at the missing implementation, which is the answer we want"
+else
+  echo "MACRO_SMOKE_VERDICT inconclusive: read the log lines above before trusting this build"
+fi
+rm -rf "$SMOKE_DIR"
 if [ "${STDLIB:-0}" = "1" ]; then
   echo "=== stage 3: the iOS stdlib, built by that frontend"
   S3=$(date +%s)
