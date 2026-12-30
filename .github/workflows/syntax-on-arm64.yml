@@ -218,7 +218,7 @@ jobs:
           export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
           command -v ccache >/dev/null && { ccache -M 3G || true; ccache -z || true; }
           START=$(date +%s)
-          echo "MODE syntax=ON swift_in_swift=OFF syntax_without_swift_in_swift=1 (SwiftCompilerSources/AST.o is not built)"
+          echo "MODE syntax=ON swift_in_swift=OFF syntax_without_swift_in_swift=1 (the Swift-side compiler modules are the stub, so no AST.o)"
           SWIFT_BUILD_SWIFT_SYNTAX=ON SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 \
             STDLIB=0 NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
             HOST_LLVM_ROOT="$HOST_LLVM_ROOT" \
@@ -250,6 +250,7 @@ jobs:
             swfront-mac
             syntaxbuild.log
             hostcompiler.log
+            macC.log
           retention-days: 14
 
       - name: Save the ccache after the frontend stage
