@@ -204,6 +204,34 @@ elif old2 in s:
 else:
     print("PATCH2: FAILED - the SWIFT_INCLUDE_TOOLS AND SWIFT_BUILD_SWIFT_SYNTAX AND SWIFT_ENABLE_SWIFT_IN_SWIFT line is not in CMakeLists.txt")
     sys.exit(4)
+
+# The Swift-side compiler sources are built whenever BOOTSTRAPPING_MODE is set: SwiftCompilerSources/CMakeLists.txt
+# line 321 is "if (NOT BOOTSTRAPPING_MODE)" and only then aliases swiftCompilerModules to the stub, so in this
+# build's HOSTTOOLS mode Swift-in-Swift OFF still compiled AST.o through C++ interop, and run 52678410775 (#21)
+# died on it. Take the stub branch when Swift-in-Swift is off: swiftCompilerModules stays a real target that
+# tools/driver links, and no Swift-side compiler source is compiled.
+# Gating add_subdirectory(SwiftCompilerSources) in the root file would be wrong: tools/driver/CMakeLists.txt:73
+# links swiftCompilerModules unconditionally, so the target has to exist.
+import os
+scs = os.path.join(os.path.dirname(p), "SwiftCompilerSources", "CMakeLists.txt")
+if not os.path.isfile(scs):
+    print("PATCH3: FAILED - no " + scs)
+    sys.exit(5)
+t = open(scs).read()
+old3 = "if (NOT BOOTSTRAPPING_MODE)\n\n  add_library(swiftCompilerModules ALIAS swiftCompilerStub)\n"
+new3 = ("# PATCHED for the on-device toolchain: with Swift-in-Swift OFF the compiler modules are the stub, even in\n"
+        "# BOOTSTRAPPING_MODE=HOSTTOOLS. Otherwise the Swift sources - AST.o among them - are compiled through C++\n"
+        "# interop, which is the wall run 52678410775 hit.\n"
+        "if (NOT BOOTSTRAPPING_MODE OR NOT SWIFT_ENABLE_SWIFT_IN_SWIFT)\n\n"
+        "  add_library(swiftCompilerModules ALIAS swiftCompilerStub)\n")
+if new3 in t:
+    print("PATCH3: already applied")
+elif old3 in t:
+    open(scs, "w").write(t.replace(old3, new3, 1))
+    print("PATCH3: applied - swiftCompilerModules is the stub when Swift-in-Swift is OFF")
+else:
+    print("PATCH3: FAILED - the 'if (NOT BOOTSTRAPPING_MODE)' / alias pair is not in SwiftCompilerSources/CMakeLists.txt")
+    sys.exit(5)
 PYEOF
   [ $? -eq 0 ] || { echo "FATAL could not patch CMakeLists.txt"; exit 1; }
 fi
@@ -325,17 +353,19 @@ if [ -n "$TOBUILD" ]; then
 fi
 
 # Which mode this build is in, stated plainly, and checked against the build graph rather than assumed.
-# Path (b), taken 29 Dec: Swift-in-Swift OFF, SwiftSyntax built as pure Swift host libraries. The C++ interop wall
-# is SwiftCompilerSources/AST.o, which is only built when Swift-in-Swift is ON; with it OFF that object is not in
-# the graph at all, so the five windows spent on clang module maps were spent on a file this build no longer
-# compiles. The frontend still gets ASTGen and SwiftParser, which is what the app needs to expand macros; the
-# verification that it really carries them runs below, after the frontend exists.
+# Path (b), taken 29 Dec: Swift-in-Swift OFF, SwiftSyntax built as pure Swift host libraries, and no Swift-side
+# compiler sources. Corrected 30 Dec: SwiftCompilerSources builds its Swift modules whenever BOOTSTRAPPING_MODE is
+# set (SwiftCompilerSources/CMakeLists.txt 321), and this build is HOSTTOOLS, so Swift-in-Swift OFF did NOT keep
+# SwiftCompilerSources/AST.o out of the graph; run 52678410775 (#21) failed compiling that very object. PATCH3
+# above is what takes it out. The frontend still gets ASTGen and SwiftParser, which is what the app needs to
+# expand macros; the verification that it really carries them runs below, after the frontend exists.
 echo "BUILD_MODE swift_in_swift=${SWIFT_ENABLE_SWIFT_IN_SWIFT:-OFF} swift_build_swift_syntax=${SWIFT_BUILD_SWIFT_SYNTAX:-OFF} syntax_without_swift_in_swift=${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}"
-echo "BUILD_MODE note: AST.o is built only when Swift-in-Swift is ON"
+# What the graph actually holds, with no claim about why. Run #21 printed a note here saying AST.o is built only
+# with Swift-in-Swift ON, then built AST.o. The line now reports the graph and nothing else.
 if grep -q 'SwiftCompilerSources/AST\.o' "$W/b-macsw/build.ninja" 2>/dev/null; then
-  echo "BUILD_MODE ast_object_in_graph=yes (Swift-in-Swift is on, so the C++ interop path is in this build)"
+  echo "BUILD_MODE ast_object_in_graph=yes ($(grep -c 'SwiftCompilerSources/' "$W/b-macsw/build.ninja") SwiftCompilerSources references in build.ninja)"
 else
-  echo "BUILD_MODE ast_object_in_graph=no (Swift-in-Swift is off; no SwiftCompilerSources object is built)"
+  echo "BUILD_MODE ast_object_in_graph=no (no SwiftCompilerSources object in build.ninja)"
 fi
 if grep -q 'DSWIFT_BUILD_SWIFT_SYNTAX' "$W/b-macsw/build.ninja" 2>/dev/null; then
   echo "BUILD_MODE swift_syntax_define=yes (the C++ frontend is compiled with -DSWIFT_BUILD_SWIFT_SYNTAX)"
@@ -364,7 +394,16 @@ S2=$(date +%s)
 run_with_deadline "${NINJA_BUDGET_SEC:-0}" ninja -C $W/b-macsw $FRONTEND_TARGETS > $ROOT/macC.log 2>&1
 NINJA_RC=$?
 echo "NINJA_SECONDS=$(( $(date +%s) - S2 ))"
-grep -A12 "FAILED:" $ROOT/macC.log | grep -v warning | head -60; tail -5 $ROOT/macC.log
+echo "NINJA_LOG=$ROOT/macC.log"
+# Run 52678410775 (#21) failed on SwiftCompilerSources/AST.o and its step log kept only ninja's FAILED line and the
+# notes around it; the compiler's own error line never arrived. Quote the errors, then the first failing block,
+# then the tail, every time - a failed window must never be blind again.
+echo "=== the compiler errors themselves:"
+grep -nE 'error:|fatal error:' $ROOT/macC.log | head -40 || echo "NINJA_ERRORS none in macC.log"
+echo "=== 40 lines from the first FAILED:"
+awk '/FAILED:/{f=1} f{print; n++; if(n>40) exit}' $ROOT/macC.log
+echo "=== last 40 lines of the build log:"
+tail -40 $ROOT/macC.log
 echo "NINJA_RC=$NINJA_RC"
 [ "$NINJA_RC" -eq 0 ] || { echo "FATAL stage 2 ninja failed"; exit 1; }
 S2_END=$(date +%s); echo "STAGE2_SECONDS=$((S2_END - S2))"
