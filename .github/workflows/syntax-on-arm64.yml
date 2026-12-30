@@ -88,8 +88,11 @@ jobs:
           clone llvm-project https://github.com/swiftlang/llvm-project.git "$SWIFT_TAG" || exit 1
           clone swift https://github.com/swiftlang/swift.git "$SWIFT_TAG" || exit 1
           clone swift-syntax https://github.com/swiftlang/swift-syntax.git release/6.2 || exit 1
+          # _CompilerRegexParser for ASTGen: lib/ASTGen/CMakeLists.txt globs its sources out of this checkout,
+          # and run 52830538692 failed on the symbols that module is supposed to provide.
+          clone swift-experimental-string-processing https://github.com/swiftlang/swift-experimental-string-processing.git "$SWIFT_TAG" || exit 1
           clone cmark https://github.com/swiftlang/swift-cmark.git gfm || exit 1
-          for d in llvm-project swift swift-syntax cmark; do echo "$d: $(git -C "$HOME/sw/$d" log -1 --oneline 2>/dev/null)"; done
+          for d in llvm-project swift swift-syntax swift-experimental-string-processing cmark; do echo "$d: $(git -C "$HOME/sw/$d" log -1 --oneline 2>/dev/null)"; done
 
       - name: The official 6.2.4 host compiler
         shell: bash
