@@ -418,7 +418,29 @@ FE=$W/b-macsw/bin/swift-frontend
 [ -x "$FE" ] || FE=$(find $W/b-macsw -name swift-frontend -type f -perm -u+x | head -1)
 [ -x "$FE" ] || { echo "FATAL no swift-frontend was produced"; exit 1; }
 echo "=== the host frontend runs: $("$FE" -version 2>&1 | head -3)"
-mkdir -p $FRONT/bin && cp "$FE" $FRONT/bin/ && { [ -x $W/b-macsw/bin/swiftc ] && cp $W/b-macsw/bin/swiftc $FRONT/bin/; }
+mkdir -p $FRONT/bin $FRONT/lib/swift/host
+cp "$FE" $FRONT/bin/
+{ [ -x $W/b-macsw/bin/swiftc ] && cp $W/b-macsw/bin/swiftc $FRONT/bin/; }
+# The frontend loads its sibling Swift libraries by @rpath. Run 52846530345 built it and then could not start it:
+# "dyld: Library not loaded: @rpath/lib_CompilerSwiftCompilerPluginMessageHandling.dylib", from swfront-mac/bin.
+# Ship the host libraries beside it and give the binaries the rpath a real toolchain uses, so the toolchain runs
+# from its own directory and not only from the build tree.
+if [ -d $W/b-macsw/lib/swift/host ]; then
+  cp -R $W/b-macsw/lib/swift/host/. $FRONT/lib/swift/host/ 2>/dev/null || true
+fi
+echo "FRONTEND_DYLIBS=$(ls $FRONT/lib/swift/host/*.dylib 2>/dev/null | wc -l | tr -d ' ')"
+# Anything the binary links by @rpath that the host directory does not hold: bring that file in as well, from
+# wherever the build tree put it. Logged by name so a missing library is a line in the log, not a dyld crash.
+for lib in $(otool -L "$FRONT/bin/swift-frontend" 2>/dev/null | awk '/@rpath/{print $1}' | sed 's|@rpath/||'); do
+  [ -f "$FRONT/lib/swift/host/$lib" ] && continue
+  src=$(find $W/b-macsw -name "$lib" -type f 2>/dev/null | head -1)
+  if [ -n "$src" ]; then cp "$src" "$FRONT/lib/swift/host/" && echo "FRONTEND_DYLIB_FETCHED $lib from $src"
+  else echo "FRONTEND_DYLIB_MISSING $lib"; fi
+done
+for b in "$FRONT/bin/swift-frontend" "$FRONT/bin/swiftc"; do
+  [ -x "$b" ] || continue
+  install_name_tool -add_rpath @executable_path/../lib/swift/host "$b" 2>/dev/null || true
+done
 "$FRONT/bin/swift-frontend" -version 2>&1 | head -3 | tee $FRONT/version.txt
 # Does the frontend we just built actually carry ASTGen and SwiftParser? A green compile does not answer that:
 # a frontend built without SwiftSyntax compiles fine and then fails every macro with "ASTGen/SwiftParser is not
