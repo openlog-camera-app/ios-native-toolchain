@@ -179,19 +179,25 @@ jobs:
           # no DeclNodes.def, so that submodule came from the install's generated tablegen output (DeclNodes.inc and
           # friends), which `module * { export * }` infers because the tag's own map never sees those files. So this
           # map keeps the umbrella and drops the wildcard: clang/AST is one flat Clang_AST module, no inferred
-          # submodules, the four .def files declared textual.
+          # submodules. Run 52686234222 showed the .def files alone are not enough: the generated .inc files the
+          # umbrella also claimed are included inside namespace clang, so every .inc and .def is declared textual.
           MM="$ROOT/include/module.modulemap"
-          cat > "$MM" <<'MMAP'
-          module Clang_AST {
-            requires cplusplus
-            umbrella "clang/AST"
-
-            textual header "clang/AST/BuiltinTypes.def"
-            textual header "clang/AST/CXXRecordDeclDefinitionBits.def"
-            textual header "clang/AST/OperationKinds.def"
-            textual header "clang/AST/TypeLocNodes.def"
-          }
-          MMAP
+          # Every generated .inc and .def under clang/AST is textual. Run 52686234222 failed with
+          # "redundant #include of module 'Clang_AST' appears within namespace 'clang'" at ASTFwd.h:21,24,27 and
+          # Type.h:147: those lines include DeclNodes.inc, StmtNodes.inc and TypeNodes.inc inside namespace clang,
+          # and the umbrella had made them module members. The list is generated from the install because the .inc
+          # files are tablegen output the tag's source does not carry.
+          {
+            echo 'module Clang_AST {'
+            echo '  requires cplusplus'
+            echo '  umbrella "clang/AST"'
+            echo ''
+            for f in $(cd "$ROOT/include/clang/AST" && ls -1 | grep -E '\.(inc|def)$' | sort); do
+              echo "  textual header \"clang/AST/$f\""
+            done
+            echo '}'
+          } > "$MM"
+          echo "MODULEMAP_TEXTUAL_COUNT=$(grep -c 'textual header' "$MM")"
           echo "MODULEMAP_INSTALLED path=$MM sha256=$(shasum -a 256 "$MM" | cut -d' ' -f1) lines=$(wc -l < "$MM" | tr -d ' ') source=custom-clang-ast-flat-umbrella"
           echo "MODULEMAP_CONTENTS_BEGIN"
           cat "$MM"
