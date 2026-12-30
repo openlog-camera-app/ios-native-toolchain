@@ -239,11 +239,18 @@ fi
 SYNTAX_EXTRA=""
 if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
   [ -d "$HOME/sw/swift-syntax" ] || { echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but no swift-syntax at $HOME/sw/swift-syntax"; exit 1; }
+  # ASTGen's Regex.swift imports _CompilerRegexParser behind #if canImport, and lib/ASTGen/CMakeLists.txt builds that
+  # module from ${SWIFT_PATH_TO_STRING_PROCESSING_SOURCE}/Sources/_RegexParser/*.swift. Unset, the glob matches
+  # nothing, the module exists but is empty, canImport still succeeds, and run 52830538692 died with
+  # "cannot find 'swiftCompilerLexRegexLiteral' in scope". Point the build at the real sources.
+  SPS="$HOME/sw/swift-experimental-string-processing"
+  [ -d "$SPS" ] || { echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON but no swift-experimental-string-processing at $SPS"; exit 1; }
+  echo "=== string processing sources for _CompilerRegexParser: $SPS"
   if [ "${SWIFT_ENABLE_SWIFT_IN_SWIFT:-ON}" != "ON" ] && [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" != "1" ]; then
     echo "FATAL SWIFT_BUILD_SWIFT_SYNTAX=ON with SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF: swift's own CMakeLists forces syntax OFF in that case (set(SWIFT_BUILD_SWIFT_SYNTAX OFF) in the else() branch), so the build would silently have no ASTGen. Set SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 to patch that line out."
     exit 1
   fi
-  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax"
+  SYNTAX_EXTRA="-DSWIFT_PATH_TO_SWIFT_SYNTAX_SOURCE=$HOME/sw/swift-syntax -DSWIFT_PATH_TO_STRING_PROCESSING_SOURCE=$SPS"
   if [ "${SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT:-0}" = "1" ]; then
     echo "=== syntax ON without Swift-in-Swift: the CMakeLists policy line is patched out"
     # Run 52457261138 (#20) configured with Swift-in-Swift OFF and died at AddSwift.cmake:472,
