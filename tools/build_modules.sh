@@ -39,6 +39,18 @@ echo "tag version: ${TAGVER:-<unparsed>}, frontend version: ${FRONTV:-<unparsed>
 if [ -z "$TAGVER" ] || [ "$TAGVER" != "$FRONTV" ]; then
   echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
 fi
+# Run 52900482301 printed "Warning: unknown environment variable SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION" on
+# every one of its 639 frontend invocations. That warning is the frontend saying it does not implement the hook,
+# so the export above did nothing and each module recorded the revision of the frontend that emitted it. While
+# the frontend is the compiler $SWIFT_SERIALIZATION_TAG names - which the guard above enforces - those are the
+# same string, so nothing is lost. Say it once, by name, instead of leaving hundreds of warning lines to be read
+# as noise.
+case "$FRONTVER" in
+  *"unknown environment variable SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION"*)
+    echo "STAMP_HOOK=absent: this frontend does not implement SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION, so every module records the revision of the frontend that emitted it (${FRONTV:-unparsed})" ;;
+  *)
+    echo "STAMP_HOOK=present" ;;
+esac
 echo "sdk: $SDK"
 echo "resource-dir: $RES"
 
@@ -100,10 +112,14 @@ emit() { # $1 = interface path
   # one that fails.
   EXTRA=()
   [ "$MODNAME" = "Swift" ] && EXTRA=(-parse-stdlib)
-  if "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
-       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$LOG" 2>&1; then
-    return 0
-  fi
+  "$FRONT" -compile-module-from-interface "$IF" -o "$OUT" -module-name "$MODNAME" -target "$TGT" \
+       -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" ${EXTRA[@]+"${EXTRA[@]}"} >>"$LOG" 2>&1
+  local rc=$?
+  if [ "$rc" -eq 0 ]; then return 0; fi
+  # A status above 128 is a signal: the frontend died. Run 52900482301 segfaulted twice on this line and the
+  # loop carried on as if the module had merely failed. No fallback flag set applies to a dead process, so the
+  # caller records it as a crash and retries it on its own.
+  if [ "$rc" -ge 128 ]; then return "$rc"; fi
   # Fallback for a frontend without -compile-module-from-interface. Only that class of failure may reach
   # it: re-running every failure with the interface's own flags turned a real error into a second, less
   # informative one in a shared log.
@@ -134,6 +150,7 @@ sys.stdout.write("\n".join(out))')
   "$FRONT" -emit-module -parse-as-library -emit-module-path "$OUT" "${FARGS[@]}" \
     -module-name "$MODNAME" -target "$TGT" -sdk "$SDK" -resource-dir "$RES" -module-cache-path "$CACHE" \
     ${EXTRA[@]+"${EXTRA[@]}"} "$IF" >>"$FBLOG" 2>&1
+  return $?
 }
 
 # What the emitted module says about the compiler that built it. The whole point of the tag is that a
@@ -151,12 +168,52 @@ verify_stamp() { # $1 = module path, $2 = expected revision
   case "$GOT" in *"$WANT"*) ;; *) echo "FATAL $(basename "$M") records '$GOT', not '$WANT': the stamp did not take" >&2; return 1 ;; esac
 }
 
+# One line per interface, carrying its index and module name, so the log answers "how far did it get" and
+# "which module was it" without a second run. A crash is not a failure: it is the frontend dying, and it is
+# counted and named apart from modules that returned an ordinary error.
+i=0
 ok=0
 FAILED=""
+CRASHED=""
 while IFS= read -r IF; do
   if [ -z "$IF" ]; then continue; fi
-  if emit "$IF"; then ok=$((ok+1)); else FAILED="$FAILED$IF"$'\n'; fi
+  i=$((i+1))
+  MODNAME=$(basename "$(dirname "$IF")" .swiftmodule)
+  emit "$IF"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    ok=$((ok+1)); echo "MODULE $i/$N $MODNAME ok"
+  elif [ "$rc" -ge 128 ]; then
+    echo "MODULE $i/$N $MODNAME CRASH signal=$((rc-128)) rc=$rc"
+    CRASHED="$CRASHED$IF"$'\n'
+  else
+    echo "MODULE $i/$N $MODNAME fail rc=$rc"
+    FAILED="$FAILED$IF"$'\n'
+  fi
 done <<< "$IFACES"
+NFAIL1=$(printf '%s' "$FAILED" | grep -c . || true)
+NCRASH1=$(printf '%s' "$CRASHED" | grep -c . || true)
+echo "first pass: MODULES_OK=$ok MODULES_FAIL=$NFAIL1 MODULES_CRASH=$NCRASH1 of $N"
+
+# A module that crashes the frontend twice is a defect in the frontend we built, not a build-order accident, and
+# a module that crashes once and passes a second, serial attempt is a race worth knowing about. Either way the
+# log says which one happened.
+ncrash=0
+CRASH_STILL=""
+if [ -n "$CRASHED" ]; then
+  echo "--- retrying the crashed modules once, one at a time"
+  while IFS= read -r IF; do
+    if [ -z "$IF" ]; then continue; fi
+    MODNAME=$(basename "$(dirname "$IF")" .swiftmodule)
+    emit "$IF"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
+      ok=$((ok+1)); echo "SEGV_RETRY_OK $MODNAME"
+    else
+      ncrash=$((ncrash+1)); CRASH_STILL="$CRASH_STILL$MODNAME rc=$rc"$'\n'; echo "SEGV_RETRY_FAIL $MODNAME rc=$rc"
+    fi
+  done <<< "$CRASHED"
+fi
 
 STAMP_BAD=0
 if [ -n "${SWIFT_SERIALIZATION_TAG:-}" ]; then
@@ -168,28 +225,37 @@ fi
 
 # second pass: a module can fail only because a dependency had not been emitted yet
 nfail=0
+STILL=""
 if [ -n "$FAILED" ]; then
-  STILL=""
   while IFS= read -r IF; do
     if [ -z "$IF" ]; then continue; fi
-    if emit "$IF"; then ok=$((ok+1)); else STILL="$STILL$IF"$'\n'; nfail=$((nfail+1)); fi
+    MODNAME=$(basename "$(dirname "$IF")" .swiftmodule)
+    emit "$IF"
+    rc=$?
+    if [ "$rc" -eq 0 ]; then ok=$((ok+1)); echo "MODULE_RETRY_OK $MODNAME"; else STILL="$STILL$IF"$'\n'; nfail=$((nfail+1)); echo "MODULE_RETRY_FAIL $MODNAME rc=$rc"; fi
   done <<< "$FAILED"
-  if [ "$nfail" -gt 0 ]; then
-    echo "MODULES_FAILED=$nfail"
-    while IFS= read -r IF; do
-      if [ -n "$IF" ]; then echo "  fail $(basename "$(dirname "$IF")")"; fi
-    done <<< "$STILL"
-    echo "--- last 40 log lines"; tail -40 "$LOG"
-  fi
 fi
 
-echo "MODULES_OK=$ok MODULES_FAIL=$nfail"
+echo "MODULES_OK=$ok MODULES_FAIL=$nfail MODULES_CRASH=$ncrash"
+if [ "$nfail" -gt 0 ]; then
+  echo "--- every module that failed, by name"
+  while IFS= read -r IF; do
+    if [ -n "$IF" ]; then echo "  FAILED_MODULE $(basename "$(dirname "$IF")" .swiftmodule) $IF"; fi
+  done <<< "$STILL"
+  echo "--- last 40 log lines"; tail -40 "$LOG"
+fi
+if [ "$ncrash" -gt 0 ]; then
+  echo "--- every module that crashed the frontend on both attempts, by name"
+  while IFS= read -r L; do
+    if [ -n "$L" ]; then echo "  CRASHED_MODULE $L"; fi
+  done <<< "$CRASH_STILL"
+fi
 NBIN=$(find "$SDK" -name '*-apple-ios.swiftmodule' | wc -l)
 NBIN=$(printf '%s' "$NBIN" | tr -d ' ')
 SDKSZ=$(du -sh "$SDK" 2>/dev/null | cut -f1)
 echo "binary modules in sdk: $NBIN of $N"
 echo "sdk size now: $SDKSZ"
-if [ "$nfail" -ne 0 ]; then exit 1; fi
+if [ "$nfail" -ne 0 ] || [ "$ncrash" -ne 0 ]; then exit 1; fi
 # A module that records a different compiler than the tag was asked for is not the module the phone needs.
 if [ "${STAMP_BAD:-0}" -ne 0 ]; then echo "FATAL $STAMP_BAD module(s) did not record $SWIFT_SERIALIZATION_TAG"; exit 1; fi
 exit 0
