@@ -280,7 +280,10 @@ jobs:
           echo "clang resource include: $RES"
           if [ -z "$RES" ]; then echo "FAIL: no clang resource include under $HOST_LLVM_ROOT/lib/clang/*/include"; exit 1; fi
           if [ ! -x swfront-mac/bin/swift-frontend ]; then echo "SKIP: no frontend was produced"; exit 1; fi
-          bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
+          # Every module is stamped with the emitting compiler's revision and the phone compares that stamp with
+          # its own. The frontend is now $SWIFT_TAG, so the stamp has to be too: run 52877656139 emitted with a
+          # 6.2.4 frontend under the old 6.1.2 default and its own guard refused the modules.
+          SWIFT_SERIALIZATION_TAG="$SWIFT_TAG" bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
           echo "SDK_RC=$? DURATION_SECONDS=$(( $(date +%s) - START ))"
           ls -la "$PWD/sdk.zip" || true
 
