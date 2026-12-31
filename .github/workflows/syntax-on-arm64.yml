@@ -54,6 +54,10 @@ jobs:
       # Everything the frontend build depends on that is not the script itself. Written beside the artifact so a
       # later run can tell a reusable frontend from one built with different flags.
       FRONTEND_KEY: "syntax=ON swift_in_swift=OFF without_swift_in_swift=1 stdlib=0 tag=swift-6.2.4-RELEASE budget=${{ inputs.ninja_budget_c }}"
+      # The one artifact published before frontend_key.txt existed: run 52972116965 built head 0d1488bd with this
+      # same script and these same flags, and lost its window to the sdk job getting no machine. Named explicitly
+      # rather than guessed at, so the allowance cannot drift onto a build made with different flags.
+      FRONTEND_REUSE_ALLOW_RUNS: "52972116965"
     steps:
       - uses: actions/checkout@v4
 
@@ -87,8 +91,13 @@ jobs:
             fi
             GOT_KEY=$(cat reuse/frontend_key.txt 2>/dev/null || true)
             if [ "$GOT_KEY" != "$FRONTEND_KEY" ]; then
-              echo "skip run $RID: built with '${GOT_KEY:-no key file}', this run needs '$FRONTEND_KEY'"
-              continue
+              case " ${FRONTEND_REUSE_ALLOW_RUNS:-} " in
+                *" $RID "*)
+                  echo "allow run $RID by name: it has no key file, and it was built by this script with these flags" ;;
+                *)
+                  echo "skip run $RID: built with '${GOT_KEY:-no key file}', this run needs '$FRONTEND_KEY'"
+                  continue ;;
+              esac
             fi
             if [ ! -x reuse/swfront-mac/bin/swift-frontend ]; then
               echo "skip run $RID: the artifact carries no frontend"; continue
