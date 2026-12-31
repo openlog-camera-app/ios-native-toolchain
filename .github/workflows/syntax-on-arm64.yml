@@ -53,7 +53,7 @@ jobs:
       OFFICIAL_PKG: https://download.swift.org/swift-6.2.4-release/xcode/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE-osx.pkg
       # Everything the frontend build depends on that is not the script itself. Written beside the artifact so a
       # later run can tell a reusable frontend from one built with different flags.
-      FRONTEND_KEY: "syntax=ON swift_in_swift=OFF without_swift_in_swift=1 stdlib=0 tag=swift-6.2.4-RELEASE budget=${{ inputs.ninja_budget_c }}"
+      FRONTEND_KEY: "syntax=ON swift_in_swift=OFF without_swift_in_swift=1 stdlib=1 tag=swift-6.2.4-RELEASE budget=${{ inputs.ninja_budget_c }}"
       # The one artifact published before frontend_key.txt existed: run 52972116965 built head 0d1488bd with this
       # same script and these same flags, and lost its window to the sdk job getting no machine. Named explicitly
       # rather than guessed at, so the allowance cannot drift onto a build made with different flags.
@@ -296,8 +296,11 @@ jobs:
           START=$(date +%s)
           echo "$FRONTEND_KEY" > "$GITHUB_WORKSPACE/frontend_key.txt"
           echo "MODE syntax=ON swift_in_swift=OFF syntax_without_swift_in_swift=1 (the Swift-side compiler modules are the stub, so no AST.o)"
+          # STDLIB=1 also builds swift-stdlib-iphoneos-arm64 with that frontend. Without it the frontend has no
+          # Swift standard library for the target, and every SDK interface fails to load one: run 53003204262
+          # built 0 of 414 that way.
           SWIFT_BUILD_SWIFT_SYNTAX=ON SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 \
-            STDLIB=0 NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
+            STDLIB=1 SWIFT_TAG="$SWIFT_TAG" NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
             HOST_LLVM_ROOT="$HOST_LLVM_ROOT" \
             bash tools/swift_front_mac.sh
           RC=$?
@@ -325,6 +328,7 @@ jobs:
           name: swfront-mac
           path: |
             swfront-mac
+            swios-stdlib
             frontend_key.txt
             syntaxbuild.log
             hostcompiler.log
@@ -380,6 +384,14 @@ jobs:
             for d in bin lib include share; do [ -e "$d" ] && mv "$d" swfront-mac/ || true; done
           fi
           chmod +x swfront-mac/bin/* 2>/dev/null || true
+          # The stdlib the frontend loads for arm64-apple-ios15.0. Named and counted here so the next step cannot
+          # be read as a compiler problem when it is a missing library.
+          if [ -d swios-stdlib ]; then
+            echo "STDLIB_MODULES=$(find swios-stdlib -name '*.swiftmodule' -type d 2>/dev/null | wc -l | tr -d ' ')"
+            ls swios-stdlib/lib/swift/iphoneos 2>/dev/null | head -10
+          else
+            echo "STDLIB_MODULES=0 (the artifact carries no swios-stdlib)"
+          fi
           if [ -x swfront-mac/bin/swift-frontend ]; then
             echo "FRONTEND_READY"
             swfront-mac/bin/swift-frontend -version 2>&1 | head -3
@@ -455,7 +467,7 @@ jobs:
           # Every module is stamped with the emitting compiler's revision and the phone compares that stamp with
           # its own. The frontend is now $SWIFT_TAG, so the stamp has to be too: run 52877656139 emitted with a
           # 6.2.4 frontend under the old 6.1.2 default and its own guard refused the modules.
-          SWIFT_SERIALIZATION_TAG="$SWIFT_TAG" bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
+          SWIFT_SERIALIZATION_TAG="$SWIFT_TAG" SWIFT_STDLIB_DIR="$PWD/swios-stdlib" bash tools/build_sdk.sh "$RES" "$PWD/sdk.zip" "$PWD/swfront-mac/bin/swift-frontend"
           echo "SDK_RC=$? DURATION_SECONDS=$(( $(date +%s) - START ))"
           ls -la "$PWD/sdk.zip" || true
 
