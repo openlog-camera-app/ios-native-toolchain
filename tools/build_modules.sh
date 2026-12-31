@@ -24,14 +24,17 @@ SWIFT_SERIALIZATION_TAG=${SWIFT_SERIALIZATION_TAG:-swift-6.1.2-RELEASE}
 export SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION="$SWIFT_SERIALIZATION_TAG"
 echo "serialization tag stamped into every module: $SWIFT_SERIALIZATION_TAG"
 echo "module target: ${MODULE_TARGET:-arm64-apple-ios15.0}"
-FRONTVER=$("$FRONT" -version 2>&1 | head -2 | tr '\n' ' ')
+# The frontend we build prints "Swift version 6.2.4 (swift-6.2.4-RELEASE)"; the official package prints
+# "Apple Swift version 6.2.4". It can also print a warning line first, which pushed the version line out of the
+# two lines this used to read: run 52877656139 reported an empty frontend version and failed its own guard.
+FRONTVER=$("$FRONT" -version 2>&1 | head -6 | tr '\n' ' ')
 echo "host frontend: $FRONTVER"
 # Every module is stamped with $SWIFT_SERIALIZATION_TAG below. If the frontend is not the compiler that
 # tag names, the stamp is a claim about a compiler that did not build the module. Compare the versions the
 # tag and the frontend actually report instead of hard-coding one release, so a 6.2 tag with a 6.2 frontend
 # passes and any mismatch still fails.
 TAGVER=$(echo "$SWIFT_SERIALIZATION_TAG" | sed -nE 's/^swift-([0-9]+\.[0-9]+).*/\1/p')
-FRONTV=$(echo "$FRONTVER" | sed -nE 's/.*Apple Swift version ([0-9]+\.[0-9]+).*/\1/p')
+FRONTV=$(echo "$FRONTVER" | sed -nE 's/.*(Apple )?Swift version ([0-9]+\.[0-9]+).*/\2/p')
 echo "tag version: ${TAGVER:-<unparsed>}, frontend version: ${FRONTV:-<unparsed>}"
 if [ -z "$TAGVER" ] || [ "$TAGVER" != "$FRONTV" ]; then
   echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
