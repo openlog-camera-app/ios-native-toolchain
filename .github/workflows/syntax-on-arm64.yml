@@ -99,8 +99,14 @@ jobs:
                   continue ;;
               esac
             fi
+            if [ ! -e reuse/swfront-mac/bin/swift-frontend ] && [ -e reuse/bin/swift-frontend ]; then
+              echo "run $RID unpacked its frontend at the artifact root; moving it under swfront-mac/"
+              mkdir -p reuse/swfront-mac
+              for d in bin lib include share; do [ -e "reuse/$d" ] && mv "reuse/$d" reuse/swfront-mac/ || true; done
+            fi
+            chmod +x reuse/swfront-mac/bin/* 2>/dev/null || true
             if [ ! -x reuse/swfront-mac/bin/swift-frontend ]; then
-              echo "skip run $RID: the artifact carries no frontend"; continue
+              echo "skip run $RID: the artifact carries no runnable frontend"; continue
             fi
             mv reuse/swfront-mac .
             echo "FRONTEND_REUSE=yes from run $RID ($RSHA)"
@@ -359,6 +365,30 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: swfront-mac
+
+      - name: Make the frontend runnable
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Run 52997529242 downloaded the artifact and then failed with "SKIP: no frontend was produced", so the
+          # layout or the mode after an artifact round trip is not what the build job left behind. Say what arrived
+          # instead of guessing, put the tree where the next steps expect it, and make the binaries executable.
+          echo "workspace top level:"; ls -la | head -25
+          if [ ! -e swfront-mac/bin/swift-frontend ] && [ -e bin/swift-frontend ]; then
+            echo "the artifact unpacked the frontend's contents at the workspace root; moving them under swfront-mac/"
+            mkdir -p swfront-mac
+            for d in bin lib include share; do [ -e "$d" ] && mv "$d" swfront-mac/ || true; done
+          fi
+          chmod +x swfront-mac/bin/* 2>/dev/null || true
+          if [ -x swfront-mac/bin/swift-frontend ]; then
+            echo "FRONTEND_READY"
+            swfront-mac/bin/swift-frontend -version 2>&1 | head -3
+          else
+            echo "FRONTEND_ABSENT"
+            find . -maxdepth 4 -name swift-frontend 2>/dev/null | head -5
+            ls -la swfront-mac 2>/dev/null | head -10
+            exit 1
+          fi
 
       - name: Fetch the host LLVM install built by stage 1
         shell: bash
