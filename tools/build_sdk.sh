@@ -133,6 +133,27 @@ cp -RL "$RES" $T/swiftres/clang/include
 # A missing shims dir or stdarg.h ships an SDK where every on-device Swift compile fails.
 if [ -n "$SH" ] && { [ ! -d $T/swiftres/shims ] || [ -z "$(ls -A $T/swiftres/shims 2>/dev/null)" ]; }; then echo "FATAL swiftres/shims is empty"; exit 1; fi
 if [ ! -f $T/swiftres/clang/include/stdarg.h ]; then echo "FATAL clang builtin headers are incomplete"; exit 1; fi
+# The host frontend cannot emit a single SDK module without a Swift standard library for the target, and the
+# frontend build only makes one when it is asked to (STDLIB=1). Run 53003204262 shipped a frontend with no
+# stdlib and built 0 of 414. This puts the shipped modules where -resource-dir looks for them, and proves they
+# are there - by count, by name and by the revision they record - before the first interface is attempted.
+if [ -n "${SWIFT_STDLIB_DIR:-}" ]; then
+  if [ ! -d "$SWIFT_STDLIB_DIR" ]; then echo "FATAL SWIFT_STDLIB_DIR=$SWIFT_STDLIB_DIR is not a directory"; exit 1; fi
+  cp -R "$SWIFT_STDLIB_DIR"/. "$T/swiftres/" || { echo "FATAL could not copy the stdlib from $SWIFT_STDLIB_DIR"; exit 1; }
+  NSM=$(find "$T/swiftres/lib/swift/iphoneos" -name '*.swiftmodule' -type d 2>/dev/null | wc -l | tr -d ' ')
+  echo "STDLIB_IN_RESOURCE_DIR=$NSM"
+  ls -la "$T/swiftres/lib/swift/iphoneos" 2>/dev/null | head -10
+  SM=$(find "$T/swiftres/lib/swift/iphoneos" -name 'arm64-apple-ios.swiftmodule' -type f 2>/dev/null | head -1)
+  if [ -n "$SM" ] && [ -f "$SM" ]; then
+    echo "STDLIB_REVISION=$(strings -a "$SM" | grep -m1 -E '^swift-[0-9][^ ]*-RELEASE$' || echo '<none>')"
+  else
+    echo "STDLIB_REVISION=<no arm64-apple-ios.swiftmodule>"
+  fi
+  if [ "$NSM" -eq 0 ]; then echo "FATAL SWIFT_STDLIB_DIR was given but no .swiftmodule landed under $T/swiftres/lib/swift/iphoneos"; exit 1; fi
+  if [ -z "$SM" ]; then echo "FATAL the stdlib has no arm64-apple-ios.swiftmodule file; every interface needs the standard library"; exit 1; fi
+else
+  echo "STDLIB_IN_RESOURCE_DIR=0 (no SWIFT_STDLIB_DIR: this frontend has no iOS stdlib to load)"
+fi
 ls $T/swiftres $T/swiftres/clang | head
 # Binary Swift modules from the patched interfaces, so the phone deserializes instead of building them.
 if [ "$HOSTFRONT" = "xcode" ]; then HOSTFRONT=$(xcrun -f swift-frontend); fi
