@@ -51,14 +51,62 @@ jobs:
     env:
       SWIFT_TAG: swift-6.2.4-RELEASE
       OFFICIAL_PKG: https://download.swift.org/swift-6.2.4-release/xcode/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE-osx.pkg
+      # Everything the frontend build depends on that is not the script itself. Written beside the artifact so a
+      # later run can tell a reusable frontend from one built with different flags.
+      FRONTEND_KEY: "syntax=ON swift_in_swift=OFF without_swift_in_swift=1 stdlib=0 tag=swift-6.2.4-RELEASE budget=${{ inputs.ninja_budget_c }}"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Is there a frontend this commit can reuse?
+        id: look
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          # Run 52972116965 built this commit's frontend, published swfront-mac, and then lost the window: its
+          # sdk job was cancelled after 15 minutes without ever getting a machine. Rebuilding a two-hour frontend
+          # on every attempt throws each window away the same way, so a frontend built from the same script with
+          # the same flags is taken instead of built. Both are checked against the artifact, not assumed.
+          WANT_SCRIPT=$(git rev-parse "HEAD:tools/swift_front_mac.sh")
+          echo "this commit's frontend script: $WANT_SCRIPT"
+          echo "this run's key: $FRONTEND_KEY"
+          CANDIDATES=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=swfront-mac&per_page=50" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | reverse | .[] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null || true)
+          while read -r RID RSHA; do
+            [ -z "${RID:-}" ] && continue
+            [ "$RID" = "$GITHUB_RUN_ID" ] && continue
+            GOT_SCRIPT=$(gh api "/repos/$GITHUB_REPOSITORY/contents/tools/swift_front_mac.sh?ref=$RSHA" --jq .sha 2>/dev/null || true)
+            if [ "$GOT_SCRIPT" != "$WANT_SCRIPT" ]; then
+              echo "skip run $RID ($RSHA): built by frontend script ${GOT_SCRIPT:-unknown}, not $WANT_SCRIPT"
+              continue
+            fi
+            rm -rf reuse; mkdir -p reuse
+            if ! gh run download "$RID" --repo "$GITHUB_REPOSITORY" -n swfront-mac -D reuse; then
+              echo "skip run $RID: the artifact did not download"; continue
+            fi
+            GOT_KEY=$(cat reuse/frontend_key.txt 2>/dev/null || true)
+            if [ "$GOT_KEY" != "$FRONTEND_KEY" ]; then
+              echo "skip run $RID: built with '${GOT_KEY:-no key file}', this run needs '$FRONTEND_KEY'"
+              continue
+            fi
+            if [ ! -x reuse/swfront-mac/bin/swift-frontend ]; then
+              echo "skip run $RID: the artifact carries no frontend"; continue
+            fi
+            mv reuse/swfront-mac .
+            echo "FRONTEND_REUSE=yes from run $RID ($RSHA)"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          done <<< "$CANDIDATES"
+          echo "FRONTEND_REUSE=no: nothing published matches this script and these flags"
+          echo "found=false" >> "$GITHUB_OUTPUT"
 
       - name: Header
         shell: bash
         run: |
           set -uo pipefail
           echo "== start $(date -u) on image ${{ inputs.runner }}"
+          echo "frontend already built for this commit: ${{ steps.look.outputs.found }}"
           uname -a
           echo "arch: $(uname -m)"
           xcodebuild -version
@@ -68,6 +116,7 @@ jobs:
           echo "frontend budget: ${{ inputs.ninja_budget_c }}s"
 
       - name: Preconditions and sources
+        if: steps.look.outputs.found != 'true'
         shell: bash
         run: |
           set -uo pipefail
@@ -95,6 +144,7 @@ jobs:
           for d in llvm-project swift swift-syntax swift-experimental-string-processing cmark; do echo "$d: $(git -C "$HOME/sw/$d" log -1 --oneline 2>/dev/null)"; done
 
       - name: The official 6.2.4 host compiler
+        if: steps.look.outputs.found != 'true'
         shell: bash
         run: |
           set -uo pipefail
@@ -126,6 +176,7 @@ jobs:
           echo "HOST_COMPILER_OK"
 
       - name: Fetch the host LLVM install built by stage 1
+        if: steps.look.outputs.found != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -211,7 +262,7 @@ jobs:
           echo "STAGE fetch-host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
 
       - name: Checkpoint the ccache and the host LLVM install
-        if: always()
+        if: always() && steps.look.outputs.found != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -220,6 +271,7 @@ jobs:
           key: syntax-${{ inputs.runner }}-ccache-${{ github.run_id }}-b
 
       - name: The frontend with SWIFT_BUILD_SWIFT_SYNTAX=ON and Swift-in-Swift OFF
+        if: steps.look.outputs.found != 'true'
         shell: bash
         run: |
           set -uo pipefail
@@ -227,6 +279,7 @@ jobs:
           export CCACHE_DIR="$HOME/ccache-sw"; mkdir -p "$CCACHE_DIR"
           command -v ccache >/dev/null && { ccache -M 3G || true; ccache -z || true; }
           START=$(date +%s)
+          echo "$FRONTEND_KEY" > "$GITHUB_WORKSPACE/frontend_key.txt"
           echo "MODE syntax=ON swift_in_swift=OFF syntax_without_swift_in_swift=1 (the Swift-side compiler modules are the stub, so no AST.o)"
           SWIFT_BUILD_SWIFT_SYNTAX=ON SWIFT_ENABLE_SWIFT_IN_SWIFT=OFF SWIFT_SYNTAX_WITHOUT_SWIFT_IN_SWIFT=1 \
             STDLIB=0 NINJA_BUDGET_SEC=${{ inputs.ninja_budget_c }} HOST_SWIFTC="$HOST_SWIFTC" \
@@ -257,13 +310,14 @@ jobs:
           name: swfront-mac
           path: |
             swfront-mac
+            frontend_key.txt
             syntaxbuild.log
             hostcompiler.log
             macC.log
           retention-days: 14
 
       - name: Save the ccache after the frontend stage
-        if: always()
+        if: always() && steps.look.outputs.found != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/ccache-sw
