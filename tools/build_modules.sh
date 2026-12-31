@@ -101,6 +101,10 @@ if [ "$N" -eq 0 ]; then echo "FATAL no interfaces selected (module list: ${MODUL
 
 emit() { # $1 = interface path
   local IF=$1
+  # The frontend's output goes to $LOG, and $LOG is emptied before each invocation so that whatever is in it
+  # when an interface fails belongs to that interface. Run 53003204262 failed all 414 interfaces and left no
+  # error line anywhere in the log, because the single shared file was only read after the retry pass.
+  : > "$LOG"
   local OUT="${1%.swiftinterface}.swiftmodule"
   local FLAGS MODNAME TGT
   # the interface does not carry its target or module name on the command line, so derive both:
@@ -176,6 +180,9 @@ verify_stamp() { # $1 = module path, $2 = expected revision
 # counted and named apart from modules that returned an ordinary error.
 i=0
 ok=0
+nfail_detail=0
+FIRSTMOD=""
+FIRSTLOG=$(mktemp)
 FAILED=""
 CRASHED=""
 while IFS= read -r IF; do
@@ -191,12 +198,32 @@ while IFS= read -r IF; do
     CRASHED="$CRASHED$IF"$'\n'
   else
     echo "MODULE $i/$N $MODNAME fail rc=$rc"
+    if [ -z "$FIRSTMOD" ]; then FIRSTMOD=$MODNAME; cp "$LOG" "$FIRSTLOG"; fi
+    if [ "$nfail_detail" -lt 3 ]; then
+      nfail_detail=$((nfail_detail+1))
+      echo "--- $MODNAME: the frontend said"
+      tail -12 "$LOG"
+    fi
     FAILED="$FAILED$IF"$'\n'
   fi
 done <<< "$IFACES"
 NFAIL1=$(printf '%s' "$FAILED" | grep -c . || true)
 NCRASH1=$(printf '%s' "$CRASHED" | grep -c . || true)
 echo "first pass: MODULES_OK=$ok MODULES_FAIL=$NFAIL1 MODULES_CRASH=$NCRASH1 of $N"
+
+# Nothing built at all is not a build-order problem and no amount of retrying fixes it: it means this frontend
+# cannot emit this SDK's modules. Stop, and say why, instead of spending the window on 410 retries. Run
+# 53003204262 did exactly that for five and a half hours and came back with a count and no error line.
+if [ "$ok" -eq 0 ]; then
+  echo "FATAL no interface compiled: 0 of $N built, $NFAIL1 failed, $NCRASH1 crashed. A first pass where nothing builds is the frontend or its inputs, not the order, so the retry passes are not run."
+  if [ -n "$FIRSTMOD" ]; then
+    echo "--- first failing module: $FIRSTMOD"
+    tail -25 "$FIRSTLOG"
+  fi
+  echo "--- last 10 lines of the shared log"
+  tail -10 "$LOG"
+  exit 1
+fi
 
 # A module that crashes the frontend twice is a defect in the frontend we built, not a build-order accident, and
 # a module that crashes once and passes a second, serial attempt is a race worth knowing about. Either way the
@@ -245,6 +272,10 @@ if [ "$nfail" -gt 0 ]; then
   while IFS= read -r IF; do
     if [ -n "$IF" ]; then echo "  FAILED_MODULE $(basename "$(dirname "$IF")" .swiftmodule) $IF"; fi
   done <<< "$STILL"
+  if [ -n "$FIRSTMOD" ]; then
+    echo "--- the first module that failed: $FIRSTMOD"
+    tail -25 "$FIRSTLOG"
+  fi
   echo "--- last 40 log lines"; tail -40 "$LOG"
 fi
 if [ "$ncrash" -gt 0 ]; then
