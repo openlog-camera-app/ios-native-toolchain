@@ -478,12 +478,24 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "STDLIB_RC=$S3_RC"
   [ "$S3_RC" -eq 0 ] || { echo "FATAL stage 3 ninja failed"; exit 1; }
   S3_END=$(date +%s); echo "STAGE3_SECONDS=$((S3_END - S3))"
-  MOD=$(find $W/b-macsw -path '*iphoneos*' -name 'Swift.swiftmodule' -type d | head -3)
-  echo "=== stdlib modules found: ${MOD:-<none>}"
+  # A stage that produces nothing must fail here, not three hours later in the SDK subset. Run 53003204262 got a
+  # frontend with no iOS stdlib at all and every one of its 414 interfaces failed to load the standard library.
+  MOD=$(find $W/b-macsw -path '*iphoneos*' -name 'Swift.swiftmodule' -type d | sort)
+  if [ -z "$MOD" ]; then
+    echo "FATAL stage 3 finished but produced no Swift.swiftmodule for iphoneos; a frontend without a stdlib cannot emit any SDK module"
+    tail -20 $ROOT/macStdlib.log 2>/dev/null || true
+    exit 1
+  fi
   for d in $MOD; do ls -la "$d"; mkdir -p "$STD/$(dirname "${d#$W/b-macsw/}")"; cp -R "$d" "$STD/$(dirname "${d#$W/b-macsw/}")/" 2>/dev/null || true; done
+  NSM=$(find $STD -name '*.swiftmodule' -type d | wc -l | tr -d ' ')
+  echo "STDLIB_MODULES=$NSM"
   find $STD -name '*.swiftmodule' | head -20
   echo "=== revision recorded in the shipped Swift module:"
-  for m in $(find $STD -name 'arm64-apple-ios.swiftmodule' | head -2); do strings -a "$m" | grep -m1 -E '^swift-[0-9][^ ]*-RELEASE$'; done
+  SMF=$(find "$STD/lib/swift/iphoneos" -name 'arm64-apple-ios.swiftmodule' -type f 2>/dev/null | head -1)
+  REV=$(strings -a "$SMF" 2>/dev/null | grep -m1 -E '^swift-[0-9][^ ]*-RELEASE$' || true)
+  echo "STDLIB_REVISION=${REV:-<none>}"
+  if [ -z "$REV" ]; then echo "FATAL the shipped arm64-apple-ios.swiftmodule records no revision; the frontend will refuse it"; exit 1; fi
+  if [ -n "${SWIFT_TAG:-}" ] && [ "$REV" != "$SWIFT_TAG" ]; then echo "FATAL the stdlib records $REV, this build is $SWIFT_TAG"; exit 1; fi
 fi
 echo "=== install sizes"; du -sh $FRONT $STD 2>/dev/null
 command -v ccache >/dev/null && ccache -s | head -6 || true
