@@ -40,16 +40,19 @@ if [ -z "$TAGVER" ] || [ "$TAGVER" != "$FRONTV" ]; then
   echo "FATAL frontend version does not match the serialization tag $SWIFT_SERIALIZATION_TAG: $FRONTVER"; exit 1
 fi
 # Run 52900482301 printed "Warning: unknown environment variable SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION" on
-# every one of its 639 frontend invocations. That warning is the frontend saying it does not implement the hook,
-# so the export above did nothing and each module recorded the revision of the frontend that emitted it. While
-# the frontend is the compiler $SWIFT_SERIALIZATION_TAG names - which the guard above enforces - those are the
-# same string, so nothing is lost. Say it once, by name, instead of leaving hundreds of warning lines to be read
-# as noise.
+# every one of its 639 frontend invocations, and that warning was easy to read as "the stamp is ignored". It is
+# not: at this tag the module writer reads the variable unconditionally -
+#   lib/Serialization/Serialization.cpp:1063
+#   static const char* forcedDebugRevision = ::getenv("SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION");
+#   auto revision = forcedDebugRevision ? forcedDebugRevision : version::getCurrentCompilerSerializationTag();
+# so the warning comes from a separate check that does not know the name, and the stamp still takes. Say that
+# once, by name, instead of leaving hundreds of warning lines to be read as noise - and note that the evidence
+# either way is the revision read back out of each emitted module below, not this line.
 case "$FRONTVER" in
   *"unknown environment variable SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION"*)
-    echo "STAMP_HOOK=absent: this frontend does not implement SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION, so every module records the revision of the frontend that emitted it (${FRONTV:-unparsed})" ;;
+    echo "STAMP_HOOK=warned: this frontend prints 'unknown environment variable SWIFT_DEBUG_FORCE_SWIFTMODULE_REVISION'; the serialization writer reads that variable regardless, so this is a warning from an unrelated check and not evidence the stamp was ignored" ;;
   *)
-    echo "STAMP_HOOK=present" ;;
+    echo "STAMP_HOOK=quiet" ;;
 esac
 echo "sdk: $SDK"
 echo "resource-dir: $RES"
