@@ -269,6 +269,85 @@ jobs:
           path: ~/ccache-sw
           key: syntax-${{ inputs.runner }}-ccache-${{ github.run_id }}-c
 
+  sdk:
+    # Its own machine and its own clock. Run 52900482301 spent 2h17m53s building the frontend and was still
+    # emitting SDK modules when the job's 330-minute cap cancelled it, 3h03m03s into that step with "interfaces:
+    # 414". One window cannot hold both stages on a free runner, so the build job hands over its frontend
+    # artifact and this job starts its own 330 minutes at minute zero.
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 330
+    env:
+      SWIFT_TAG: swift-6.2.4-RELEASE
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Header
+        shell: bash
+        run: |
+          set -uo pipefail
+          echo "== sdk stage start $(date -u) on image ${{ inputs.runner }}"
+          uname -a
+          echo "arch: $(uname -m)"
+          sw_vers
+          df -h "$HOME" | tail -1
+
+      - name: Take the frontend the build job produced
+        uses: actions/download-artifact@v4
+        with:
+          name: swfront-mac
+
+      - name: Fetch the host LLVM install built by stage 1
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          exec > >(tee -a "$GITHUB_WORKSPACE/stage1fetch.log") 2>&1
+          START=$(date +%s)
+          ARCH=$(uname -m)
+          NAME="swllvm-mac-$ARCH"
+          RUN_ID="${{ inputs.stage1_run_id }}"
+          ART_NAME="$NAME"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=10" \
+              --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id' 2>/dev/null || true)
+            if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+              ART_NAME=swllvm-mac
+              RUN_ID=$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts?name=swllvm-mac&per_page=10" \
+                --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id' 2>/dev/null || true)
+            fi
+          fi
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "FAIL: no host LLVM install published for $ARCH. Dispatch host-llvm-mac on an $ARCH image first."
+            exit 1
+          fi
+          echo "stage 1 run: $RUN_ID  artifact: $ART_NAME"
+          rm -rf hostllvm-art; mkdir -p hostllvm-art
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$ART_NAME" -D hostllvm-art \
+            || gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n "$NAME" -D hostllvm-art \
+            || { echo "FAIL: could not download artifact $ART_NAME from run $RUN_ID"; exit 1; }
+          CFG=$(find hostllvm-art -name LLVMConfig.cmake -path '*/lib/cmake/llvm/*' | head -1)
+          [ -n "$CFG" ] || { echo "FAIL: the artifact has no lib/cmake/llvm/LLVMConfig.cmake"; exit 1; }
+          ROOT=$(cd "$(dirname "$CFG")/../../.." && pwd)
+          echo "host LLVM root: $ROOT"
+          chmod +x "$ROOT"/bin/* 2>/dev/null || true
+          GOT_ARCH=$(file -b "$ROOT/bin/llvm-tblgen" 2>/dev/null | grep -oE 'arm64|x86_64' | head -1)
+          echo "artifact architecture: ${GOT_ARCH:-unknown}  this machine: $ARCH"
+          if [ "${GOT_ARCH:-}" != "$ARCH" ]; then
+            echo "FAIL: this install is ${GOT_ARCH:-unknown} and this machine is $ARCH; an LLVM install cannot be linked across architectures"
+            exit 1
+          fi
+          # The clang module map the build job writes is not made here: it exists so the frontend's Swift sources
+          # compile against clang/AST, and this stage only needs the install's lib/clang/*/include headers.
+          RES=$(ls -d "$ROOT"/lib/clang/*/include 2>/dev/null | head -1)
+          echo "clang resource include: ${RES:-MISSING}"
+          if [ -z "$RES" ]; then echo "FAIL: no clang resource include under $ROOT/lib/clang/*/include"; exit 1; fi
+          echo "HOST_LLVM_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "HOST_LLVM_SOURCE_RUN=$RUN_ID" >> "$GITHUB_ENV"
+          echo "HOST_LLVM_ARTIFACT=$ART_NAME" >> "$GITHUB_ENV"
+          echo "STAGE fetch-host-llvm DURATION_SECONDS=$(( $(date +%s) - START ))"
+
       - name: Build the SDK subset with the frontend we built
         shell: bash
         run: |
