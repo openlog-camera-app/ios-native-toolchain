@@ -514,22 +514,26 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # "Undefined symbols for architecture arm64: ___isPlatformVersionAtLeast". Xcode's clang ships the device
   # runtimes, so the stdlib tree - and only the stdlib tree - is configured with it. The frontend and the SDK
   # module emission keep the compilers they already use.
+  # Run 53154302565 proved the split matters: CMAKE_CXX_COMPILER in the cache was Xcode's clang++ while the
+  # libswiftCore link still ran the host LLVM clang++, because the stdlib configure already passed
+  # -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE further down the same command line and a later -D wins. The flag is
+  # now named once, with Xcode's bin; SWIFT_NATIVE_LLVM_TOOLS_PATH stays on the host LLVM for tablegen and ar.
   XCLANG=$(xcrun -f clang)
   XCLANGXX=$(xcrun -f clang++)
+  XCLANGDIR=$(dirname "$XCLANG")
   SDKROOT_IOS=$(xcrun --sdk iphoneos --show-sdk-path)
   echo "STDLIB_CC=$XCLANG"
   echo "STDLIB_CXX_IN=$XCLANGXX"
   echo "STDLIB_IOS_SDK=$SDKROOT_IOS"
   cmake -S $SW -B $STD_TREE -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$XCLANG" -DCMAKE_CXX_COMPILER="$XCLANGXX" \
-    -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$(dirname "$XCLANG")" \
     -DSWIFT_SDK_IOS_PATH="$SDKROOT_IOS" \
     -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
     -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm \
     -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT \
     -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
     -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
-    -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
+    -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$XCLANGDIR" \
     -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$NSW -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
     -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
     -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
@@ -578,6 +582,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # actually configured, which resource directory it carries and whether that directory has the iOS runtime,
   # plus the sysroot CMake holds. Observability only: nothing here changes the build.
   echo "STDLIB_CC_MARKER=$XCLANG"
+  echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$XCLANGDIR"
   echo "STDLIB_CXX_MARKER=$XCLANGXX"
   echo "STDLIB_IOS_SDK_MARKER=$SDKROOT_IOS"
   echo "=== the compiler the stdlib tree links with"
