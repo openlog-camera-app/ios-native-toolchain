@@ -266,6 +266,21 @@ if [ "${SWIFT_BUILD_SWIFT_SYNTAX:-OFF}" = "ON" ]; then
   fi
   echo "=== syntax ON: $SYNTAX_EXTRA"
 fi
+# The stdlib target enables strict memory safety unconditionally: stdlib/public/core/CMakeLists.txt appends
+# "-strict-memory-safety" with no condition, and there is no flag to disable it (include/swift/Option/Options.td
+# defines only -strict-memory-safety and -strict-memory-safety:migrate). Run 53052034691 died inside that mode
+# building stdlib/public/core and the message never reached the log. Drop that one append in the checkout - no
+# source file is edited, and the stdlib sources keep their "unsafe" annotations - and say so in the log, so a
+# later reader knows this stdlib was built without the checking.
+CORE_CML="$SW/stdlib/public/core/CMakeLists.txt"
+if [ -f "$CORE_CML" ]; then
+  BEFORE=$(grep -c -- '-strict-memory-safety' "$CORE_CML" || true)
+  sed -i.bak 's|^[[:space:]]*list(APPEND swift_stdlib_compile_flags "-strict-memory-safety")[[:space:]]*$|# strict memory safety disabled for this build: see the note in tools/swift_front_mac.sh|' "$CORE_CML"
+  AFTER=$(grep -c -- '-strict-memory-safety' "$CORE_CML" || true)
+  echo "STDLIB_STRICT_MEMORY_SAFETY_FLAGS before=$BEFORE after=$AFTER in $CORE_CML"
+else
+  echo "STDLIB_STRICT_MEMORY_SAFETY_FLAGS no $CORE_CML"
+fi
 echo "=== configure: host compiler, iOS stdlib"
 cmake -S $SW -B $W/b-macsw -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
@@ -429,6 +444,10 @@ if [ -d $W/b-macsw/lib/swift/host ]; then
   cp -R $W/b-macsw/lib/swift/host/. $FRONT/lib/swift/host/ 2>/dev/null || true
 fi
 echo "FRONTEND_DYLIBS=$(ls $FRONT/lib/swift/host/*.dylib 2>/dev/null | wc -l | tr -d ' ')"
+# The stdlib build passes -plugin-path .../lib/swift/host/plugins for its macros. Whether this build produced that
+# directory is answered here, by count and by name, instead of by inference when a macro fails.
+echo "FRONTEND_PLUGINS=$(ls $FRONT/lib/swift/host/plugins 2>/dev/null | wc -l | tr -d ' ')"
+ls $FRONT/lib/swift/host/plugins 2>/dev/null | head -10
 # Anything the binary links by @rpath that the host directory does not hold: bring that file in as well, from
 # wherever the build tree put it. Logged by name so a missing library is a line in the log, not a dyld crash.
 for lib in $(otool -L "$FRONT/bin/swift-frontend" 2>/dev/null | awk '/@rpath/{print $1}' | sed 's|@rpath/||'); do
