@@ -534,6 +534,23 @@ if [ "${STDLIB:-0}" = "1" ]; then
     [ -e "$f" ] && ln -sf "$f" "$STDLIB_TOOLS/$(basename "$f")" 2>/dev/null || true
   done
   OFFICIAL_BIN=$(dirname "$HOST_SWIFTC")
+  # Run 53195170124 put the official swiftc at the Swift tools path and the core library still failed on `unsafe`
+  # syntax. The compile line in the earlier run carried "-tools-directory .../Xcode_16.4.app/.../usr/bin", and
+  # that directory holds Xcode's Swift 6.1 frontend, which predates `unsafe` expressions - a 6.1 parser reads
+  # `unsafe` as an ordinary identifier, which is exactly "consecutive statements on a line must be separated by
+  # ';'". The tools directory the stdlib tree is handed therefore has to carry both: Xcode's clang for the device
+  # runtimes, and the official 6.2.4 swift-frontend so -tools-directory cannot resolve back to Xcode's.
+  CLANGTOOLS=$W/clangtools
+  rm -rf "$CLANGTOOLS"; mkdir -p "$CLANGTOOLS"
+  for t in clang clang++ cc c++ ld lld lipo dsymutil llvm-ar llvm-ranlib strip nm ar ranlib otool; do
+    [ -e "$XCLANGDIR/$t" ] && ln -sf "$XCLANGDIR/$t" "$CLANGTOOLS/$t"
+  done
+  for t in swiftc swift-frontend swift-driver swift; do
+    [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$CLANGTOOLS/$t"
+  done
+  echo "=== the tools directory the stdlib tree gets"
+  ls -l "$CLANGTOOLS/swift-frontend" "$CLANGTOOLS/clang" 2>/dev/null || echo "NO_CLANGTOOLS"
+  "$CLANGTOOLS/swift-frontend" --version 2>&1 | head -2
   for t in swiftc swift-frontend swift-driver; do
     [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$STDLIB_TOOLS/$t"
   done
@@ -559,7 +576,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT \
     -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
     -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
-    -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$XCLANGDIR" \
+    -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$CLANGTOOLS" \
     -DSWIFT_NATIVE_SWIFT_TOOLS_PATH="$STDLIB_TOOLS" -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
     -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
     -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
@@ -608,7 +625,9 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # actually configured, which resource directory it carries and whether that directory has the iOS runtime,
   # plus the sysroot CMake holds. Observability only: nothing here changes the build.
   echo "STDLIB_CC_MARKER=$XCLANG"
-  echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$XCLANGDIR"
+  echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$CLANGTOOLS"
+  echo "STDLIB_CLANGTOOLS_FRONTEND=$(ls -l "$CLANGTOOLS/swift-frontend" 2>/dev/null | sed -e 's/.* -> //')"
+  echo "STDLIB_CLANGTOOLS_FRONTEND_VERSION=$("$CLANGTOOLS/swift-frontend" --version 2>&1 | head -1)"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_TOOLS_SWIFTC_VERSION=$("$STDLIB_TOOLS/swiftc" --version 2>&1 | head -1)"
   STI=$("$STDLIB_TOOLS/swiftc" -print-target-info 2>/dev/null)
