@@ -559,6 +559,25 @@ if [ "${STDLIB:-0}" = "1" ]; then
   grep -m 1 -B2 -A40 "FAILED:" $ROOT/macStdlib.log | grep -v '^warning:' | head -60 || true
   tail -5 $ROOT/macStdlib.log
   echo "STDLIB_RC=$S3_RC"
+  # Run 53135950061 linked the device core library with a host-only clang++ and could not resolve
+  # ___isPlatformVersionAtLeast. These lines say, in the same tail, which C/C++ compiler the stdlib tree
+  # actually configured, which resource directory it carries and whether that directory has the iOS runtime,
+  # plus the sysroot CMake holds. Observability only: nothing here changes the build.
+  echo "=== the compiler the stdlib tree links with"
+  grep -E '^CMAKE_(C|CXX)_COMPILER:|^CMAKE_OSX_SYSROOT|^SWIFT_SDK_IOS_PATH|^CMAKE_Swift_COMPILER' $STD_TREE/CMakeCache.txt 2>/dev/null || echo "NO_CACHE"
+  CXXBIN=$(grep -m1 '^CMAKE_CXX_COMPILER:' $STD_TREE/CMakeCache.txt 2>/dev/null | cut -d= -f2)
+  if [ -n "${CXXBIN:-}" ] && [ -x "$CXXBIN" ]; then
+    RES=$("$CXXBIN" --print-resource-dir 2>/dev/null)
+    echo "STDLIB_CXX=$CXXBIN"
+    echo "STDLIB_CXX_RESOURCE_DIR=$RES"
+    if [ -n "$RES" ] && ls "$RES"/lib/darwin/libclang_rt.ios.a >/dev/null 2>&1; then
+      echo "STDLIB_IOS_RUNTIME=present"
+    else
+      echo "STDLIB_IOS_RUNTIME=absent"
+    fi
+  else
+    echo "STDLIB_CXX=<not recorded in the cache>"
+  fi
   if [ "$S3_RC" -ne 0 ]; then
     echo "=== the failing rule"
     grep -m 3 "FAILED:" $ROOT/macStdlib.log || echo "NO_FAILED_RULE"
