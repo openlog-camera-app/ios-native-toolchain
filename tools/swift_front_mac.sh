@@ -526,15 +526,21 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=$HOST_ARCH -DSWIFT_HOST_TRIPLE=$HOST_TRIPLE \
     -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=$HOST_ARCH -DSWIFT_SDKS="OSX;IOS" \
     -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
-    -DSWIFT_CONCURRENCY_GLOBAL_EXECUTOR=dispatch \
+    -DSWIFT_CONCURRENCY_GLOBAL_EXECUTOR=dispatch -DSWIFT_DARWIN_SUPPORTED_ARCHS=arm64 \
     -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
     > $ROOT/macStdlibConfigure.log 2>&1
   STDCONF_RC=$?
   echo "STDLIB_CONFIGURE_RC=$STDCONF_RC tree=$STD_TREE concurrency_executor=dispatch"
   # Run 53115315133 failed in the stdlib's Concurrency sources with "'PlatformExecutorFactory' is ambiguous for
   # type lookup": stdlib/public/Concurrency/CMakeLists.txt compiles PlatformExecutorDarwin.swift unconditionally
-  # and picks PlatformExecutorNone.swift in the else branch of SWIFT_CONCURRENCY_GLOBAL_EXECUTOR, so an unset
-  # selector puts both definitions in one module. It is named explicitly above.
+  # and picks PlatformExecutorNone.swift in the else branch of SWIFT_CONCURRENCY_GLOBAL_EXECUTOR. An empty value
+  # is a configure-time FATAL_ERROR there (lines 42-44), so the value that run used was set by something in the
+  # tree, most likely derived from SWIFT_ENABLE_DISPATCH=OFF; naming it explicitly overrides that.
+  # Run 53135950061 then got past the Concurrency sources (393/454) and died linking the iOS core library:
+  # "Undefined symbols for architecture arm64: ___isPlatformVersionAtLeast ... in Swift.o", with ld warning
+  # that /Users/runner/work/lib/swift/iphoneos[/arm64] do not exist. Only arm64 is built here because only
+  # arm64 is what the SDK module stage consumes; SWIFT_DARWIN_SUPPORTED_ARCHS intersects the SDK arch list
+  # (cmake/modules/SwiftConfigureSDK.cmake), so arm64e is not compiled or linked at all.
   if [ "$STDCONF_RC" -ne 0 ]; then
     echo "--- the stdlib configure said:"; tail -30 $ROOT/macStdlibConfigure.log
     echo "STDLIB_TREE=fallback-to-the-in-tree-build"
@@ -553,6 +559,12 @@ if [ "${STDLIB:-0}" = "1" ]; then
   grep -m 1 -B2 -A40 "FAILED:" $ROOT/macStdlib.log | grep -v '^warning:' | head -60 || true
   tail -5 $ROOT/macStdlib.log
   echo "STDLIB_RC=$S3_RC"
+  if [ "$S3_RC" -ne 0 ]; then
+    echo "=== the failing rule"
+    grep -m 3 "FAILED:" $ROOT/macStdlib.log || echo "NO_FAILED_RULE"
+    echo "=== the link command of the first failure"
+    grep -m 1 -B30 "Undefined symbols" $ROOT/macStdlib.log | grep -E 'clang|ld |-o ' | tail -6 || true
+  fi
   [ "$S3_RC" -eq 0 ] || { echo "FATAL stage 3 ninja failed"; exit 1; }
   S3_END=$(date +%s); echo "STAGE3_SECONDS=$((S3_END - S3))"
   # A stage that produces nothing must fail here, not three hours later in the SDK subset. Run 53003204262 got a
