@@ -474,7 +474,14 @@ if [ "${STDLIB:-0}" = "1" ]; then
   S3=$(date +%s)
   time ninja -C $W/b-macsw swift-stdlib-iphoneos-arm64 > $ROOT/macStdlib.log 2>&1
   S3_RC=$?
-  grep -A12 "FAILED:" $ROOT/macStdlib.log | grep -v warning | head -60; tail -5 $ROOT/macStdlib.log
+  # Run 53052034691 failed here and the step log carried the FAILED line and a source excerpt but not the
+  # compiler's message, because the grep below started at "FAILED:" and the message sits after the excerpt.
+  # Print the message lines by name first, then a wider slice of the failure, then the tail.
+  echo "=== the compiler's own error lines"
+  grep -m 25 -E '^[^ ]*error:' $ROOT/macStdlib.log || echo "STDLIB_NO_ERROR_LINES"
+  echo "=== the first failure in full"
+  grep -m 1 -B2 -A40 "FAILED:" $ROOT/macStdlib.log | grep -v '^warning:' | head -60 || true
+  tail -5 $ROOT/macStdlib.log
   echo "STDLIB_RC=$S3_RC"
   [ "$S3_RC" -eq 0 ] || { echo "FATAL stage 3 ninja failed"; exit 1; }
   S3_END=$(date +%s); echo "STAGE3_SECONDS=$((S3_END - S3))"
