@@ -331,6 +331,7 @@ jobs:
             swios-stdlib
             frontend_key.txt
             syntaxbuild.log
+            macStdlib.log
             hostcompiler.log
             macC.log
           retention-days: 14
