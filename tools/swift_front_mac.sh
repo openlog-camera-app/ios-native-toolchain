@@ -107,8 +107,16 @@ if [ -n "${TOOLBIN:-}" ] && [ -d "$TOOLBIN" ]; then
   for f in "$TOOLBIN"/*; do [ -x "$f" ] && ln -sf "$f" "$NSW/$(basename "$f")"; done
   echo "=== native tools mirrored from $TOOLBIN: $(ls "$NSW" | wc -l | tr -d ' ') entries"
 fi
-for t in swiftc swift-frontend swift; do ln -sf "$HOST_SWIFTC" "$NSW/$t" 2>/dev/null || true; done
-echo "=== native swift tools: $NSW -> $HOST_SWIFTC"
+# Run 53088142324: the stdlib build in the official-compiler tree ran $NSW/swift-frontend, which this loop had
+# pointed at the swiftc driver, and the driver refused with "error: invalid driver name: swift-frontend". Each
+# name now points at the official tool of that name when the toolchain ships one, and only falls back to swiftc.
+for t in swiftc swift-frontend swift; do
+  src="${TOOLBIN:-}/$t"
+  if [ -n "${TOOLBIN:-}" ] && [ -x "$src" ]; then ln -sf "$src" "$NSW/$t" 2>/dev/null || true
+  else ln -sf "$HOST_SWIFTC" "$NSW/$t" 2>/dev/null || true; fi
+done
+echo "=== native swift tools: $NSW"
+for t in swiftc swift-frontend swift; do echo "  nativeswift/$t -> $(readlink "$NSW/$t" 2>/dev/null || echo '<none>')"; done
 "$NSW/swiftc" --version 2>&1 | head -2
 echo "=== host swiftc for the Swift-in-Swift modules: $HOST_SWIFTC ($($HOST_SWIFTC --version 2>&1 | head -1))"
 echo "=== note: that compiler is not necessarily the one being built; it only builds the compiler's own Swift sources"
