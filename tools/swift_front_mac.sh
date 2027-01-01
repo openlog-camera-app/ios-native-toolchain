@@ -631,6 +631,14 @@ if [ "${STDLIB:-0}" = "1" ]; then
   else
     echo "STDLIB_CXX=<not recorded in the cache>"
   fi
+  # Run 53195170124 put the official 6.2.4 swiftc at the tools path (markers confirmed it) and the core library
+  # still failed with the same `unsafe` parse error, so the question is which compiler actually ran that compile.
+  # These lines name it out of the build log itself.
+  echo "=== which compiler built the core library"
+  grep -m1 -o '/[^ ]*swiftc' $ROOT/macStdlib.log || echo "NO_SWIFTC_IN_LOG"
+  grep -m1 -o '\-tools-directory [^ ]*' $ROOT/macStdlib.log || echo "NO_TOOLS_DIRECTORY_IN_LOG"
+  echo "LOG_REFS nativeswift=$(grep -c 'nativeswift' $ROOT/macStdlib.log || true) hostpkg=$(grep -c 'host-pkg' $ROOT/macStdlib.log || true) stdlibswift=$(grep -c 'stdlibswift' $ROOT/macStdlib.log || true)"
+  grep -m1 -o '\-swift-version [0-9]*' $ROOT/macStdlib.log || echo "NO_SWIFT_VERSION_IN_LOG"
   if [ "$S3_RC" -ne 0 ]; then
     echo "=== the failing rule"
     grep -m 3 "FAILED:" $ROOT/macStdlib.log || echo "NO_FAILED_RULE"
