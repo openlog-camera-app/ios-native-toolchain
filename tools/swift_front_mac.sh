@@ -540,6 +540,14 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "=== the compiler behind the stdlib tools path"
   ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null || echo "NO_STDLIB_TOOL_SWIFTC"
   "$STDLIB_TOOLS/swiftc" --version 2>&1 | head -2
+  # The official compiler must load its own bundled libraries, not ours. Print what it links against, its own
+  # rpaths, the dyld environment it inherits, and the runtime paths it reports for itself.
+  echo "STDLIB_TOOLS_CONTENTS=$(ls "$STDLIB_TOOLS" 2>/dev/null | tr '\n' ' ')"
+  echo "DYLD_LIBRARY_PATH=${DYLD_LIBRARY_PATH:-<unset>}"
+  echo "DYLD_FALLBACK_LIBRARY_PATH=${DYLD_FALLBACK_LIBRARY_PATH:-<unset>}"
+  echo "=== what the official frontend loads"
+  otool -L "$OFFICIAL_BIN/swift-frontend" 2>/dev/null | head -6 || echo "NO_OTOOL"
+  otool -l "$OFFICIAL_BIN/swift-frontend" 2>/dev/null | grep -A2 LC_RPATH | head -9 || true
   echo "STDLIB_CC=$XCLANG"
   echo "STDLIB_CXX_IN=$XCLANGXX"
   echo "STDLIB_IOS_SDK=$SDKROOT_IOS"
@@ -602,6 +610,10 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "STDLIB_CC_MARKER=$XCLANG"
   echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$XCLANGDIR"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
+  echo "STDLIB_TOOLS_SWIFTC_VERSION=$("$STDLIB_TOOLS/swiftc" --version 2>&1 | head -1)"
+  STI=$("$STDLIB_TOOLS/swiftc" -print-target-info 2>/dev/null)
+  echo "STDLIB_TOOLS_RESOURCE_PATH=$(printf '%s' "$STI" | tr -d ' \n' | sed -n 's/.*"runtimeResourcePath":"\([^"]*\)".*/\1/p')"
+  echo "STDLIB_TOOLS_LIBRARY_PATHS=$(printf '%s' "$STI" | tr -d ' \n' | sed -n 's/.*"runtimeLibraryPaths":\[\([^]]*\)\].*/\1/p')"
   echo "STDLIB_CXX_MARKER=$XCLANGXX"
   echo "STDLIB_IOS_SDK_MARKER=$SDKROOT_IOS"
   echo "=== the compiler the stdlib tree links with"
