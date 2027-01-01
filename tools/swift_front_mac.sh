@@ -522,6 +522,24 @@ if [ "${STDLIB:-0}" = "1" ]; then
   XCLANGXX=$(xcrun -f clang++)
   XCLANGDIR=$(dirname "$XCLANG")
   SDKROOT_IOS=$(xcrun --sdk iphoneos --show-sdk-path)
+  # Run 53177773915 showed the stdlib being compiled by /Users/runner/work/nativeswift/swiftc - our own frontend -
+  # even though SWIFT_EXEC and CMAKE_Swift_COMPILER name the official compiler: Swift's target builds take their
+  # compiler from SWIFT_NATIVE_SWIFT_TOOLS_PATH, which stage 2 fills with our tools. The 6.2.4 core sources use
+  # `unsafe` expressions, which that frontend rejects ("consecutive statements on a line must be separated by
+  # ';'"), so the official compiler has to be the one at that path. This directory keeps every helper stage 2
+  # linked and replaces only the compiler entries with the official toolchain's.
+  STDLIB_TOOLS=$W/stdlibswift
+  rm -rf "$STDLIB_TOOLS"; mkdir -p "$STDLIB_TOOLS"
+  for f in "$NSW"/*; do
+    [ -e "$f" ] && ln -sf "$f" "$STDLIB_TOOLS/$(basename "$f")" 2>/dev/null || true
+  done
+  OFFICIAL_BIN=$(dirname "$HOST_SWIFTC")
+  for t in swiftc swift-frontend swift-driver; do
+    [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$STDLIB_TOOLS/$t"
+  done
+  echo "=== the compiler behind the stdlib tools path"
+  ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null || echo "NO_STDLIB_TOOL_SWIFTC"
+  "$STDLIB_TOOLS/swiftc" --version 2>&1 | head -2
   echo "STDLIB_CC=$XCLANG"
   echo "STDLIB_CXX_IN=$XCLANGXX"
   echo "STDLIB_IOS_SDK=$SDKROOT_IOS"
@@ -534,7 +552,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
     -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
     -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$XCLANGDIR" \
-    -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$NSW -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
+    -DSWIFT_NATIVE_SWIFT_TOOLS_PATH="$STDLIB_TOOLS" -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
     -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
     -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
     -DSWIFT_INCLUDE_TOOLS=OFF -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
@@ -583,6 +601,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # plus the sysroot CMake holds. Observability only: nothing here changes the build.
   echo "STDLIB_CC_MARKER=$XCLANG"
   echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$XCLANGDIR"
+  echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_CXX_MARKER=$XCLANGXX"
   echo "STDLIB_IOS_SDK_MARKER=$SDKROOT_IOS"
   echo "=== the compiler the stdlib tree links with"
