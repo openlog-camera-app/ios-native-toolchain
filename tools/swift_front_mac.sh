@@ -489,13 +489,51 @@ else
 fi
 rm -rf "$SMOKE_DIR"
 if [ "${STDLIB:-0}" = "1" ]; then
-  echo "=== stage 3: the iOS stdlib, built by that frontend"
+  echo "=== stage 3: the iOS stdlib, built by the official toolchain"
+  echo "STDLIB_COMPILER=$HOST_SWIFTC"
+  "$HOST_SWIFTC" --version 2>&1 | head -2
   S3=$(date +%s)
-  time ninja -C $W/b-macsw swift-stdlib-iphoneos-arm64 > $ROOT/macStdlib.log 2>&1
+  # Upstream builds the stdlib with the compiler that was just built. Ours differs from the shipped one in ways
+  # that stop core compiling: 53052034691 died on strict memory safety, 53068765089 on "Using type 'Int' can
+  # cause metadata allocation or locks" (the @_noLocks performance check, DiagnosticsSIL.def
+  # performance_metadata_type). The stdlib is written and tested against the official compiler, and the loader
+  # checks the serialization tag rather than the identity of the build - and that tag is $SWIFT_TAG either way.
+  # So this stage configures a second tree whose Swift compiler is the official one and builds only the stdlib
+  # there. Our frontend stays the compiler we ship and the one that emits the SDK modules.
+  STD_TREE=$W/b-stdlib
+  cmake -S $SW -B $STD_TREE -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
+    -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm \
+    -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT \
+    -DLLVM_BUILD_INCLUDE_DIR=$OUT/include -DLLVM_BUILD_ROOT=$OUT \
+    -DLLVM_NATIVE_TOOL_DIR=$NATIVE -DLLVM_TABLEGEN=$NATIVE/llvm-tblgen -DCLANG_TABLEGEN=$NATIVE/clang-tblgen \
+    -DSWIFT_NATIVE_LLVM_TOOLS_PATH=$NATIVE -DSWIFT_NATIVE_CLANG_TOOLS_PATH=$NATIVE \
+    -DSWIFT_NATIVE_SWIFT_TOOLS_PATH=$NSW -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
+    -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
+    -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
+    -DSWIFT_INCLUDE_TOOLS=OFF -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
+    -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
+    -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
+    -DSWIFT_INCLUDE_TESTS=OFF -DSWIFT_INCLUDE_DOCS=OFF -DSWIFT_BUILD_SWIFT_SYNTAX=OFF -DSWIFT_BUILD_EXAMPLES=OFF \
+    -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=$HOST_ARCH -DSWIFT_HOST_TRIPLE=$HOST_TRIPLE \
+    -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=$HOST_ARCH -DSWIFT_SDKS="OSX;IOS" \
+    -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
+    -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
+    > $ROOT/macStdlibConfigure.log 2>&1
+  STDCONF_RC=$?
+  echo "STDLIB_CONFIGURE_RC=$STDCONF_RC tree=$STD_TREE"
+  if [ "$STDCONF_RC" -ne 0 ]; then
+    echo "--- the stdlib configure said:"; tail -30 $ROOT/macStdlibConfigure.log
+    echo "STDLIB_TREE=fallback-to-the-in-tree-build"
+    STD_TREE=$W/b-macsw
+  else
+    echo "STDLIB_TREE=official-compiler"
+  fi
+  time ninja -C $STD_TREE swift-stdlib-iphoneos-arm64 > $ROOT/macStdlib.log 2>&1
   S3_RC=$?
-  # Run 53052034691 failed here and the step log carried the FAILED line and a source excerpt but not the
-  # compiler's message, because the grep below started at "FAILED:" and the message sits after the excerpt.
-  # Print the message lines by name first, then a wider slice of the failure, then the tail.
+  # The step log only ever renders its tail, so the marker lines above are printed again here, next to the result.
+  echo "STDLIB_STRICT_MEMORY_SAFETY_FLAGS $(grep -c -- '-strict-memory-safety' $SW/stdlib/public/core/CMakeLists.txt 2>/dev/null || true) occurrence(s) left in core/CMakeLists.txt"
+  echo "FRONTEND_PLUGINS=$(ls $FRONT/lib/swift/host/plugins 2>/dev/null | wc -l | tr -d ' ')"
   echo "=== the compiler's own error lines"
   grep -m 25 -E '^[^ ]*error:' $ROOT/macStdlib.log || echo "STDLIB_NO_ERROR_LINES"
   echo "=== the first failure in full"
@@ -506,13 +544,13 @@ if [ "${STDLIB:-0}" = "1" ]; then
   S3_END=$(date +%s); echo "STAGE3_SECONDS=$((S3_END - S3))"
   # A stage that produces nothing must fail here, not three hours later in the SDK subset. Run 53003204262 got a
   # frontend with no iOS stdlib at all and every one of its 414 interfaces failed to load the standard library.
-  MOD=$(find $W/b-macsw -path '*iphoneos*' -name 'Swift.swiftmodule' -type d | sort)
+  MOD=$(find $STD_TREE -path '*iphoneos*' -name 'Swift.swiftmodule' -type d | sort)
   if [ -z "$MOD" ]; then
     echo "FATAL stage 3 finished but produced no Swift.swiftmodule for iphoneos; a frontend without a stdlib cannot emit any SDK module"
     tail -20 $ROOT/macStdlib.log 2>/dev/null || true
     exit 1
   fi
-  for d in $MOD; do ls -la "$d"; mkdir -p "$STD/$(dirname "${d#$W/b-macsw/}")"; cp -R "$d" "$STD/$(dirname "${d#$W/b-macsw/}")/" 2>/dev/null || true; done
+  for d in $MOD; do ls -la "$d"; mkdir -p "$STD/$(dirname "${d#$STD_TREE/}")"; cp -R "$d" "$STD/$(dirname "${d#$STD_TREE/}")/" 2>/dev/null || true; done
   NSM=$(find $STD -name '*.swiftmodule' -type d | wc -l | tr -d ' ')
   echo "STDLIB_MODULES=$NSM"
   find $STD -name '*.swiftmodule' | head -20
@@ -523,5 +561,6 @@ if [ "${STDLIB:-0}" = "1" ]; then
   if [ -z "$REV" ]; then echo "FATAL the shipped arm64-apple-ios.swiftmodule records no revision; the frontend will refuse it"; exit 1; fi
   if [ -n "${SWIFT_TAG:-}" ] && [ "$REV" != "$SWIFT_TAG" ]; then echo "FATAL the stdlib records $REV, this build is $SWIFT_TAG"; exit 1; fi
 fi
+
 echo "=== install sizes"; du -sh $FRONT $STD 2>/dev/null
 command -v ccache >/dev/null && ccache -s | head -6 || true
