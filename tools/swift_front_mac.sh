@@ -509,7 +509,21 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # So this stage configures a second tree whose Swift compiler is the official one and builds only the stdlib
   # there. Our frontend stays the compiler we ship and the one that emits the SDK modules.
   STD_TREE=$W/b-stdlib
+  # Run 53135950061 linked the device core library with the stage-1 host LLVM clang++, which was built for macOS
+  # only: its resource directory has libclang_rt.osx.a and no libclang_rt.ios.a, and the device link died on
+  # "Undefined symbols for architecture arm64: ___isPlatformVersionAtLeast". Xcode's clang ships the device
+  # runtimes, so the stdlib tree - and only the stdlib tree - is configured with it. The frontend and the SDK
+  # module emission keep the compilers they already use.
+  XCLANG=$(xcrun -f clang)
+  XCLANGXX=$(xcrun -f clang++)
+  SDKROOT_IOS=$(xcrun --sdk iphoneos --show-sdk-path)
+  echo "STDLIB_CC=$XCLANG"
+  echo "STDLIB_CXX_IN=$XCLANGXX"
+  echo "STDLIB_IOS_SDK=$SDKROOT_IOS"
   cmake -S $SW -B $STD_TREE -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER="$XCLANG" -DCMAKE_CXX_COMPILER="$XCLANGXX" \
+    -DSWIFT_NATIVE_CLANG_TOOLS_PATH="$(dirname "$XCLANG")" \
+    -DSWIFT_SDK_IOS_PATH="$SDKROOT_IOS" \
     -DLLVM_DIR=$OUT/lib/cmake/llvm -DClang_DIR=$OUT/lib/cmake/clang \
     -DLLVM_BUILD_LIBRARY_DIR=$OUT/lib -DLLVM_BUILD_MAIN_SRC_DIR=$HOME/sw/llvm-project/llvm \
     -DLLVM_BUILD_MAIN_INCLUDE_DIR=$HOME/sw/llvm-project/llvm/include -DLLVM_BUILD_BINARY_DIR=$OUT \
@@ -563,6 +577,9 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # ___isPlatformVersionAtLeast. These lines say, in the same tail, which C/C++ compiler the stdlib tree
   # actually configured, which resource directory it carries and whether that directory has the iOS runtime,
   # plus the sysroot CMake holds. Observability only: nothing here changes the build.
+  echo "STDLIB_CC_MARKER=$XCLANG"
+  echo "STDLIB_CXX_MARKER=$XCLANGXX"
+  echo "STDLIB_IOS_SDK_MARKER=$SDKROOT_IOS"
   echo "=== the compiler the stdlib tree links with"
   grep -E '^CMAKE_(C|CXX)_COMPILER:|^CMAKE_OSX_SYSROOT|^SWIFT_SDK_IOS_PATH|^CMAKE_Swift_COMPILER' $STD_TREE/CMakeCache.txt 2>/dev/null || echo "NO_CACHE"
   CXXBIN=$(grep -m1 '^CMAKE_CXX_COMPILER:' $STD_TREE/CMakeCache.txt 2>/dev/null | cut -d= -f2)
