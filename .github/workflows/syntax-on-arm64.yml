@@ -105,6 +105,16 @@ jobs:
               for d in bin lib include share; do [ -e "reuse/$d" ] && mv "reuse/$d" reuse/swfront-mac/ || true; done
             fi
             chmod +x reuse/swfront-mac/bin/* 2>/dev/null || true
+            # The key says stdlib=1, so an artifact without the stdlib is not the artifact this key describes:
+            # run 53052034691 published one when stage 3 failed. Reusing it would hand the sdk job a frontend with
+            # nothing to load and call it a match.
+            case "$FRONTEND_KEY" in
+              *stdlib=1*)
+                if [ ! -d reuse/swios-stdlib ] || [ -z "$(find reuse/swios-stdlib -name '*.swiftmodule' -type d 2>/dev/null | head -1)" ]; then
+                  echo "skip run $RID: the key asks for a stdlib and this artifact carries none"
+                  continue
+                fi ;;
+            esac
             if [ ! -x reuse/swfront-mac/bin/swift-frontend ]; then
               echo "skip run $RID: the artifact carries no runnable frontend"; continue
             fi
