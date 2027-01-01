@@ -526,10 +526,15 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DSWIFT_HOST_VARIANT_SDK=OSX -DSWIFT_HOST_VARIANT_ARCH=$HOST_ARCH -DSWIFT_HOST_TRIPLE=$HOST_TRIPLE \
     -DSWIFT_PRIMARY_VARIANT_SDK=OSX -DSWIFT_PRIMARY_VARIANT_ARCH=$HOST_ARCH -DSWIFT_SDKS="OSX;IOS" \
     -DSWIFT_ENABLE_EXPERIMENTAL_CONCURRENCY=ON -DSWIFT_ENABLE_DISPATCH=OFF -DSWIFT_ENABLE_BACKTRACING=OFF \
+    -DSWIFT_CONCURRENCY_GLOBAL_EXECUTOR=dispatch \
     -DCMAKE_OSX_SYSROOT="$SDKROOT_MACOS" -DCMAKE_Swift_FLAGS="-sdk $SDKROOT_MACOS" \
     > $ROOT/macStdlibConfigure.log 2>&1
   STDCONF_RC=$?
-  echo "STDLIB_CONFIGURE_RC=$STDCONF_RC tree=$STD_TREE"
+  echo "STDLIB_CONFIGURE_RC=$STDCONF_RC tree=$STD_TREE concurrency_executor=dispatch"
+  # Run 53115315133 failed in the stdlib's Concurrency sources with "'PlatformExecutorFactory' is ambiguous for
+  # type lookup": stdlib/public/Concurrency/CMakeLists.txt compiles PlatformExecutorDarwin.swift unconditionally
+  # and picks PlatformExecutorNone.swift in the else branch of SWIFT_CONCURRENCY_GLOBAL_EXECUTOR, so an unset
+  # selector puts both definitions in one module. It is named explicitly above.
   if [ "$STDCONF_RC" -ne 0 ]; then
     echo "--- the stdlib configure said:"; tail -30 $ROOT/macStdlibConfigure.log
     echo "STDLIB_TREE=fallback-to-the-in-tree-build"
