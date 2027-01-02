@@ -546,6 +546,16 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # the Concurrency CMakeLists adds SWIFT_PATH_TO_LIBDISPATCH_SOURCE to the include path only when the platform
   # is NOT Darwin, so on a public Darwin build that header has nowhere to come from. The libdispatch checkout the
   # job already has carries dispatch/private.h at its root, so it goes on the C++ include path for this tree.
+  # Run 53250542591 then failed on the same object with two errors that name the real cause:
+  #   DispatchGlobalExecutor.cpp:107:13: error: use of undeclared identifier 'RTLD_NEXT'
+  #   DispatchGlobalExecutor.cpp:389:13: error: out-of-line definition of 'swift_task_enqueueOnDispatchQueue'
+  #     does not match any declaration in namespace 'swift'
+  # Both sit inside `#if SWIFT_CONCURRENCY_ENABLE_DISPATCH`: the <dlfcn.h> include that brings RTLD_NEXT is at
+  # line 45 inside that block, and the declaration of swift_task_enqueueOnDispatchQueue is at
+  # include/swift/Runtime/Concurrency.h:823 inside the same block. The file is compiled because
+  # SWIFT_CONCURRENCY_GLOBAL_EXECUTOR=dispatch selects it, but the macro itself is 0 here - we configure the tree
+  # with SWIFT_ENABLE_DISPATCH=OFF, which is what suppresses it - so the two knobs disagreed. The dispatch-capable
+  # files therefore compile with the macro on, explicitly.
   LIBDISPATCH=$HOME/sw/swift-corelibs-libdispatch
   echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   CLANGTOOLS=$W/clangtools
@@ -588,7 +598,8 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DSWIFT_NATIVE_SWIFT_TOOLS_PATH="$STDLIB_TOOLS" -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
     -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
     -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
-    -DCMAKE_CXX_FLAGS="-I$LIBDISPATCH" \
+    -DCMAKE_CXX_FLAGS="-I$LIBDISPATCH -DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1" \
+    -DCMAKE_C_FLAGS="-DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1" \
     -DSWIFT_INCLUDE_TOOLS=OFF -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
     -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
     -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
@@ -638,6 +649,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "STDLIB_CLANGTOOLS_FRONTEND=$(ls -l "$CLANGTOOLS/swift-frontend" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_CLANGTOOLS_FRONTEND_VERSION=$("$CLANGTOOLS/swift-frontend" --version 2>&1 | head -1)"
   echo "STDLIB_LIBDISPATCH_INCLUDE=$LIBDISPATCH"
+  echo "STDLIB_CONCURRENCY_ENABLE_DISPATCH=1 (passed in C and CXX flags)"
   echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER_MARKER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_TOOLS_SWIFTC_VERSION=$("$STDLIB_TOOLS/swiftc" --version 2>&1 | head -1)"
