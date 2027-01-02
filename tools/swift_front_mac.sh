@@ -540,6 +540,14 @@ if [ "${STDLIB:-0}" = "1" ]; then
   # `unsafe` as an ordinary identifier, which is exactly "consecutive statements on a line must be separated by
   # ';'". The tools directory the stdlib tree is handed therefore has to carry both: Xcode's clang for the device
   # runtimes, and the official 6.2.4 swift-frontend so -tools-directory cannot resolve back to Xcode's.
+  # Run 53228674766 then failed compiling stdlib/public/Concurrency/DispatchGlobalExecutor.cpp, the file
+  # SWIFT_CONCURRENCY_GLOBAL_EXECUTOR=dispatch selects. Its includes are <dispatch/dispatch.h> and, under
+  # SWIFT_CONCURRENCY_ENABLE_DISPATCH, <dispatch/private.h>. The second one is not in the public iPhoneOS SDK:
+  # the Concurrency CMakeLists adds SWIFT_PATH_TO_LIBDISPATCH_SOURCE to the include path only when the platform
+  # is NOT Darwin, so on a public Darwin build that header has nowhere to come from. The libdispatch checkout the
+  # job already has carries dispatch/private.h at its root, so it goes on the C++ include path for this tree.
+  LIBDISPATCH=$HOME/sw/swift-corelibs-libdispatch
+  echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   CLANGTOOLS=$W/clangtools
   rm -rf "$CLANGTOOLS"; mkdir -p "$CLANGTOOLS"
   for t in clang clang++ cc c++ ld lld lipo dsymutil llvm-ar llvm-ranlib strip nm ar ranlib otool; do
@@ -580,6 +588,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
     -DSWIFT_NATIVE_SWIFT_TOOLS_PATH="$STDLIB_TOOLS" -DSWIFT_EXEC="$HOST_SWIFTC" -DCMAKE_Swift_COMPILER="$HOST_SWIFTC" \
     -DSWIFT_PATH_TO_CMARK_SOURCE=$CM -DSWIFT_PATH_TO_CMARK_BUILD=$W/b-cmark-mac \
     -DSWIFT_PATH_TO_LIBDISPATCH_SOURCE=$HOME/sw/swift-corelibs-libdispatch \
+    -DCMAKE_CXX_FLAGS="-I$LIBDISPATCH" \
     -DSWIFT_INCLUDE_TOOLS=OFF -DSWIFT_BUILD_STDLIB=ON -DSWIFT_BUILD_STATIC_STDLIB=OFF \
     -DSWIFT_BUILD_DYNAMIC_STDLIB=ON -DSWIFT_BUILD_SDK_OVERLAY=OFF -DSWIFT_BUILD_STATIC_SDK_OVERLAY=OFF \
     -DSWIFT_BUILD_DYNAMIC_SDK_OVERLAY=OFF -DSWIFT_BUILD_REMOTE_MIRROR=OFF -DSWIFT_BUILD_SOURCEKIT=OFF \
@@ -628,6 +637,8 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "STDLIB_NATIVE_CLANG_DIR_MARKER=$CLANGTOOLS"
   echo "STDLIB_CLANGTOOLS_FRONTEND=$(ls -l "$CLANGTOOLS/swift-frontend" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_CLANGTOOLS_FRONTEND_VERSION=$("$CLANGTOOLS/swift-frontend" --version 2>&1 | head -1)"
+  echo "STDLIB_LIBDISPATCH_INCLUDE=$LIBDISPATCH"
+  echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER_MARKER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_TOOLS_SWIFTC_VERSION=$("$STDLIB_TOOLS/swiftc" --version 2>&1 | head -1)"
   STI=$("$STDLIB_TOOLS/swiftc" -print-target-info 2>/dev/null)
