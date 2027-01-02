@@ -563,8 +563,23 @@ if [ "${STDLIB:-0}" = "1" ]; then
   for t in clang clang++ cc c++ ld lld lipo dsymutil llvm-ar llvm-ranlib strip nm ar ranlib otool; do
     [ -e "$XCLANGDIR/$t" ] && ln -sf "$XCLANGDIR/$t" "$CLANGTOOLS/$t"
   done
+  # The Swift compiles of the same module have to see the same macro as the C and C++ compiles, or the two sides
+  # disagree: run 53302083345 linked libswift_Concurrency with
+  #   "protocol witness table for Swift.DispatchQueueShim : Swift.SerialExecutor in Swift" undefined
+  # from Task.cpp.o, which the C++ side now references and the Swift side did not emit. -Xcc carries a define to
+  # the clang importer, which is how a Swift compile sees a C macro. Informational invocations are passed through
+  # untouched so the markers and the build's own probes keep working.
   for t in swiftc swift-frontend swift-driver swift; do
-    [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$CLANGTOOLS/$t"
+    [ -e "$OFFICIAL_BIN/$t" ] || continue
+    rm -f "$CLANGTOOLS/$t"
+    cat > "$CLANGTOOLS/$t" <<SWIFTWRAP
+#!/bin/sh
+case " \$* " in
+  *" --version "*|*" --help "*|*" -print-target-info "*) exec "$OFFICIAL_BIN/$t" "\$@" ;;
+esac
+exec "$OFFICIAL_BIN/$t" -Xcc -DSWIFT_CONCURRENCY_USES_DISPATCH=1 "\$@"
+SWIFTWRAP
+    chmod +x "$CLANGTOOLS/$t"
   done
   # Run 53283945956 showed the right macro to set. Its log carried
   #   include/swift/Runtime/Concurrency.h:45:9: warning: 'SWIFT_CONCURRENCY_ENABLE_DISPATCH' macro redefined
@@ -590,6 +605,8 @@ WRAPPER
   done
   echo "=== the compiler wrapper the stdlib tree gets"
   cat "$CLANGTOOLS/clang++" 2>/dev/null || echo "NO_WRAPPER"
+  echo "=== the swift wrapper the stdlib tree gets"
+  cat "$CLANGTOOLS/swiftc" 2>/dev/null || echo "NO_SWIFT_WRAPPER"
   echo "=== the tools directory the stdlib tree gets"
   ls -l "$CLANGTOOLS/swift-frontend" "$CLANGTOOLS/clang" 2>/dev/null || echo "NO_CLANGTOOLS"
   "$CLANGTOOLS/swift-frontend" --version 2>&1 | head -2
