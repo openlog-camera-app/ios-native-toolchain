@@ -566,6 +566,15 @@ if [ "${STDLIB:-0}" = "1" ]; then
   for t in swiftc swift-frontend swift-driver swift; do
     [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$CLANGTOOLS/$t"
   done
+  # Run 53283945956 showed the right macro to set. Its log carried
+  #   include/swift/Runtime/Concurrency.h:45:9: warning: 'SWIFT_CONCURRENCY_ENABLE_DISPATCH' macro redefined
+  # and Concurrency.h lines 41-46 define it itself:
+  #   #if defined(SWIFT_CONCURRENCY_USES_DISPATCH)
+  #   #define SWIFT_CONCURRENCY_ENABLE_DISPATCH SWIFT_CONCURRENCY_USES_DISPATCH
+  #   #else
+  #   #define SWIFT_CONCURRENCY_ENABLE_DISPATCH 0
+  # so defining the ENABLE macro from outside is overwritten to 0 by the header, which is why RTLD_NEXT and the
+  # declaration stayed invisible. SWIFT_CONCURRENCY_USES_DISPATCH is the input the header reads.
   # Run 53265340318 compiled DispatchGlobalExecutor.cpp with a command line that carried neither
   # -DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1 nor -I$LIBDISPATCH, although both were passed as CMAKE_CXX_FLAGS:
   # Swift's own CMake replaces those flags with its own set, so a -D through them never reaches a target. The
@@ -575,7 +584,7 @@ if [ "${STDLIB:-0}" = "1" ]; then
     rm -f "$CLANGTOOLS/$t"
     cat > "$CLANGTOOLS/$t" <<WRAPPER
 #!/bin/sh
-exec "$XCLANGDIR/$t" -DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1 "\$@"
+exec "$XCLANGDIR/$t" -DSWIFT_CONCURRENCY_USES_DISPATCH=1 "\$@"
 WRAPPER
     chmod +x "$CLANGTOOLS/$t"
   done
@@ -664,7 +673,7 @@ WRAPPER
   echo "STDLIB_CLANGTOOLS_FRONTEND=$(ls -l "$CLANGTOOLS/swift-frontend" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_CLANGTOOLS_FRONTEND_VERSION=$("$CLANGTOOLS/swift-frontend" --version 2>&1 | head -1)"
   echo "STDLIB_LIBDISPATCH_INCLUDE=$LIBDISPATCH"
-  echo "STDLIB_CONCURRENCY_ENABLE_DISPATCH=1 (added by the clang/clang++ wrappers)"
+  echo "STDLIB_CONCURRENCY_USES_DISPATCH=1 (added by the clang/clang++ wrappers)"
   echo "STDLIB_CLANG_WRAPPER=$CLANGTOOLS/clang++"
   echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER_MARKER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
