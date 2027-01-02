@@ -566,6 +566,21 @@ if [ "${STDLIB:-0}" = "1" ]; then
   for t in swiftc swift-frontend swift-driver swift; do
     [ -e "$OFFICIAL_BIN/$t" ] && ln -sf "$OFFICIAL_BIN/$t" "$CLANGTOOLS/$t"
   done
+  # Run 53265340318 compiled DispatchGlobalExecutor.cpp with a command line that carried neither
+  # -DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1 nor -I$LIBDISPATCH, although both were passed as CMAKE_CXX_FLAGS:
+  # Swift's own CMake replaces those flags with its own set, so a -D through them never reaches a target. The
+  # compiler this tree actually invokes is $CLANGTOOLS/clang++ (the command line in the log says so), so the
+  # define is put where it cannot be dropped - in the compiler wrapper itself.
+  for t in clang clang++; do
+    rm -f "$CLANGTOOLS/$t"
+    cat > "$CLANGTOOLS/$t" <<WRAPPER
+#!/bin/sh
+exec "$XCLANGDIR/$t" -DSWIFT_CONCURRENCY_ENABLE_DISPATCH=1 "\$@"
+WRAPPER
+    chmod +x "$CLANGTOOLS/$t"
+  done
+  echo "=== the compiler wrapper the stdlib tree gets"
+  cat "$CLANGTOOLS/clang++" 2>/dev/null || echo "NO_WRAPPER"
   echo "=== the tools directory the stdlib tree gets"
   ls -l "$CLANGTOOLS/swift-frontend" "$CLANGTOOLS/clang" 2>/dev/null || echo "NO_CLANGTOOLS"
   "$CLANGTOOLS/swift-frontend" --version 2>&1 | head -2
@@ -649,7 +664,8 @@ if [ "${STDLIB:-0}" = "1" ]; then
   echo "STDLIB_CLANGTOOLS_FRONTEND=$(ls -l "$CLANGTOOLS/swift-frontend" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_CLANGTOOLS_FRONTEND_VERSION=$("$CLANGTOOLS/swift-frontend" --version 2>&1 | head -1)"
   echo "STDLIB_LIBDISPATCH_INCLUDE=$LIBDISPATCH"
-  echo "STDLIB_CONCURRENCY_ENABLE_DISPATCH=1 (passed in C and CXX flags)"
+  echo "STDLIB_CONCURRENCY_ENABLE_DISPATCH=1 (added by the clang/clang++ wrappers)"
+  echo "STDLIB_CLANG_WRAPPER=$CLANGTOOLS/clang++"
   echo "STDLIB_LIBDISPATCH_PRIVATE_HEADER_MARKER=$(ls "$LIBDISPATCH/dispatch/private.h" 2>/dev/null || echo missing)"
   echo "STDLIB_TOOLS_SWIFTC_MARKER=$(ls -l "$STDLIB_TOOLS/swiftc" 2>/dev/null | sed -e 's/.* -> //')"
   echo "STDLIB_TOOLS_SWIFTC_VERSION=$("$STDLIB_TOOLS/swiftc" --version 2>&1 | head -1)"
