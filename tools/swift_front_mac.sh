@@ -661,6 +661,10 @@ if [ "${STDLIB:-0}" = "1" ]; then
   if [ "$S3_RC" -ne 0 ]; then
     echo "=== the failing rule"
     grep -m 3 "FAILED:" $ROOT/macStdlib.log || echo "NO_FAILED_RULE"
+    # The step log only renders its last lines, so the failing object's own diagnostics are printed here, at the
+    # end, rather than where ninja wrote them.
+    echo "=== the failing object and its first error lines"
+    grep -m1 -A30 "FAILED:" $ROOT/macStdlib.log | grep -v '^warning:' | head -34 || true
     echo "=== the link command of the first failure"
     grep -m 1 -B30 "Undefined symbols" $ROOT/macStdlib.log | grep -E 'clang|ld |-o ' | tail -6 || true
   fi
